@@ -1,0 +1,243 @@
+// Strada lexical syntax highlighter & editor helpers (based on editors/vim/syntax/strada.vim)
+(function (global) {
+  "use strict";
+
+  const KEYWORDS = new Set([
+    "func", "fn", "package", "extends", "with", "enum", "version",
+    "async", "await", "return", "bless", "overload",
+    "before", "after", "around", "tie", "untie", "tied", "goto",
+    "if", "elsif", "else", "unless", "while", "until", "for", "foreach", "do",
+    "next", "last", "redo", "try", "catch", "finally", "throw", "die", "warn",
+    "use", "no", "import_lib", "import_object", "import_archive", "link_lib",
+    "BEGIN", "END", "__C__"
+  ]);
+
+  const STORAGE = new Set([
+    "my", "our", "local", "const", "has", "extern", "private", "state",
+    "ro", "rw", "required", "lazy", "builder"
+  ]);
+
+  const TYPES = new Set([
+    "int", "num", "str", "scalar", "array", "hash", "void", "dynamic", "bool",
+    "int8", "int16", "int32", "int64", "uint8", "uint16", "uint32", "uint64",
+    "byte", "size_t", "char", "float", "double"
+  ]);
+
+  const CONSTANTS = new Set([
+    "undef", "STDIN", "STDOUT", "STDERR", "__PACKAGE__", "__FILE__", "__LINE__"
+  ]);
+
+  const WORD_OPS = new Set([
+    "eq", "ne", "lt", "gt", "le", "ge", "cmp", "x", "isa", "can"
+  ]);
+
+  const BUILTINS = new Set([
+    "say", "print", "printf", "sprintf", "push", "pop", "shift", "unshift",
+    "splice", "keys", "values", "each", "exists", "delete", "defined", "ref",
+    "length", "substr", "index", "rindex", "join", "split", "map", "grep", "sort",
+    "reverse", "chomp", "chop", "uc", "lc", "ucfirst", "lcfirst", "trim",
+    "size", "wantarray", "sleep", "chr", "ord", "hex", "oct", "abs",
+    "slurp", "spew", "open", "close", "eof", "read", "seek", "tell",
+    "select", "bytes", "char_at", "byte_at", "typeof", "match", "replace", "replace_all"
+  ]);
+
+  function escHtml(s) {
+    return s
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;");
+  }
+
+  function span(cls, text) {
+    return '<span class="' + cls + '">' + escHtml(text) + "</span>";
+  }
+
+  function highlightLine(line, state) {
+    let i = 0;
+    const n = line.length;
+    let out = "";
+
+    if (state.inPod) {
+      if (/^=cut\b/.test(line)) {
+        state.inPod = false;
+      }
+      return span("tok-cmt", line);
+    }
+
+    if (!state.inComment && /^=[A-Za-z]\w*/.test(line)) {
+      state.inPod = true;
+      return span("tok-cmt", line);
+    }
+
+    while (i < n) {
+      if (state.inComment) {
+        const end = line.indexOf("*/", i);
+        if (end < 0) {
+          out += span("tok-cmt", line.slice(i));
+          return out;
+        }
+        out += span("tok-cmt", line.slice(i, end + 2));
+        i = end + 2;
+        state.inComment = false;
+        continue;
+      }
+
+      const ch = line[i];
+
+      // Line comment
+      if (ch === "#") {
+        out += span("tok-cmt", line.slice(i));
+        break;
+      }
+
+      // Block comment start
+      if (ch === "/" && line[i + 1] === "*") {
+        const end = line.indexOf("*/", i + 2);
+        if (end < 0) {
+          out += span("tok-cmt", line.slice(i));
+          state.inComment = true;
+          break;
+        }
+        out += span("tok-cmt", line.slice(i, end + 2));
+        i = end + 2;
+        continue;
+      }
+
+      // Double or single quoted string
+      if (ch === '"' || ch === "'") {
+        const quote = ch;
+        let j = i + 1;
+        while (j < n) {
+          if (line[j] === "\\") {
+            j += 2;
+            continue;
+          }
+          if (line[j] === quote) {
+            j++;
+            break;
+          }
+          j++;
+        }
+        out += span("tok-str", line.slice(i, j));
+        i = j;
+        continue;
+      }
+
+      // Regex after =~ or !~
+      if ((ch === "=" || ch === "!") && line[i + 1] === "~") {
+        out += span("tok-op", ch + "~");
+        i += 2;
+        while (i < n && (line[i] === " " || line[i] === "\t")) {
+          out += line[i++];
+        }
+        if (line[i] === "/") {
+          let j = i + 1;
+          while (j < n) {
+            if (line[j] === "\\") { j += 2; continue; }
+            if (line[j] === "/") { j++; break; }
+            j++;
+          }
+          while (j < n && /[gimsx]/.test(line[j])) j++;
+          out += span("tok-rx", line.slice(i, j));
+          i = j;
+        }
+        continue;
+      }
+
+      // Sigil variables ($foo, @arr, %hash, $$ref, $_, $1)
+      if (ch === "$" || ch === "@" || ch === "%") {
+        const rest = line.slice(i);
+        const m = rest.match(/^(?:\$\$?[A-Za-z_]\w*|\$\d+|\$[_&]|[@%][A-Za-z_]\w*|[@%]_)/);
+        if (m) {
+          out += span("tok-sigil", m[0]);
+          i += m[0].length;
+          continue;
+        }
+      }
+
+      // Numbers (hex or decimal/float)
+      if (/[0-9]/.test(ch)) {
+        const rest = line.slice(i);
+        const m = rest.match(/^(?:0[xX][0-9A-Fa-f]+|\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)/);
+        if (m) {
+          out += span("tok-num", m[0]);
+          i += m[0].length;
+          continue;
+        }
+      }
+
+      // Identifiers / namespaces / calls
+      if (/[A-Za-z_]/.test(ch)) {
+        const rest = line.slice(i);
+        const m = rest.match(/^[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*/);
+        if (m) {
+          const word = m[0];
+          const after = line[i + word.length];
+          if (word.indexOf("::") >= 0) {
+            out += span("tok-ns", word);
+          } else if (KEYWORDS.has(word)) {
+            out += span("tok-kw", word);
+          } else if (STORAGE.has(word)) {
+            out += span("tok-storage", word);
+          } else if (TYPES.has(word)) {
+            out += span("tok-type", word);
+          } else if (CONSTANTS.has(word)) {
+            out += span("tok-const", word);
+          } else if (WORD_OPS.has(word)) {
+            out += span("tok-op", word);
+          } else if (BUILTINS.has(word) || after === "(") {
+            out += span("tok-fn", word);
+          } else {
+            out += escHtml(word);
+          }
+          i += word.length;
+          continue;
+        }
+      }
+
+      // Arrow / comparison operators
+      if (line.slice(i, i + 2) === "->" || line.slice(i, i + 2) === "=>" ||
+          line.slice(i, i + 2) === "//" || line.slice(i, i + 2) === "&&" ||
+          line.slice(i, i + 2) === "||") {
+        out += span("tok-op", line.slice(i, i + 2));
+        i += 2;
+        continue;
+      }
+
+      out += escHtml(ch);
+      i++;
+    }
+    return out;
+  }
+
+  function highlightStrada(text, activeLine, diagMap) {
+    const lines = text.split("\n");
+    const state = { inComment: false, inPod: false };
+    const html = new Array(lines.length);
+    for (let idx = 0; idx < lines.length; idx++) {
+      const ln = idx + 1;
+      const d = diagMap ? diagMap.get(ln) : null;
+      let cls = "code-line";
+      if (ln === activeLine) cls += " active-line";
+      if (d === "error") cls += " diag-err";
+      else if (d === "warning") cls += " diag-warn";
+      const rendered = highlightLine(lines[idx], state);
+      html[idx] = '<span class="' + cls + '">' + (rendered || " ") + "</span>";
+    }
+    return html.join("");
+  }
+
+  function highlightPlain(text, activeLine) {
+    const lines = text.split("\n");
+    return lines.map((l, idx) => {
+      const cls = (idx + 1 === activeLine) ? "code-line active-line" : "code-line";
+      return '<span class="' + cls + '">' + (escHtml(l) || " ") + "</span>";
+    }).join("");
+  }
+
+  global.StradaLang = {
+    highlightStrada,
+    highlightPlain,
+    escHtml
+  };
+})(window);

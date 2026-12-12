@@ -1,0 +1,415 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Strada Studio</title>
+  <style>
+/*__STUDIO_CSS__*/
+  </style>
+</head>
+<body>
+  <div class="ide-shell">
+    <!-- Top Toolbar -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="brand">
+          <div class="brand-mark">S</div>
+          <span>Strada Studio</span>
+        </div>
+        <button id="open-ws-btn" class="tb-btn" title="Open Workspace Folder">Open Folder</button>
+        <button id="new-proj-btn" class="tb-btn" title="Create New Strada Project">New Project</button>
+        <button id="new-form-btn" class="tb-btn" title="Create Visual UI Form">◈ Form Designer</button>
+      </div>
+
+      <div class="topbar-center">
+        <label style="font-size:11.5px;color:var(--text-dim);">Target UI</label>
+        <select id="engine-select" class="tb-select" title="Select Strada UI Engine or CLI">
+          <option value="">Auto Detect</option>
+          <option value="libui">libui (Native Desktop)</option>
+          <option value="gtk4">GTK 4 (Linux / macOS)</option>
+          <option value="webview">WebView (HTML/CSS/JS)</option>
+          <option value="mobile">Mobile (iOS / Android)</option>
+          <option value="cli">CLI (Terminal)</option>
+        </select>
+
+        <div id="keymap-seg" class="segmented" title="Switch Editor Keybindings">
+          <button type="button" class="active" data-km="ide">IDE</button>
+          <button type="button" data-km="vim">Vi</button>
+          <button type="button" data-km="emacs">Emacs</button>
+        </div>
+      </div>
+
+      <div class="topbar-right">
+        <button id="save-btn" class="tb-btn" title="Save Active File (Ctrl/Cmd+S)">Save</button>
+        <button id="check-btn" class="tb-btn" title="Run strada --check">Check</button>
+        <button id="build-btn" class="tb-btn primary" title="Compile Project (Ctrl/Cmd+B)">Build</button>
+        <button id="run-btn" class="tb-btn run" title="Build & Run (F5 / Cmd+R)">▶ Run</button>
+        <button id="palette-btn" class="tb-btn" title="Command Palette (Cmd/Ctrl+Shift+P)">⌘</button>
+        <button id="theme-btn" class="tb-btn" title="Toggle Dark/Light Theme">☀ Light</button>
+      </div>
+    </header>
+
+    <!-- Main Workbench -->
+    <div id="workbench" class="workbench">
+      <!-- Activity Bar -->
+      <nav class="activity-bar">
+        <button class="act-btn active" data-side="explorer" title="Explorer">📁</button>
+        <button class="act-btn" data-side="search" title="Search Workspace">🔍</button>
+        <button class="act-btn" data-side="outline" title="Symbol Outline">⌥</button>
+        <button class="act-btn" data-side="syntax" title="Strada Syntax Helper">?</button>
+        <div class="act-spacer"></div>
+        <button id="project-act-btn" class="act-btn" title="Project Identity &amp; App Icon Studio">🎨</button>
+        <button id="settings-act-btn" class="act-btn" title="Settings (Cmd+,)">⚙</button>
+      </nav>
+
+      <!-- Sidebar -->
+      <aside class="sidebar">
+        <div class="sidebar-header">
+          <span id="sidebar-title">Explorer</span>
+          <div class="sidebar-actions">
+            <button id="new-file-btn" class="icon-btn" title="New File">+📄</button>
+            <button id="new-dir-btn" class="icon-btn" title="New Folder">+📁</button>
+            <button id="refresh-tree-btn" class="icon-btn" title="Refresh">↻</button>
+          </div>
+        </div>
+
+        <div id="side-explorer" class="sidebar-body">
+          <div id="ws-name" style="padding:6px 10px;font-size:11.5px;font-weight:700;color:var(--teal);border-bottom:1px solid var(--border);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Workspace</div>
+          <div id="tree-container"></div>
+        </div>
+
+        <div id="side-search" class="sidebar-body hidden">
+          <div class="search-box">
+            <input id="search-input" type="text" placeholder="Search in workspace..." />
+            <button id="search-go-btn" class="tb-btn">Go</button>
+          </div>
+          <div id="search-results"></div>
+        </div>
+
+        <div id="side-outline" class="sidebar-body hidden">
+          <div id="outline-list"></div>
+        </div>
+
+        <div id="side-syntax" class="sidebar-body hidden">
+          <div class="search-box">
+            <input id="syntax-filter" type="text" placeholder="Filter Strada syntax..." />
+          </div>
+          <div id="syntax-cards"></div>
+        </div>
+      </aside>
+
+      <!-- Center Pane: Editor / Designer + Bottom Panel -->
+      <div id="center-pane" class="center-pane">
+        <main class="editor-area">
+          <div id="tabs-bar" class="tabs-bar"></div>
+
+          <div id="editor-subbar" class="subbar hidden">
+            <span id="active-path-label" style="font-family:var(--font-mono);color:var(--text-faint);"></span>
+            <span id="hint-banner" class="hint-banner">Strada Studio</span>
+            <button id="toggle-form-source-btn" class="tb-btn hidden" style="padding:2px 8px;font-size:11px;">{ } Edit JSON</button>
+          </div>
+
+          <!-- Empty State -->
+          <div id="empty-stage" style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:32px;text-align:center;">
+            <div class="brand-mark" style="width:52px;height:52px;font-size:26px;border-radius:14px;">S</div>
+            <h2 style="margin:0;font-size:20px;">Welcome to Strada Studio</h2>
+            <p style="margin:0;max-width:460px;color:var(--text-dim);line-height:1.55;">
+              Build native macOS/Linux/Windows desktop UIs (<code style="color:var(--teal);">libui</code>, <code style="color:var(--teal);">GTK 4</code>, <code style="color:var(--teal);">WebView</code>) and iOS/Android mobile apps in Strada. Switch freely between <strong>IDE</strong>, <strong>Vi</strong>, and <strong>Emacs</strong> keymaps.
+            </p>
+            <div style="display:flex;gap:10px;flex-wrap:wrap;justify-content:center;">
+              <button id="empty-new-proj" class="tb-btn primary">New App Project</button>
+              <button id="empty-new-form" class="tb-btn">◈ Open Form Designer</button>
+              <button id="empty-open-ws" class="tb-btn">Open Workspace Folder</button>
+            </div>
+          </div>
+
+          <!-- Code Editor Stage -->
+          <div id="code-stage" class="code-stage hidden">
+            <div id="code-gutter" class="gutter"></div>
+            <div id="editor-scroll" class="editor-scroll">
+              <div class="editor-layers">
+                <pre id="code-backdrop" class="editor-backdrop" aria-hidden="true"></pre>
+                <textarea id="code-input" class="editor-input" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off"></textarea>
+              </div>
+            </div>
+          </div>
+
+          <!-- Visual Form Designer Stage -->
+          <div id="designer-stage" class="designer-stage hidden">
+            <div class="toolbox">
+              <div class="pane-title">UI Widgets</div>
+              <div id="des-toolbox-grid" class="toolbox-grid"></div>
+            </div>
+
+            <div class="designer-center">
+              <div class="designer-toolbar">
+                <div style="display:flex;align-items:center;gap:8px;">
+                  <span style="font-size:11.5px;color:var(--text-dim);font-weight:600;">UI Engine:</span>
+                  <select id="des-engine" class="tb-select">
+                    <option value="libui">libui-ng (Native Desktop)</option>
+                    <option value="gtk4">GTK 4 (Linux / macOS)</option>
+                    <option value="webview">WebView (HTML/CSS/JS)</option>
+                    <option value="mobile">Mobile (iOS / Android)</option>
+                  </select>
+                </div>
+                <div style="display:flex;align-items:center;gap:6px;">
+                  <button id="des-menus-btn" class="tb-btn" type="button" title="Edit Application Menubar">☰ Menus</button>
+                  <button id="des-toggle-code" class="tb-btn" type="button">Code Preview</button>
+                  <button id="des-copy-btn" class="tb-btn" type="button">Copy Strada</button>
+                  <button id="des-export-btn" class="tb-btn primary" type="button">Export .strada</button>
+                  <button id="des-run-btn" class="tb-btn run" type="button">▶ Run Preview</button>
+                </div>
+              </div>
+
+              <div id="des-body" class="designer-body">
+                <div id="des-canvas-viewport" class="canvas-viewport"></div>
+                <div class="codegen-pane">
+                  <div class="pane-title">Generated Strada Code</div>
+                  <pre id="des-codegen-pre" class="codegen-pre"></pre>
+                </div>
+              </div>
+            </div>
+
+            <div class="inspector">
+              <div class="pane-title" style="padding:0 0 8px 0;">Inspector</div>
+              <div id="des-inspector-body"></div>
+            </div>
+          </div>
+
+          <!-- Find & Replace Overlay -->
+          <div id="find-bar" class="find-bar hidden">
+            <input id="find-input" type="text" placeholder="Find..." />
+            <input id="replace-input" type="text" placeholder="Replace..." />
+            <button id="find-prev" class="tb-btn">↑</button>
+            <button id="find-next" class="tb-btn">↓</button>
+            <button id="rep-one" class="tb-btn">Replace</button>
+            <button id="rep-all" class="tb-btn">All</button>
+            <button id="find-close" class="icon-btn">✕</button>
+          </div>
+
+          <!-- Settings Page Stage -->
+          <div id="settings-stage" class="settings-stage hidden">
+            <div class="settings-hdr">
+              <div style="display:flex;align-items:center;gap:12px;">
+                <h2>⚙ Strada Studio Settings</h2>
+                <input id="settings-filter" type="text" placeholder="Search settings..." style="padding:5px 10px;border-radius:6px;border:1px solid var(--border);background:var(--bg);font-size:12px;width:220px;outline:none;" />
+              </div>
+              <button id="settings-close-btn" class="tb-btn" type="button">✕ Close Settings</button>
+            </div>
+            <div class="settings-shell">
+              <div id="settings-cats" class="settings-nav">
+                <button type="button" class="settings-cat active" data-cat="all">All Settings</button>
+                <button type="button" class="settings-cat" data-cat="appearance">Appearance</button>
+                <button type="button" class="settings-cat" data-cat="editor">Editor &amp; Keymap</button>
+                <button type="button" class="settings-cat" data-cat="designer">Form Designer</button>
+                <button type="button" class="settings-cat" data-cat="toolchain">Toolchain &amp; Paths</button>
+              </div>
+              <div id="settings-body" class="settings-main"></div>
+            </div>
+            <div class="settings-foot">
+              <span id="settings-path" style="font-family:var(--font-mono);">~/.strada-studio/settings.json</span>
+              <div style="display:flex;gap:8px;">
+                <button id="settings-reset-btn" class="tb-btn" type="button">Reset Defaults</button>
+                <button id="settings-save-btn" class="tb-btn primary" type="button">Save Settings</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Project Identity & App Icon Studio Stage -->
+          <div id="project-stage" class="settings-stage hidden">
+            <div class="settings-hdr">
+              <h2>🎨 Project Identity &amp; App Icon Studio</h2>
+              <button id="pm-close-btn" class="tb-btn" type="button">✕ Close</button>
+            </div>
+            <div class="proj-grid">
+              <div class="proj-col">
+                <div class="prop-group">
+                  <div style="font-size:11px;font-weight:700;color:var(--teal);text-transform:uppercase;">Application Metadata</div>
+                  <div class="prop-row"><label>App Name</label><input id="pm-name" type="text" placeholder="MyStradaApp" /></div>
+                  <div class="prop-row"><label>Bundle Identifier</label><input id="pm-bundle" type="text" placeholder="org.strada.myapp" /></div>
+                  <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+                    <div class="prop-row"><label>Version</label><input id="pm-ver" type="text" placeholder="1.0.0" /></div>
+                    <div class="prop-row">
+                      <label>UI Engine</label>
+                      <select id="pm-engine">
+                        <option value="libui">libui</option>
+                        <option value="gtk4">gtk4</option>
+                        <option value="webview">webview</option>
+                        <option value="mobile">mobile</option>
+                        <option value="cli">cli</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div class="prop-row"><label>Main Entry File</label><input id="pm-main" type="text" placeholder="src/main.strada" /></div>
+                  <div class="prop-row"><label>App Icon Path (PNG)</label><input id="pm-icon-path" type="text" placeholder="assets/AppIcon.png" /></div>
+                  <div class="prop-row"><label>Author</label><input id="pm-author" type="text" placeholder="Your Name" /></div>
+                  <div class="prop-row"><label>Copyright</label><input id="pm-copy" type="text" placeholder="Copyright © 2026" /></div>
+                </div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;">
+                  <button id="pm-save-btn" class="tb-btn primary" type="button">Save strada-project.json</button>
+                  <button id="pm-bundle-btn" class="tb-btn run" type="button">Build macOS .app Bundle</button>
+                </div>
+              </div>
+
+              <div class="proj-col">
+                <div class="prop-group">
+                  <div style="font-size:11px;font-weight:700;color:var(--teal);text-transform:uppercase;">Visual App Icon Designer</div>
+                  <div class="icon-preview-box">
+                    <canvas id="icon-preview-canvas" width="256" height="256"></canvas>
+                  </div>
+                  <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+                    <div class="prop-row"><label>Center Glyph / Text</label><input id="pm-glyph" type="text" maxlength="4" value="S" /></div>
+                    <div class="prop-row">
+                      <label>Shape</label>
+                      <select id="pm-shape">
+                        <option value="squircle">macOS Squircle</option>
+                        <option value="rounded">Rounded Tile</option>
+                        <option value="circle">Circle</option>
+                        <option value="square">Full Bleed Square</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;">
+                    <div class="prop-row"><label>Gradient 1</label><input id="pm-bg1" type="color" value="#ff6a52" /></div>
+                    <div class="prop-row"><label>Gradient 2</label><input id="pm-bg2" type="color" value="#7c3aed" /></div>
+                    <div class="prop-row"><label>Glyph Color</label><input id="pm-fg" type="color" value="#ffffff" /></div>
+                  </div>
+                  <div class="prop-row">
+                    <label>Or Import Custom PNG / Image</label>
+                    <div style="display:flex;gap:6px;align-items:center;">
+                      <input id="pm-icon-file" type="file" accept="image/*" style="flex:1;font-size:11.5px;" />
+                      <button id="pm-clear-img" class="tb-btn" type="button" style="padding:3px 8px;font-size:11px;">Clear</button>
+                    </div>
+                  </div>
+                </div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;">
+                  <button id="pm-gen-icon-btn" class="tb-btn primary" type="button">Generate &amp; Save Icon (PNG + .icns)</button>
+                </div>
+                <div id="pm-icon-status" style="font-size:11.5px;color:var(--teal);margin-top:6px;"></div>
+              </div>
+            </div>
+          </div>
+        </main>
+
+        <!-- Bottom Panel -->
+        <section class="bottom-panel">
+          <div class="panel-tabs">
+            <div class="panel-tab-list">
+              <button class="panel-tab active" data-panel="problems">Problems <span id="prob-count" class="panel-count">0</span></button>
+              <button class="panel-tab" data-panel="output">Build Output</button>
+              <button class="panel-tab" data-panel="terminal">Terminal</button>
+              <button class="panel-tab" data-panel="docs">Strada Docs</button>
+            </div>
+            <div style="display:flex;gap:4px;">
+              <button id="panel-clear-btn" class="icon-btn" title="Clear Output">Clear</button>
+              <button id="panel-toggle-btn" class="icon-btn" title="Collapse/Expand Panel">▾</button>
+            </div>
+          </div>
+
+          <div class="panel-body">
+            <div id="pane-problems"></div>
+            <pre id="pane-output" class="log-pre hidden"><code id="panel-output-pre"></code></pre>
+            <div id="pane-terminal" class="term-wrap hidden">
+              <pre id="term-out" class="term-out"></pre>
+              <div class="term-in-row">
+                <span id="term-cwd">.</span>
+                <span>$</span>
+                <input id="term-input" type="text" placeholder="Run shell command (strada --version, make, git status)..." />
+              </div>
+            </div>
+            <div id="pane-docs" class="docs-wrap hidden">
+              <div id="docs-list" class="docs-list"></div>
+              <pre id="docs-view" class="docs-view"></pre>
+            </div>
+          </div>
+        </section>
+      </div>
+    </div>
+
+    <!-- Status Bar -->
+    <footer class="statusbar">
+      <div class="status-group">
+        <span id="st-mode" class="mode-pill">IDE</span>
+        <span id="st-vim-msg" style="font-family:var(--font-mono);"></span>
+        <span id="st-msg">Ready</span>
+      </div>
+      <div class="status-group">
+        <span id="st-cursor">Ln 1, Col 1</span>
+        <span>UTF-8</span>
+        <span>Strada</span>
+      </div>
+    </footer>
+  </div>
+
+  <!-- Autocomplete, Call-Site Signature & Context Menus -->
+  <div id="ac-popup" class="ac-popup hidden"></div>
+  <div id="sig-popup" class="sig-popup hidden"></div>
+  <div id="ctx-menu" class="ctx-menu hidden"></div>
+
+  <!-- New Project Modal -->
+  <div id="np-modal" class="modal-bg hidden">
+    <div class="modal">
+      <h3>Create New Strada Project</h3>
+      <div class="prop-row">
+        <label>Project Name</label>
+        <input id="np-name" type="text" value="MyStradaApp" />
+      </div>
+      <div class="prop-row">
+        <label>Parent Directory</label>
+        <input id="np-parent" type="text" />
+      </div>
+      <div class="prop-row">
+        <label>UI Engine / Template</label>
+        <select id="np-tpl">
+          <option value="libui">Native Desktop (libui-ng)</option>
+          <option value="gtk4">GTK 4 Desktop (gtk4)</option>
+          <option value="webview">WebView Desktop (HTML/CSS/JS)</option>
+          <option value="mobile">Mobile App (iOS &amp; Android Bridge)</option>
+          <option value="cli">Command-Line Application (CLI)</option>
+        </select>
+      </div>
+      <div class="modal-actions">
+        <button id="np-cancel" class="tb-btn" type="button">Cancel</button>
+        <button id="np-create" class="tb-btn primary" type="button">Create Project</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Open Folder Modal -->
+  <div id="of-modal" class="modal-bg hidden">
+    <div class="modal">
+      <h3>Open Workspace Folder</h3>
+      <div class="prop-row">
+        <label>Folder Path</label>
+        <input id="of-path" type="text" placeholder="/path/to/project" />
+      </div>
+      <div class="modal-actions">
+        <button id="of-cancel" class="tb-btn" type="button">Cancel</button>
+        <button id="of-open" class="tb-btn primary" type="button">Open</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Command Palette Modal -->
+  <div id="palette-modal" class="modal-bg hidden">
+    <div class="modal">
+      <input id="palette-input" type="text" placeholder="Type a command..." style="padding:8px 10px;border-radius:6px;border:1px solid var(--border);background:var(--bg);font-size:13px;outline:none;" />
+      <div id="palette-list" class="palette-list"></div>
+    </div>
+  </div>
+
+  <script>
+/*__STRADA_LANG_JS__*/
+  </script>
+  <script>
+/*__KEYMAPS_JS__*/
+  </script>
+  <script>
+/*__DESIGNER_JS__*/
+  </script>
+  <script>
+/*__APP_JS__*/
+  </script>
+</body>
+</html>

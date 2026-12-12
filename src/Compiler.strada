@@ -1,0 +1,348 @@
+package Compiler;
+version "1.0.0";
+
+__C__ {
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/wait.h>
+}
+
+func shell_quote(str $s) str {
+    my str $esc = replace_all($s, "'", "'\\''");
+    return "'" . $esc . "'";
+}
+
+func run_cmd_capture(str $cmd) scalar {
+    my int $rc = -1;
+    my str $out = "";
+    __C__ {
+        char *c = strada_to_str(cmd);
+        FILE *fp = popen(c ? c : "", "r");
+        free(c);
+        if (fp) {
+            size_t cap = 4096;
+            size_t len = 0;
+            char *buf = (char *)malloc(cap);
+            if (buf) {
+                char tmp[1024];
+                size_t n;
+                while ((n = fread(tmp, 1, sizeof(tmp), fp)) > 0) {
+                    if (len + n + 1 > cap) {
+                        cap = (len + n + 1) * 2;
+                        char *nb = (char *)realloc(buf, cap);
+                        if (!nb) break;
+                        buf = nb;
+                    }
+                    memcpy(buf + len, tmp, n);
+                    len += n;
+                }
+                buf[len] = '\0';
+                strada_decref(out);
+                out = strada_new_str_len(buf, len);
+                free(buf);
+            }
+            int st = pclose(fp);
+            int code = WIFEXITED(st) ? WEXITSTATUS(st) : st;
+            rc = strada_new_int(code);
+        }
+    }
+    return { "code" => $rc, "output" => $out };
+}
+
+func is_macos() int {
+    my int $mac = 0;
+    __C__ {
+#ifdef __APPLE__
+        mac = strada_new_int(1);
+#endif
+    }
+    return $mac;
+}
+
+func strada_bin() str {
+    my str $env = "" . (core::getenv("STRADA") // "");
+    if (length($env) > 0) { return $env; }
+    return "strada";
+}
+
+func detect_engine(str $file_path, str $content) str {
+    if ($content =~ /use\s+MobileBridge\b/) { return "mobile"; }
+    if ($content =~ /use\s+WebView\b/) { return "webview"; }
+    if ($content =~ /use\s+gtk4\b/) { return "gtk4"; }
+    if ($content =~ /use\s+libui\b/) { return "libui"; }
+    if (index($file_path, "/mobile/") >= 0) { return "mobile"; }
+    if (index($file_path, "/webview/") >= 0) { return "webview"; }
+    if (index($file_path, "/gtk4/") >= 0) { return "gtk4"; }
+    if (index($file_path, "/libui/") >= 0) { return "libui"; }
+    return "cli";
+}
+
+func check_code(str $file_path, str $content, str $strada_ui_dir) scalar {
+    my str $dir = "/tmp";
+    my str $tmp_path = "/tmp/.strada_studio_tmp_check_" . core::getpid() . ".strada";
+    my str $display_file = $file_path;
+    if (length($file_path) > 0) {
+        my str $parent = core::dirname($file_path);
+        if (core::is_dir($parent) == 1) {
+            $dir = $parent;
+            $tmp_path = $parent . "/.strada_studio_tmp_check_" . core::getpid() . ".strada";
+        }
+    } else {
+        $display_file = "untitled.strada";
+    }
+
+    # Prepend use lib paths for strada-ui if the file doesn't already resolve them
+    my int $line_offset = 0;
+    my str $check_src = $content;
+    if (length($strada_ui_dir) > 0 && core::is_dir($strada_ui_dir) == 1) {
+        my str $prefix = "";
+        if ($content =~ /use\s+libui\b/ && !($content =~ /use\s+lib\s+["'][^"']*libui/)) {
+            $prefix = $prefix . "use lib \"" . $strada_ui_dir . "/libui\";\n";
+            $line_offset = $line_offset + 1;
+        }
+        if ($content =~ /use\s+gtk4\b/ && !($content =~ /use\s+lib\s+["'][^"']*gtk4/)) {
+            $prefix = $prefix . "use lib \"" . $strada_ui_dir . "/gtk4\";\n";
+            $line_offset = $line_offset + 1;
+        }
+        if ($content =~ /use\s+WebView\b/ && !($content =~ /use\s+lib\s+["'][^"']*webview/)) {
+            $prefix = $prefix . "use lib \"" . $strada_ui_dir . "/webview\";\n";
+            $line_offset = $line_offset + 1;
+        }
+        if ($content =~ /use\s+MobileBridge\b/ && !($content =~ /use\s+lib\s+["'][^"']*mobile/)) {
+            $prefix = $prefix . "use lib \"" . $strada_ui_dir . "/mobile/strada\";\n";
+            $line_offset = $line_offset + 1;
+        }
+        if ($line_offset > 0) {
+            $check_src = $prefix . $content;
+        }
+    }
+
+    core::spew($tmp_path, $check_src);
+    my str $cmd = "cd " . Compiler::shell_quote($dir) . " && " .
+                  Compiler::shell_quote(Compiler::strada_bin()) . " --check " .
+                  Compiler::shell_quote($tmp_path) . " 2>&1";
+    my scalar $res = Compiler::run_cmd_capture($cmd);
+    core::unlink($tmp_path);
+
+    my array @diags = ();
+    my str $raw = "" . $res->{"output"};
+    my array @lines = split("\n", $raw);
+    foreach my str $ln (@lines) {
+        if ($ln =~ /^(.+?):(\d+):(?:(\d+):)?\s*(error|warning):\s*(.+)$/) {
+            my int $line_no = int($2) - $line_offset;
+            if ($line_no < 1) { $line_no = 1; }
+            my int $col_no = defined($3) && length($3) > 0 ? int($3) : 1;
+            push(@diags, {
+                "file"     => $display_file,
+                "line"     => $line_no,
+                "col"      => $col_no,
+                "severity" => $4,
+                "message"  => $5
+            });
+        } elsif ($ln =~ /^syntax error.*line\s+(\d+)/i) {
+            my int $line_no = int($1) - $line_offset;
+            if ($line_no < 1) { $line_no = 1; }
+            push(@diags, {
+                "file"     => $display_file,
+                "line"     => $line_no,
+                "col"      => 1,
+                "severity" => "error",
+                "message"  => $ln
+            });
+        }
+    }
+
+    my int $rc = $res->{"code"};
+    if ($rc != 0 && size(@diags) == 0 && length(trim($raw)) > 0) {
+        push(@diags, {
+            "file"     => $display_file,
+            "line"     => 1,
+            "col"      => 1,
+            "severity" => "error",
+            "message"  => trim($raw)
+        });
+    }
+
+    return {
+        "ok"          => ($rc == 0 ? 1 : 0),
+        "code"        => $rc,
+        "diagnostics" => \@diags,
+        "raw"         => $raw
+    };
+}
+
+func _output_bin_path(str $file_path) str {
+    if ($file_path =~ /^(.+)\.strada$/) {
+        return $1;
+    }
+    return $file_path . ".out";
+}
+
+func _find_mobile_root(str $file_path) str {
+    my str $dir = core::dirname($file_path);
+    if (core::is_file($dir . "/Makefile") == 1 && core::is_dir($dir . "/ios") == 1) {
+        return $dir;
+    }
+    my str $parent = core::dirname($dir);
+    if (core::is_file($parent . "/Makefile") == 1 && core::is_dir($parent . "/ios") == 1) {
+        return $parent;
+    }
+    return "";
+}
+
+func build_file(str $file_path, str $engine_in, str $strada_ui_dir) scalar {
+    if (core::is_file($file_path) != 1) {
+        return { "ok" => 0, "code" => 1, "output" => "File not found: " . $file_path, "binary" => "" };
+    }
+    my str $content = "" . (core::slurp($file_path) // "");
+    my str $engine = length($engine_in) > 0 && $engine_in ne "auto"
+                     ? $engine_in
+                     : Compiler::detect_engine($file_path, $content);
+
+    my str $dir = core::dirname($file_path);
+    my str $bin = Compiler::_output_bin_path($file_path);
+    my str $strada = Compiler::shell_quote(Compiler::strada_bin());
+    my str $qfile = Compiler::shell_quote($file_path);
+    my str $qbin = Compiler::shell_quote($bin);
+    my int $mac = Compiler::is_macos();
+    my str $cmd = "";
+
+    if ($engine eq "mobile") {
+        my str $mroot = Compiler::_find_mobile_root($file_path);
+        if (length($mroot) == 0 && length($strada_ui_dir) > 0) {
+            $mroot = $strada_ui_dir . "/mobile";
+        }
+        $cmd = "make -C " . Compiler::shell_quote($mroot) . " host-test 2>&1";
+        my scalar $res = Compiler::run_cmd_capture($cmd);
+        return {
+            "ok"     => ($res->{"code"} == 0 ? 1 : 0),
+            "code"   => $res->{"code"},
+            "engine" => "mobile",
+            "output" => $res->{"output"},
+            "binary" => $mroot . "/t/test_mobile"
+        };
+    } elsif ($engine eq "libui") {
+        my str $inc = Compiler::shell_quote($strada_ui_dir . "/libui/vendor/libui-ng");
+        my str $liba = Compiler::shell_quote($strada_ui_dir . "/libui/vendor/libui-ng/build/meson-out/libui.a");
+        my str $ldflags = $mac
+            ? $liba . " -Wl,-framework,Foundation -Wl,-framework,AppKit -lobjc"
+            : $liba . " $(pkg-config --libs gtk+-3.0) -lm -ldl";
+        $cmd = "cd " . Compiler::shell_quote($dir) . " && " . $strada .
+               " -I" . $inc . " " . $qfile . " -o " . $qbin . " " . $ldflags . " 2>&1";
+    } elsif ($engine eq "gtk4") {
+        $cmd = "cd " . Compiler::shell_quote($dir) . " && " . $strada .
+               " $(pkg-config --cflags gtk4) " . $qfile . " -o " . $qbin .
+               " $(pkg-config --libs gtk4 | sed -E 's/-framework[[:space:]]+([^[:space:]]+)/-Wl,-framework,\\1/g') 2>&1";
+    } elsif ($engine eq "webview") {
+        my str $inc = Compiler::shell_quote($strada_ui_dir . "/webview/vendor/webview/core/include");
+        my str $liba = Compiler::shell_quote($strada_ui_dir . "/webview/build/libwebview.a");
+        my str $ldflags = $mac
+            ? $liba . " -Wl,-framework,WebKit -Wl,-framework,Cocoa -lc++ -ldl"
+            : $liba . " $(pkg-config --libs gtk4 webkitgtk-6.0 2>/dev/null || pkg-config --libs gtk+-3.0 webkit2gtk-4.1) -lstdc++ -ldl";
+        $cmd = "cd " . Compiler::shell_quote($dir) . " && " . $strada .
+               " -DWEBVIEW_STATIC -I" . $inc . " " . $qfile . " -o " . $qbin . " " . $ldflags . " 2>&1";
+    } else {
+        $cmd = "cd " . Compiler::shell_quote($dir) . " && " . $strada .
+               " " . $qfile . " -o " . $qbin . " 2>&1";
+    }
+
+    my scalar $res = Compiler::run_cmd_capture($cmd);
+    return {
+        "ok"     => ($res->{"code"} == 0 ? 1 : 0),
+        "code"   => $res->{"code"},
+        "engine" => $engine,
+        "output" => $res->{"output"},
+        "binary" => $bin
+    };
+}
+
+func run_file(str $file_path, str $engine_in, str $strada_ui_dir) scalar {
+    my scalar $bres = Compiler::build_file($file_path, $engine_in, $strada_ui_dir);
+    if ($bres->{"ok"} != 1) {
+        return $bres;
+    }
+    my str $engine = $bres->{"engine"};
+    my str $bin = $bres->{"binary"};
+    my str $dir = core::dirname($file_path);
+
+    if ($engine eq "mobile") {
+        return $bres;
+    }
+
+    if ($engine eq "libui" || $engine eq "gtk4" || $engine eq "webview") {
+        my str $launch = "cd " . Compiler::shell_quote($dir) .
+                         " && nohup " . Compiler::shell_quote($bin) .
+                         " >/tmp/strada-studio-app.log 2>&1 </dev/null &";
+        Compiler::run_cmd_capture($launch);
+        return {
+            "ok"       => 1,
+            "code"     => 0,
+            "launched" => 1,
+            "engine"   => $engine,
+            "binary"   => $bin,
+            "output"   => $bres->{"output"} . "\nLaunched GUI application (" . $engine . "): " . $bin
+        };
+    }
+
+    my scalar $rres = Compiler::run_cmd_capture("cd " . Compiler::shell_quote($dir) . " && " . Compiler::shell_quote($bin) . " 2>&1");
+    return {
+        "ok"       => ($rres->{"code"} == 0 ? 1 : 0),
+        "code"     => $rres->{"code"},
+        "launched" => 0,
+        "engine"   => $engine,
+        "binary"   => $bin,
+        "output"   => $rres->{"output"}
+    };
+}
+
+func build_ios(str $project_dir) scalar {
+    if (core::is_file($project_dir . "/ios/build-ios.sh") != 1) {
+        return { "ok" => 0, "code" => 1, "output" => "No ios/build-ios.sh found in " . $project_dir };
+    }
+    my scalar $res = Compiler::run_cmd_capture("make -C " . Compiler::shell_quote($project_dir) . " ios 2>&1");
+    return {
+        "ok"     => ($res->{"code"} == 0 ? 1 : 0),
+        "code"   => $res->{"code"},
+        "output" => $res->{"output"}
+    };
+}
+
+func run_terminal(str $cwd, str $cmd) scalar {
+    my str $dir = core::is_dir($cwd) == 1 ? $cwd : ".";
+    my str $full = "cd " . Compiler::shell_quote($dir) . " && " . $cmd . " 2>&1";
+    my scalar $res = Compiler::run_cmd_capture($full);
+    return {
+        "ok"     => ($res->{"code"} == 0 ? 1 : 0),
+        "code"   => $res->{"code"},
+        "output" => $res->{"output"}
+    };
+}
+
+func list_docs() scalar {
+    my array @topics = (
+        "QUICK REFERENCE", "TUTORIAL", "LANGUAGE GUIDE", "OOP GUIDE",
+        "FFI GUIDE", "BUILTIN FUNCTIONS", "STRADA QUICK MEMORY",
+        "EVENT LOOP", "RUNTIME API", "COMPILER ARCHITECTURE",
+        "DEBUGGING", "PERL INTEGRATION", "INTERPRETER",
+        "sys", "regex", "types", "async", "math", "filehandles"
+    );
+    return \@topics;
+}
+
+func get_doc(str $topic) scalar {
+    my str $t = trim($topic);
+    if (length($t) == 0) {
+        return Compiler::run_cmd_capture(Compiler::shell_quote(Compiler::strada_bin()) . " --doc --list 2>&1");
+    }
+    my str $cmd = Compiler::shell_quote(Compiler::strada_bin()) . " --doc --raw " . Compiler::shell_quote($t) . " 2>&1";
+    my scalar $res = Compiler::run_cmd_capture($cmd);
+    if ($res->{"code"} != 0 || length(trim($res->{"output"})) == 0) {
+        $res = Compiler::run_cmd_capture(Compiler::shell_quote(Compiler::strada_bin()) . " --doc " . Compiler::shell_quote($t) . " 2>&1");
+    }
+    return {
+        "ok"    => ($res->{"code"} == 0 ? 1 : 0),
+        "topic" => $t,
+        "text"  => $res->{"output"}
+    };
+}

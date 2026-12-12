@@ -1,0 +1,199 @@
+package Analyzer;
+version "1.0.0";
+
+func outline(str $content) scalar {
+    my array @symbols = ();
+    my array @lines = split("\n", $content);
+    my int $ln = 1;
+    foreach my str $line (@lines) {
+        my str $t = trim($line);
+        if ($t =~ /^package\s+([A-Za-z_][A-Za-z0-9_:]*)\s*;/) {
+            push(@symbols, { "kind" => "package", "name" => $1, "line" => $ln, "detail" => "package" });
+        } elsif ($t =~ /^(?:(async|extern|private)\s+)?(?:func|fn)\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(([^)]*)\)\s*([A-Za-z0-9_<>:]*)/) {
+            my str $mod = defined($1) && length($1) > 0 ? $1 . " " : "";
+            my str $ret = defined($4) && length($4) > 0 ? $4 : "void";
+            push(@symbols, {
+                "kind"   => "func",
+                "name"   => $2,
+                "line"   => $ln,
+                "detail" => $mod . "(" . $3 . ") -> " . $ret
+            });
+        } elsif ($t =~ /^has\s+(?:(ro|rw)\s+)?([A-Za-z0-9_<>]+)\s+([\$\@\%][A-Za-z_][A-Za-z0-9_]*)/) {
+            my str $acc = defined($1) && length($1) > 0 ? $1 . " " : "";
+            push(@symbols, {
+                "kind"   => "field",
+                "name"   => $3,
+                "line"   => $ln,
+                "detail" => $acc . $2
+            });
+        } elsif ($t =~ /^our\s+([A-Za-z0-9_<>]+)\s+([\$\@\%][A-Za-z_][A-Za-z0-9_]*)/) {
+            push(@symbols, {
+                "kind"   => "var",
+                "name"   => $2,
+                "line"   => $ln,
+                "detail" => "our " . $1
+            });
+        } elsif ($t =~ /^enum\s+([A-Za-z_][A-Za-z0-9_]*)/) {
+            push(@symbols, {
+                "kind"   => "enum",
+                "name"   => $1,
+                "line"   => $ln,
+                "detail" => "enum"
+            });
+        }
+        $ln = $ln + 1;
+    }
+    return \@symbols;
+}
+
+func _entry(str $label, str $kind, str $detail, str $doc, str $ins) scalar {
+    return {
+        "label"  => $label,
+        "kind"   => $kind,
+        "detail" => $detail,
+        "doc"    => $doc,
+        "insert" => $ins
+    };
+}
+
+func completions() scalar {
+    my array @c = ();
+
+    # Keywords & types
+    push(@c, Analyzer::_entry("func", "keyword", "func name(params) ret { ... }", "Declare a Strada function.", "func name() void {\n    \n}"));
+    push(@c, Analyzer::_entry("async func", "keyword", "async func name(...) type", "Declare an asynchronous thread-pool function.", "async func task() int {\n    return 0;\n}"));
+    push(@c, Analyzer::_entry("package", "keyword", "package Name;", "Declare the current package/class namespace.", "package MyApp;"));
+    push(@c, Analyzer::_entry("extends", "keyword", "extends BaseClass;", "Inherit from a parent Moose-style class.", "extends BaseClass;"));
+    push(@c, Analyzer::_entry("has", "keyword", "has rw|ro type $attr = val;", "Declare an OOP attribute with auto-generated accessor.", "has rw str $name = \"\";"));
+    push(@c, Analyzer::_entry("use strict \"types\";", "keyword", "Enable strict compile-time type checks", "Turns type mismatches in the current file into compile errors.", "use strict \"types\";"));
+    push(@c, Analyzer::_entry("try", "keyword", "try { ... } catch ($e) { ... }", "Exception handling block.", "try {\n    \n} catch (\$e) {\n    say(\$e);\n}"));
+    push(@c, Analyzer::_entry("__C__", "keyword", "__C__ { ... }", "Embed inline C code using StradaValue* runtime helpers.", "__C__ {\n    \n}"));
+
+    # Built-in functions
+    push(@c, Analyzer::_entry("say", "function", "say(str $text) void", "Print text to stdout followed by a newline.", "say("));
+    push(@c, Analyzer::_entry("print", "function", "print(str $text) void", "Print text to stdout without a trailing newline.", "print("));
+    push(@c, Analyzer::_entry("sprintf", "function", "sprintf(str $fmt, ...@args) str", "Format a string using printf-style specifiers.", "sprintf("));
+    push(@c, Analyzer::_entry("push", "function", "push(@arr, $val) void", "Append an element to the end of an array.", "push("));
+    push(@c, Analyzer::_entry("pop", "function", "pop(@arr) scalar", "Remove and return the last element of an array.", "pop("));
+    push(@c, Analyzer::_entry("size", "function", "size(@arr | $aref) int", "Return the number of elements in an array or arrayref.", "size("));
+    push(@c, Analyzer::_entry("keys", "function", "keys(%h) array", "Return all keys of a hash.", "keys("));
+    push(@c, Analyzer::_entry("values", "function", "values(%h) array", "Return all values of a hash.", "values("));
+    push(@c, Analyzer::_entry("exists", "function", "exists(%h, $key) int", "Return 1 if a key exists in a hash.", "exists("));
+    push(@c, Analyzer::_entry("defined", "function", "defined($val) int", "Return 1 if a scalar is not undef.", "defined("));
+    push(@c, Analyzer::_entry("length", "function", "length(str $s) int", "Return character length of a string.", "length("));
+    push(@c, Analyzer::_entry("substr", "function", "substr(str $s, int $off, int $len) str", "Extract a substring.", "substr("));
+    push(@c, Analyzer::_entry("split", "function", "split(str $sep, str $s) array", "Split string into an array by delimiter/regex.", "split("));
+    push(@c, Analyzer::_entry("join", "function", "join(str $sep, @arr) str", "Join array elements into a string.", "join("));
+    push(@c, Analyzer::_entry("trim", "function", "trim(str $s) str", "Strip leading and trailing whitespace.", "trim("));
+    push(@c, Analyzer::_entry("replace_all", "function", "replace_all(str $s, str $old, str $new) str", "Literal string replacement (not regex).", "replace_all("));
+
+    # Standard library namespaces
+    push(@c, Analyzer::_entry("core::slurp", "namespace", "core::slurp(str $path) str", "Read entire file contents as a string (undef on failure).", "core::slurp("));
+    push(@c, Analyzer::_entry("core::spew", "namespace", "core::spew(str $path, str $data) void", "Write a string to a file.", "core::spew("));
+    push(@c, Analyzer::_entry("core::readdir", "namespace", "core::readdir(str $dir) array", "List entries inside a directory (excluding . and ..).", "core::readdir("));
+    push(@c, Analyzer::_entry("core::is_dir", "namespace", "core::is_dir(str $path) int", "Return 1 if path is a directory.", "core::is_dir("));
+    push(@c, Analyzer::_entry("core::is_file", "namespace", "core::is_file(str $path) int", "Return 1 if path is a regular file.", "core::is_file("));
+    push(@c, Analyzer::_entry("core::mkdir", "namespace", "core::mkdir(str $path, int $mode) int", "Create a directory with permissions (e.g. 493 = 0755).", "core::mkdir("));
+    push(@c, Analyzer::_entry("core::getenv", "namespace", "core::getenv(str $name) str", "Read an environment variable.", "core::getenv("));
+    push(@c, Analyzer::_entry("core::time", "namespace", "core::time() int", "Current Unix epoch timestamp in seconds.", "core::time()"));
+    push(@c, Analyzer::_entry("JSON::encode", "namespace", "JSON::encode(scalar $val) str", "Serialize a Strada hash/array/scalar to JSON.", "JSON::encode("));
+    push(@c, Analyzer::_entry("JSON::decode", "namespace", "JSON::decode(str $json) scalar", "Parse a JSON string into a Strada value.", "JSON::decode("));
+    push(@c, Analyzer::_entry("math::sqrt", "namespace", "math::sqrt(num $x) num", "Square root of $x.", "math::sqrt("));
+    push(@c, Analyzer::_entry("async::all", "namespace", "async::all(\\@futures) array", "Await an array of async futures and return their results.", "async::all("));
+
+    # libui (libui-ng)
+    push(@c, Analyzer::_entry("libui::init_or_die", "ui", "libui::init_or_die() void", "Initialize libui-ng (Cocoa/GTK3/Win32) or die on error.", "libui::init_or_die();"));
+    push(@c, Analyzer::_entry("libui::new_window", "ui", "libui::new_window(str $title, int $w, int $h, int $has_menubar) int", "Create a native OS window.", "libui::new_window(\"Title\", 480, 320, 0)"));
+    push(@c, Analyzer::_entry("libui::window_set_margined", "ui", "libui::window_set_margined(int $win, int $margined) void", "Enable OS-standard outer padding inside a window.", "libui::window_set_margined("));
+    push(@c, Analyzer::_entry("libui::window_set_child", "ui", "libui::window_set_child(int $win, int $child) void", "Attach the root container/widget to a window.", "libui::window_set_child("));
+    push(@c, Analyzer::_entry("libui::window_on_closing", "ui", "libui::window_on_closing(int $win, scalar $cb) void", "Register close callback; return 1 to allow closing.", "libui::window_on_closing("));
+    push(@c, Analyzer::_entry("libui::new_vertical_box", "ui", "libui::new_vertical_box() int", "Create a vertical layout container.", "libui::new_vertical_box()"));
+    push(@c, Analyzer::_entry("libui::new_horizontal_box", "ui", "libui::new_horizontal_box() int", "Create a horizontal layout container.", "libui::new_horizontal_box()"));
+    push(@c, Analyzer::_entry("libui::box_append", "ui", "libui::box_append(int $box, int $child, int $stretchy) void", "Append a child control to a box (stretchy=1 expands).", "libui::box_append("));
+    push(@c, Analyzer::_entry("libui::new_label", "ui", "libui::new_label(str $text) int", "Create a static text label.", "libui::new_label("));
+    push(@c, Analyzer::_entry("libui::label_set_text", "ui", "libui::label_set_text(int $lbl, str $text) void", "Update label text.", "libui::label_set_text("));
+    push(@c, Analyzer::_entry("libui::new_button", "ui", "libui::new_button(str $text) int", "Create a native push button.", "libui::new_button("));
+    push(@c, Analyzer::_entry("libui::button_on_clicked", "ui", "libui::button_on_clicked(int $btn, scalar $cb) void", "Handle button click: func (int $b) void { ... }", "libui::button_on_clicked("));
+    push(@c, Analyzer::_entry("libui::new_entry", "ui", "libui::new_entry() int", "Create a single-line text input.", "libui::new_entry()"));
+    push(@c, Analyzer::_entry("libui::entry_text", "ui", "libui::entry_text(int $e) str", "Read text from an entry.", "libui::entry_text("));
+    push(@c, Analyzer::_entry("libui::new_checkbox", "ui", "libui::new_checkbox(str $text) int", "Create a checkbox control.", "libui::new_checkbox("));
+    push(@c, Analyzer::_entry("libui::new_slider", "ui", "libui::new_slider(int $min, int $max) int", "Create an integer slider.", "libui::new_slider(0, 100)"));
+    push(@c, Analyzer::_entry("libui::new_combobox", "ui", "libui::new_combobox() int", "Create a dropdown selector.", "libui::new_combobox()"));
+    push(@c, Analyzer::_entry("libui::new_area", "ui", "libui::new_area(scalar $handlers) int", "Create a 2D drawing canvas ({ draw => ..., mouse_event => ... }).", "libui::new_area("));
+    push(@c, Analyzer::_entry("libui::new_menu", "ui", "libui::new_menu(str $name) int", "Create a top-level native OS menu before libui::new_window.", "libui::new_menu(\"File\")"));
+    push(@c, Analyzer::_entry("libui::menu_append_item", "ui", "libui::menu_append_item(int $menu, str $name) int", "Append a clickable item to a libui menu.", "libui::menu_append_item("));
+    push(@c, Analyzer::_entry("libui::menu_item_on_clicked", "ui", "libui::menu_item_on_clicked(int $item, scalar $cb) void", "Register menu item handler: func (int $mi, int $win) void { ... }", "libui::menu_item_on_clicked("));
+    push(@c, Analyzer::_entry("libui::control_show", "ui", "libui::control_show(int $ctrl) void", "Show a window or control.", "libui::control_show("));
+    push(@c, Analyzer::_entry("libui::run", "ui", "libui::run() void", "Start the native UI event loop.", "libui::run();"));
+    push(@c, Analyzer::_entry("libui::quit", "ui", "libui::quit() void", "Exit the libui event loop.", "libui::quit();"));
+    push(@c, Analyzer::_entry("libui::uninit", "ui", "libui::uninit() void", "Free retained callbacks and shut down libui.", "libui::uninit();"));
+
+    # gtk4
+    push(@c, Analyzer::_entry("gtk4::application_new", "ui", "gtk4::application_new(str $app_id, int $flags) int", "Create a GtkApplication instance.", "gtk4::application_new(\"org.strada.app\", gtk4::APP_FLAGS_NON_UNIQUE())"));
+    push(@c, Analyzer::_entry("gtk4::application_on_activate", "ui", "gtk4::application_on_activate(int $app, scalar $cb) int", "Register activate handler: func (int $a) void { ... }", "gtk4::application_on_activate("));
+    push(@c, Analyzer::_entry("gtk4::application_window_new", "ui", "gtk4::application_window_new(int $app) int", "Create a GtkApplicationWindow.", "gtk4::application_window_new("));
+    push(@c, Analyzer::_entry("gtk4::application_run", "ui", "gtk4::application_run(int $app) int", "Run the GTK 4 main loop and return exit status.", "gtk4::application_run("));
+    push(@c, Analyzer::_entry("gtk4::window_set_title", "ui", "gtk4::window_set_title(int $win, str $title) void", "Set window title.", "gtk4::window_set_title("));
+    push(@c, Analyzer::_entry("gtk4::window_set_default_size", "ui", "gtk4::window_set_default_size(int $win, int $w, int $h) void", "Set default window width and height.", "gtk4::window_set_default_size("));
+    push(@c, Analyzer::_entry("gtk4::window_set_child", "ui", "gtk4::window_set_child(int $win, int $child) void", "Set the root widget inside a window.", "gtk4::window_set_child("));
+    push(@c, Analyzer::_entry("gtk4::window_present", "ui", "gtk4::window_present(int $win) void", "Show and focus the window.", "gtk4::window_present("));
+    push(@c, Analyzer::_entry("gtk4::box_new", "ui", "gtk4::box_new(int $orientation, int $spacing) int", "Create a GtkBox layout container.", "gtk4::box_new(gtk4::ORIENTATION_VERTICAL(), 12)"));
+    push(@c, Analyzer::_entry("gtk4::box_append", "ui", "gtk4::box_append(int $box, int $child) void", "Append a child widget to a GtkBox.", "gtk4::box_append("));
+    push(@c, Analyzer::_entry("gtk4::label_new", "ui", "gtk4::label_new(str $text) int", "Create a GtkLabel.", "gtk4::label_new("));
+    push(@c, Analyzer::_entry("gtk4::button_new_with_label", "ui", "gtk4::button_new_with_label(str $label) int", "Create a GtkButton.", "gtk4::button_new_with_label("));
+    push(@c, Analyzer::_entry("gtk4::button_on_clicked", "ui", "gtk4::button_on_clicked(int $btn, scalar $cb) int", "Handle button click signal.", "gtk4::button_on_clicked("));
+    push(@c, Analyzer::_entry("gtk4::entry_new", "ui", "gtk4::entry_new() int", "Create a single-line GtkEntry.", "gtk4::entry_new()"));
+    push(@c, Analyzer::_entry("gtk4::entry_get_text", "ui", "gtk4::entry_get_text(int $entry) str", "Read text from a GtkEntry.", "gtk4::entry_get_text("));
+    push(@c, Analyzer::_entry("gtk4::css_load_global", "ui", "gtk4::css_load_global(str $css) int", "Apply global CSS styling to the GTK 4 display.", "gtk4::css_load_global("));
+    push(@c, Analyzer::_entry("gtk4::widget_add_css_class", "ui", "gtk4::widget_add_css_class(int $w, str $cls) void", "Add a CSS class (e.g. \"suggested-action\") to a widget.", "gtk4::widget_add_css_class("));
+    push(@c, Analyzer::_entry("gtk4::widget_on_hover_enter", "ui", "gtk4::widget_on_hover_enter(int $w, scalar $cb) void", "Attach hover-enter controller: func (int $w, num $x, num $y) void { ... }", "gtk4::widget_on_hover_enter("));
+    push(@c, Analyzer::_entry("gtk4::widget_on_hover_leave", "ui", "gtk4::widget_on_hover_leave(int $w, scalar $cb) void", "Attach hover-leave controller: func (int $w) void { ... }", "gtk4::widget_on_hover_leave("));
+    push(@c, Analyzer::_entry("gtk4::widget_on_hover_motion", "ui", "gtk4::widget_on_hover_motion(int $w, scalar $cb) void", "Track pointer motion over a widget: func (int $w, num $x, num $y) void { ... }", "gtk4::widget_on_hover_motion("));
+    push(@c, Analyzer::_entry("gtk4::widget_on_focus_enter", "ui", "gtk4::widget_on_focus_enter(int $w, scalar $cb) void", "Attach keyboard focus-enter controller: func (int $w) void { ... }", "gtk4::widget_on_focus_enter("));
+    push(@c, Analyzer::_entry("gtk4::widget_on_focus_leave", "ui", "gtk4::widget_on_focus_leave(int $w, scalar $cb) void", "Attach keyboard focus-leave controller: func (int $w) void { ... }", "gtk4::widget_on_focus_leave("));
+    push(@c, Analyzer::_entry("gtk4::widget_on_click", "ui", "gtk4::widget_on_click(int $w, int $btn, scalar $cb) void", "Attach click gesture (btn 1=left, 3=right, 0=any): func (int $w, int $np, num $x, num $y) void", "gtk4::widget_on_click("));
+    push(@c, Analyzer::_entry("gtk4::menu_new", "ui", "gtk4::menu_new() int", "Create a GMenu model for GTK 4 menu bars / popovers.", "gtk4::menu_new()"));
+    push(@c, Analyzer::_entry("gtk4::popover_menu_bar_new_from_model", "ui", "gtk4::popover_menu_bar_new_from_model(int $menu) int", "Create a GtkPopoverMenuBar widget from a GMenu.", "gtk4::popover_menu_bar_new_from_model("));
+    push(@c, Analyzer::_entry("gtk4::alert_dialog_show", "ui", "gtk4::alert_dialog_show(int $win, str $msg, str $detail, scalar $btns, scalar $cb) void", "Show an async native alert dialog.", "gtk4::alert_dialog_show("));
+
+    # WebView
+    push(@c, Analyzer::_entry("WebView::create", "ui", "WebView::create(int $debug) int", "Create a native WebView window (debug=1 enables DevTools).", "WebView::create(1)"));
+    push(@c, Analyzer::_entry("WebView::set_title", "ui", "WebView::set_title(int $w, str $title) int", "Set the WebView window title.", "WebView::set_title("));
+    push(@c, Analyzer::_entry("WebView::set_size", "ui", "WebView::set_size(int $w, int $width, int $height, int $hints) int", "Set WebView window size (WebView::HINT_NONE()).", "WebView::set_size("));
+    push(@c, Analyzer::_entry("WebView::set_html", "ui", "WebView::set_html(int $w, str $html) int", "Load an HTML document into the WebView.", "WebView::set_html("));
+    push(@c, Analyzer::_entry("WebView::set_menu", "ui", "WebView::set_menu(int $w, str $app_name, scalar $menus, scalar $cb) void", "Install native macOS Cocoa menu bar (File/Edit/...) with Strada action callback.", "WebView::set_menu("));
+    push(@c, Analyzer::_entry("WebView::set_icon", "ui", "WebView::set_icon(int $w, str $icon_path) int", "Set the application icon image (Dock / app switcher) on macOS.", "WebView::set_icon("));
+    push(@c, Analyzer::_entry("WebView::activate", "ui", "WebView::activate(int $w) void", "Promote and activate the macOS WebView window & menu bar.", "WebView::activate("));
+    push(@c, Analyzer::_entry("WebView::bind_sync", "ui", "WebView::bind_sync(int $w, str $name, scalar $cb) int", "Expose a Strada closure to JS returning JSON: func (str $req) str { ... }", "WebView::bind_sync("));
+    push(@c, Analyzer::_entry("WebView::eval", "ui", "WebView::eval(int $w, str $js) int", "Evaluate JavaScript inside the WebView.", "WebView::eval("));
+    push(@c, Analyzer::_entry("WebView::run", "ui", "WebView::run(int $w) int", "Run the native WebView event loop.", "WebView::run("));
+    push(@c, Analyzer::_entry("WebView::destroy", "ui", "WebView::destroy(int $w) int", "Destroy the WebView and release bound closures.", "WebView::destroy("));
+
+    # MobileBridge
+    push(@c, Analyzer::_entry("MobileBridge::register", "ui", "MobileBridge::register(str $name, scalar $cb) void", "Register a mobile JSON-RPC handler for iOS & Android.", "MobileBridge::register("));
+    push(@c, Analyzer::_entry("MobileBridge::set_html", "ui", "MobileBridge::set_html(str $html) void", "Set the HTML UI loaded by WKWebView (iOS) and WebView (Android).", "MobileBridge::set_html("));
+
+    return \@c;
+}
+
+func hover_info(str $symbol) scalar {
+    my str $q = trim($symbol);
+    if (length($q) == 0) {
+        return { "found" => 0 };
+    }
+    my scalar $items = Analyzer::completions();
+    my int $n = size($items);
+    for (my int $i = 0; $i < $n; $i = $i + 1) {
+        my scalar $it = $items->[$i];
+        if ($it->{"label"} eq $q) {
+            return {
+                "found"     => 1,
+                "label"     => $it->{"label"},
+                "kind"      => $it->{"kind"},
+                "signature" => $it->{"detail"},
+                "doc"       => $it->{"doc"}
+            };
+        }
+    }
+    return { "found" => 0 };
+}

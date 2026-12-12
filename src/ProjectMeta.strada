@@ -1,0 +1,238 @@
+package ProjectMeta;
+version "1.0.0";
+
+use JSON;
+use Compiler;
+use Workspace;
+use FormCodeGen;
+
+func meta_path(str $workspace) str {
+    return Workspace::join_path($workspace, "strada-project.json");
+}
+
+func defaults(str $workspace) scalar {
+    my str $base = "" . (core::basename($workspace) // "StradaApp");
+    my str $ident = FormCodeGen::sanitize_ident($base, "StradaApp");
+    my str $main_rel = "src/main.strada";
+    if (core::is_file(Workspace::join_path($workspace, "main.strada")) == 1) {
+        $main_rel = "main.strada";
+    }
+    return {
+        "name"       => $base,
+        "bundle_id"  => "org.strada." . lc($ident),
+        "version"    => "1.0.0",
+        "engine"     => "libui",
+        "main_file"  => $main_rel,
+        "icon"       => "assets/AppIcon.png",
+        "icns"       => "assets/AppIcon.icns",
+        "author"     => "",
+        "copyright"  => "Copyright © 2026",
+        "icon_glyph" => substr($base, 0, 1),
+        "icon_shape" => "squircle",
+        "icon_bg1"   => "#ff6a52",
+        "icon_bg2"   => "#7c3aed",
+        "icon_fg"    => "#ffffff"
+    };
+}
+
+func load(str $workspace) scalar {
+    my scalar $meta = ProjectMeta::defaults($workspace);
+    my str $p = ProjectMeta::meta_path($workspace);
+    if (core::is_file($p) == 1) {
+        my scalar $raw = core::slurp($p);
+        if (defined($raw)) {
+            my scalar $parsed = JSON::decode("" . $raw);
+            if (defined($parsed) && ref($parsed) eq "HASH") {
+                my array @k = keys(%{$meta});
+                for (my int $i = 0; $i < size(@k); $i = $i + 1) {
+                    my str $key = $k[$i];
+                    if (exists($parsed, $key) && defined($parsed->{$key})) {
+                        $meta->{$key} = $parsed->{$key};
+                    }
+                }
+            }
+        }
+    }
+    return $meta;
+}
+
+func save(str $workspace, scalar $in_meta) scalar {
+    my scalar $meta = ProjectMeta::defaults($workspace);
+    if (defined($in_meta) && ref($in_meta) eq "HASH") {
+        my array @k = keys(%{$meta});
+        for (my int $i = 0; $i < size(@k); $i = $i + 1) {
+            my str $key = $k[$i];
+            if (exists($in_meta, $key) && defined($in_meta->{$key})) {
+                $meta->{$key} = $in_meta->{$key};
+            }
+        }
+    }
+    my str $p = ProjectMeta::meta_path($workspace);
+    my int $rc = core::spew($p, JSON::encode($meta));
+    if ($rc == 0) {
+        return { "ok" => 0, "error" => "Failed to write " . $p };
+    }
+    return { "ok" => 1, "path" => $p, "meta" => $meta };
+}
+
+func _ensure_parent(str $file_path) void {
+    my str $d = "" . (core::dirname($file_path) // ".");
+    if (core::is_dir($d) != 1) {
+        core::system("mkdir -p " . Compiler::shell_quote($d));
+    }
+}
+
+func build_icns(str $png_path, str $icns_path) int {
+    if (Compiler::is_macos() != 1) {
+        return 0;
+    }
+    if (core::is_file($png_path) != 1) {
+        return 0;
+    }
+    ProjectMeta::_ensure_parent($icns_path);
+    my str $iconset = $icns_path . ".tmp.iconset";
+    my str $qpng = Compiler::shell_quote($png_path);
+    my str $qset = Compiler::shell_quote($iconset);
+    my str $qicns = Compiler::shell_quote($icns_path);
+    my str $cmd = "rm -rf " . $qset . " && mkdir -p " . $qset .
+        " && sips -z 16 16 " . $qpng . " --out " . $qset . "/icon_16x16.png >/dev/null" .
+        " && sips -z 32 32 " . $qpng . " --out " . $qset . "/icon_16x16@2x.png >/dev/null" .
+        " && sips -z 32 32 " . $qpng . " --out " . $qset . "/icon_32x32.png >/dev/null" .
+        " && sips -z 64 64 " . $qpng . " --out " . $qset . "/icon_32x32@2x.png >/dev/null" .
+        " && sips -z 128 128 " . $qpng . " --out " . $qset . "/icon_128x128.png >/dev/null" .
+        " && sips -z 256 256 " . $qpng . " --out " . $qset . "/icon_128x128@2x.png >/dev/null" .
+        " && sips -z 256 256 " . $qpng . " --out " . $qset . "/icon_256x256.png >/dev/null" .
+        " && sips -z 512 512 " . $qpng . " --out " . $qset . "/icon_256x256@2x.png >/dev/null" .
+        " && sips -z 512 512 " . $qpng . " --out " . $qset . "/icon_512x512.png >/dev/null" .
+        " && sips -z 1024 1024 " . $qpng . " --out " . $qset . "/icon_512x512@2x.png >/dev/null" .
+        " && iconutil -c icns " . $qset . " -o " . $qicns .
+        " && rm -rf " . $qset;
+    my scalar $res = Compiler::run_cmd_capture($cmd);
+    if ($res->{"code"} == 0 && core::is_file($icns_path) == 1) {
+        return 1;
+    }
+    core::system("rm -rf " . $qset);
+    return 0;
+}
+
+func save_icon_base64(str $workspace, str $b64_png, str $rel_png) scalar {
+    my str $clean_rel = length(trim($rel_png)) > 0 ? trim($rel_png) : "assets/AppIcon.png";
+    my str $png_path = substr($clean_rel, 0, 1) eq "/"
+                       ? $clean_rel
+                       : Workspace::join_path($workspace, $clean_rel);
+    ProjectMeta::_ensure_parent($png_path);
+
+    my str $b64_tmp = $png_path . ".b64.tmp";
+    my int $wrc = core::spew($b64_tmp, $b64_png);
+    if ($wrc == 0) {
+        return { "ok" => 0, "error" => "Failed to write temp base64 file" };
+    }
+    my str $dec_flag = Compiler::is_macos() == 1 ? "-D" : "-d";
+    my str $cmd = "base64 " . $dec_flag . " -i " . Compiler::shell_quote($b64_tmp) .
+                  " -o " . Compiler::shell_quote($png_path) . " && rm -f " . Compiler::shell_quote($b64_tmp);
+    my scalar $dres = Compiler::run_cmd_capture($cmd);
+    if ($dres->{"code"} != 0 || core::is_file($png_path) != 1) {
+        core::unlink($b64_tmp);
+        return { "ok" => 0, "error" => "Failed to decode PNG: " . $dres->{"output"} };
+    }
+
+    my str $icns_rel = $clean_rel;
+    if ($icns_rel =~ /\.png$/i) {
+        $icns_rel =~ s/\.png$/.icns/i;
+    } else {
+        $icns_rel = $icns_rel . ".icns";
+    }
+    my str $icns_path = substr($icns_rel, 0, 1) eq "/"
+                        ? $icns_rel
+                        : Workspace::join_path($workspace, $icns_rel);
+    my int $has_icns = ProjectMeta::build_icns($png_path, $icns_path);
+
+    my scalar $meta = ProjectMeta::load($workspace);
+    $meta->{"icon"} = $clean_rel;
+    $meta->{"icns"} = $icns_rel;
+    ProjectMeta::save($workspace, $meta);
+
+    return {
+        "ok"        => 1,
+        "png_path"  => $png_path,
+        "icns_path" => $icns_path,
+        "has_icns"  => $has_icns,
+        "meta"      => $meta
+    };
+}
+
+func build_macos_bundle(str $workspace, str $strada_ui_dir) scalar {
+    if (Compiler::is_macos() != 1) {
+        return { "ok" => 0, "output" => "macOS .app bundling requires macOS.", "app_path" => "" };
+    }
+    my scalar $meta = ProjectMeta::load($workspace);
+    my str $app_name = ProjectMeta::_hstr($meta, "name", "StradaApp");
+    my str $bundle_id = ProjectMeta::_hstr($meta, "bundle_id", "org.strada.app");
+    my str $ver = ProjectMeta::_hstr($meta, "version", "1.0.0");
+    my str $engine = ProjectMeta::_hstr($meta, "engine", "");
+    my str $main_rel = ProjectMeta::_hstr($meta, "main_file", "src/main.strada");
+    my str $main_abs = substr($main_rel, 0, 1) eq "/"
+                       ? $main_rel
+                       : Workspace::join_path($workspace, $main_rel);
+    if (core::is_file($main_abs) != 1) {
+        return { "ok" => 0, "output" => "Main source file not found: " . $main_abs, "app_path" => "" };
+    }
+
+    my scalar $bres = Compiler::build_file($main_abs, $engine, $strada_ui_dir);
+    if ($bres->{"ok"} != 1) {
+        return { "ok" => 0, "output" => "Build failed:\n" . $bres->{"output"}, "app_path" => "" };
+    }
+    my str $bin_src = "" . $bres->{"binary"};
+    my str $bin_name = FormCodeGen::sanitize_ident($app_name, "StradaApp");
+    my str $app_dir = Workspace::join_path($workspace, $app_name . ".app");
+    my str $macos_dir = $app_dir . "/Contents/MacOS";
+    my str $res_dir = $app_dir . "/Contents/Resources";
+    core::system("rm -rf " . Compiler::shell_quote($app_dir) .
+                 " && mkdir -p " . Compiler::shell_quote($macos_dir) . " " . Compiler::shell_quote($res_dir . "/assets"));
+    core::system("cp " . Compiler::shell_quote($bin_src) . " " . Compiler::shell_quote($macos_dir . "/" . $bin_name));
+
+    my str $icon_rel = ProjectMeta::_hstr($meta, "icon", "assets/AppIcon.png");
+    my str $icns_rel = ProjectMeta::_hstr($meta, "icns", "assets/AppIcon.icns");
+    my str $icon_abs = substr($icon_rel, 0, 1) eq "/" ? $icon_rel : Workspace::join_path($workspace, $icon_rel);
+    my str $icns_abs = substr($icns_rel, 0, 1) eq "/" ? $icns_rel : Workspace::join_path($workspace, $icns_rel);
+    if (core::is_file($icns_abs) != 1 && core::is_file($icon_abs) == 1) {
+        ProjectMeta::build_icns($icon_abs, $icns_abs);
+    }
+    my int $has_icns = 0;
+    if (core::is_file($icns_abs) == 1) {
+        core::system("cp " . Compiler::shell_quote($icns_abs) . " " . Compiler::shell_quote($res_dir . "/AppIcon.icns"));
+        $has_icns = 1;
+    }
+    if (core::is_file($icon_abs) == 1) {
+        core::system("cp " . Compiler::shell_quote($icon_abs) . " " . Compiler::shell_quote($res_dir . "/assets/AppIcon.png"));
+    }
+
+    my str $plist = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" .
+        "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n" .
+        "<plist version=\"1.0\"><dict>\n" .
+        "  <key>CFBundleName</key><string>" . FormCodeGen::esc_html($app_name) . "</string>\n" .
+        "  <key>CFBundleDisplayName</key><string>" . FormCodeGen::esc_html($app_name) . "</string>\n" .
+        "  <key>CFBundleIdentifier</key><string>" . FormCodeGen::esc_html($bundle_id) . "</string>\n" .
+        "  <key>CFBundleVersion</key><string>" . FormCodeGen::esc_html($ver) . "</string>\n" .
+        "  <key>CFBundleShortVersionString</key><string>" . FormCodeGen::esc_html($ver) . "</string>\n" .
+        "  <key>CFBundlePackageType</key><string>APPL</string>\n" .
+        "  <key>CFBundleExecutable</key><string>" . FormCodeGen::esc_html($bin_name) . "</string>\n" .
+        ($has_icns == 1 ? "  <key>CFBundleIconFile</key><string>AppIcon</string>\n" : "") .
+        "  <key>NSHighResolutionCapable</key><true/>\n" .
+        "</dict></plist>\n";
+    core::spew($app_dir . "/Contents/Info.plist", $plist);
+
+    return {
+        "ok"       => 1,
+        "app_path" => $app_dir,
+        "output"   => $bres->{"output"} . "\nBundled macOS app: " . $app_dir
+    };
+}
+
+func _hstr(scalar $h, str $k, str $def) str {
+    if (defined($h) && exists($h, $k) && defined($h->{$k})) {
+        my str $v = "" . $h->{$k};
+        if (length($v) > 0) { return $v; }
+    }
+    return $def;
+}

@@ -1,0 +1,425 @@
+use lib "src";
+use lib "../strada-ui/webview";
+use WebView;
+use JSON;
+use Workspace;
+use Compiler;
+use Analyzer;
+use FormCodeGen;
+use ProjectGen;
+use Settings;
+use ProjectMeta;
+
+our str $g_studio_dir = ".";
+our str $g_strada_ui_dir = "";
+our str $g_workspace = ".";
+our scalar $g_settings = undef;
+
+func _decode_args(str $req_json) scalar {
+    my scalar $args = JSON::decode($req_json);
+    if (!defined($args) || ref($args) ne "ARRAY") {
+        return [];
+    }
+    return $args;
+}
+
+func _arg_str(scalar $args, int $idx, str $def) str {
+    if (size($args) <= $idx || !defined($args->[$idx])) {
+        return $def;
+    }
+    return "" . $args->[$idx];
+}
+
+func _arg_int(scalar $args, int $idx, int $def) int {
+    if (size($args) <= $idx || !defined($args->[$idx])) {
+        return $def;
+    }
+    return int($args->[$idx]);
+}
+
+func _resolve_studio_dir(int $argc, array @argv) str {
+    my str $env_dir = "" . (core::getenv("STRADA_STUDIO_DIR") // "");
+    if (length($env_dir) > 0 && core::is_file($env_dir . "/ui/index.html") == 1) {
+        return "" . (core::realpath($env_dir) // $env_dir);
+    }
+    my str $cwd = "" . (core::getcwd() // ".");
+    if (core::is_file($cwd . "/ui/index.html") == 1) {
+        return $cwd;
+    }
+    if ($argc > 0 && length($argv[0]) > 0) {
+        my scalar $rp = core::realpath($argv[0]);
+        my str $exe = defined($rp) ? ("" . $rp) : $argv[0];
+        my str $d = core::dirname($exe);
+        if (core::is_file($d . "/ui/index.html") == 1) {
+            return $d;
+        }
+        if (core::is_file($d . "/../Resources/ui/index.html") == 1) {
+            return "" . (core::realpath($d . "/../Resources") // ($d . "/../Resources"));
+        }
+    }
+    return $cwd;
+}
+
+func _resolve_strada_ui_dir(str $studio_dir) str {
+    my str $env_ui = "" . (core::getenv("STRADA_UI_DIR") // "");
+    if (length($env_ui) > 0 && core::is_dir($env_ui) == 1) {
+        return "" . (core::realpath($env_ui) // $env_ui);
+    }
+    my array @cands = (
+        $studio_dir . "/../strada-ui",
+        $studio_dir . "/../../../strada-ui",
+        $studio_dir . "/../../../../strada-ui"
+    );
+    for (my int $i = 0; $i < size(@cands); $i = $i + 1) {
+        if (core::is_dir($cands[$i]) == 1) {
+            return "" . (core::realpath($cands[$i]) // $cands[$i]);
+        }
+    }
+    return "";
+}
+
+func _load_ui_html(str $studio_dir) str {
+    my scalar $html_sv = core::slurp($studio_dir . "/ui/index.html");
+    if (!defined($html_sv)) {
+        die("Strada Studio: cannot read " . $studio_dir . "/ui/index.html");
+    }
+    my str $html = "" . $html_sv;
+    my str $css = "" . (core::slurp($studio_dir . "/ui/studio.css") // "");
+    my str $js_lang = "" . (core::slurp($studio_dir . "/ui/strada_lang.js") // "");
+    my str $js_keys = "" . (core::slurp($studio_dir . "/ui/keymaps.js") // "");
+    my str $js_des = "" . (core::slurp($studio_dir . "/ui/designer.js") // "");
+    my str $js_app = "" . (core::slurp($studio_dir . "/ui/app.js") // "");
+
+    $html = replace_all($html, "/*__STUDIO_CSS__*/", $css);
+    $html = replace_all($html, "/*__STRADA_LANG_JS__*/", $js_lang);
+    $html = replace_all($html, "/*__KEYMAPS_JS__*/", $js_keys);
+    $html = replace_all($html, "/*__DESIGNER_JS__*/", $js_des);
+    $html = replace_all($html, "/*__APP_JS__*/", $js_app);
+    return $html;
+}
+
+func main(int $argc, array @argv) int {
+    $g_studio_dir = _resolve_studio_dir($argc, @argv);
+    $g_strada_ui_dir = _resolve_strada_ui_dir($g_studio_dir);
+
+    if ($argc >= 2 && core::is_dir($argv[1]) == 1) {
+        $g_workspace = "" . (core::realpath($argv[1]) // $argv[1]);
+    } elsif (length($g_strada_ui_dir) > 0 && core::is_dir($g_strada_ui_dir) == 1) {
+        $g_workspace = $g_strada_ui_dir;
+    } else {
+        $g_workspace = $g_studio_dir;
+    }
+
+    $g_settings = Settings::load($g_strada_ui_dir, $g_workspace);
+    my str $cfg_ui = exists($g_settings, "strada_ui_dir") && defined($g_settings->{"strada_ui_dir"})
+                     ? ("" . $g_settings->{"strada_ui_dir"}) : "";
+    if (length($cfg_ui) > 0 && core::is_dir($cfg_ui) == 1) {
+        $g_strada_ui_dir = "" . (core::realpath($cfg_ui) // $cfg_ui);
+    }
+
+    my str $dbg_env = "" . (core::getenv("STRADA_STUDIO_DEBUG") // "");
+    my int $w = WebView::create($dbg_env eq "1" ? 1 : 0);
+    if ($w == 0) {
+        die("Failed to initialize native WebView window");
+    }
+
+    WebView::set_title($w, "Strada Studio — " . core::basename($g_workspace));
+    WebView::set_size($w, 1420, 900, WebView::HINT_NONE());
+
+    WebView::bind_sync($w, "studio_init", func (str $req) str {
+        return JSON::encode({
+            "workspace"     => $g_workspace,
+            "strada_ui_dir" => $g_strada_ui_dir,
+            "studio_dir"    => $g_studio_dir,
+            "is_macos"      => Compiler::is_macos(),
+            "completions"   => Analyzer::completions(),
+            "doc_topics"    => Compiler::list_docs(),
+            "settings"      => $g_settings,
+            "settings_path" => Settings::config_path()
+        });
+    });
+
+    WebView::bind_sync($w, "settings_get", func (str $req) str {
+        return JSON::encode({
+            "ok"       => 1,
+            "path"     => Settings::config_path(),
+            "settings" => $g_settings
+        });
+    });
+
+    WebView::bind_sync($w, "settings_save", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        my scalar $raw = size($a) > 0 ? $a->[0] : {};
+        my scalar $merged = Settings::merge_defaults($raw, $g_strada_ui_dir, $g_workspace);
+        my scalar $res = Settings::save($merged);
+        if ($res->{"ok"} == 1) {
+            $g_settings = $merged;
+            my str $ui_ovr = "" . ($g_settings->{"strada_ui_dir"} // "");
+            if (length($ui_ovr) > 0 && core::is_dir($ui_ovr) == 1) {
+                $g_strada_ui_dir = "" . (core::realpath($ui_ovr) // $ui_ovr);
+            }
+        }
+        return JSON::encode($res);
+    });
+
+    WebView::bind_sync($w, "settings_reset", func (str $req) str {
+        my str $auto_ui = _resolve_strada_ui_dir($g_studio_dir);
+        my scalar $res = Settings::reset($auto_ui, $g_workspace);
+        if ($res->{"ok"} == 1) {
+            $g_settings = $res->{"settings"};
+            $g_strada_ui_dir = $auto_ui;
+        }
+        return JSON::encode($res);
+    });
+
+    WebView::bind_sync($w, "studio_set_title", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        my str $t = _arg_str($a, 0, "Strada Studio");
+        WebView::set_title($w, $t);
+        return "true";
+    });
+
+    # File system & workspace RPCs
+    WebView::bind_sync($w, "fs_tree", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        my str $root = _arg_str($a, 0, $g_workspace);
+        my int $depth = _arg_int($a, 1, 5);
+        return JSON::encode(Workspace::list_tree($root, $depth));
+    });
+
+    WebView::bind_sync($w, "fs_open_workspace", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        my str $root = _arg_str($a, 0, "");
+        my scalar $res = Workspace::list_tree($root, 5);
+        if ($res->{"ok"} == 1) {
+            $g_workspace = $res->{"root"};
+            WebView::set_title($w, "Strada Studio — " . $res->{"name"});
+        }
+        return JSON::encode($res);
+    });
+
+    WebView::bind_sync($w, "fs_read", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(Workspace::read_file(_arg_str($a, 0, "")));
+    });
+
+    WebView::bind_sync($w, "fs_write", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(Workspace::write_file(_arg_str($a, 0, ""), _arg_str($a, 1, "")));
+    });
+
+    WebView::bind_sync($w, "fs_create_file", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(Workspace::create_file(_arg_str($a, 0, ""), _arg_str($a, 1, "")));
+    });
+
+    WebView::bind_sync($w, "fs_create_dir", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(Workspace::create_dir(_arg_str($a, 0, "")));
+    });
+
+    WebView::bind_sync($w, "fs_delete", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(Workspace::delete_path(_arg_str($a, 0, "")));
+    });
+
+    WebView::bind_sync($w, "fs_rename", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(Workspace::rename_path(_arg_str($a, 0, ""), _arg_str($a, 1, "")));
+    });
+
+    WebView::bind_sync($w, "fs_search", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(Workspace::search_files(_arg_str($a, 0, $g_workspace), _arg_str($a, 1, "")));
+    });
+
+    # Code intelligence, diagnostics, build & run
+    WebView::bind_sync($w, "code_check", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(Compiler::check_code(_arg_str($a, 0, ""), _arg_str($a, 1, ""), $g_strada_ui_dir));
+    });
+
+    WebView::bind_sync($w, "code_outline", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode({ "symbols" => Analyzer::outline(_arg_str($a, 0, "")) });
+    });
+
+    WebView::bind_sync($w, "code_hover", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(Analyzer::hover_info(_arg_str($a, 0, "")));
+    });
+
+    WebView::bind_sync($w, "code_build", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(Compiler::build_file(_arg_str($a, 0, ""), _arg_str($a, 1, "auto"), $g_strada_ui_dir));
+    });
+
+    WebView::bind_sync($w, "code_run", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(Compiler::run_file(_arg_str($a, 0, ""), _arg_str($a, 1, "auto"), $g_strada_ui_dir));
+    });
+
+    WebView::bind_sync($w, "code_build_ios", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(Compiler::build_ios(_arg_str($a, 0, $g_strada_ui_dir . "/mobile")));
+    });
+
+    # Visual Form Designer code generator
+    WebView::bind_sync($w, "form_generate", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        my scalar $form = size($a) > 0 ? $a->[0] : {};
+        my str $eng = _arg_str($a, 1, "");
+        my str $code = FormCodeGen::generate($form, $eng, $g_strada_ui_dir);
+        return JSON::encode({ "ok" => 1, "code" => $code });
+    });
+
+    # Project scaffolding wizard
+    WebView::bind_sync($w, "project_create", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        my scalar $res = ProjectGen::create_project(
+            _arg_str($a, 0, $g_workspace),
+            _arg_str($a, 1, "MyStradaApp"),
+            _arg_str($a, 2, "libui"),
+            $g_strada_ui_dir
+        );
+        if ($res->{"ok"} == 1) {
+            $g_workspace = $res->{"path"};
+            WebView::set_title($w, "Strada Studio — " . $res->{"name"});
+        }
+        return JSON::encode($res);
+    });
+
+    # Terminal & Docs
+    WebView::bind_sync($w, "term_exec", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(Compiler::run_terminal(_arg_str($a, 0, $g_workspace), _arg_str($a, 1, "")));
+    });
+
+    WebView::bind_sync($w, "docs_get", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(Compiler::get_doc(_arg_str($a, 0, "QUICK REFERENCE")));
+    });
+
+    # Project Metadata, Icons & macOS App Bundle
+    WebView::bind_sync($w, "project_meta_get", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        my str $ws = _arg_str($a, 0, $g_workspace);
+        return JSON::encode({ "ok" => 1, "meta" => ProjectMeta::load($ws) });
+    });
+
+    WebView::bind_sync($w, "project_meta_save", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        my str $ws = _arg_str($a, 0, $g_workspace);
+        my scalar $m = size($a) > 1 ? $a->[1] : {};
+        return JSON::encode(ProjectMeta::save($ws, $m));
+    });
+
+    WebView::bind_sync($w, "project_save_icon", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        my str $ws = _arg_str($a, 0, $g_workspace);
+        my str $b64 = _arg_str($a, 1, "");
+        my str $rel = _arg_str($a, 2, "assets/AppIcon.png");
+        return JSON::encode(ProjectMeta::save_icon_base64($ws, $b64, $rel));
+    });
+
+    WebView::bind_sync($w, "project_build_bundle", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        my str $ws = _arg_str($a, 0, $g_workspace);
+        return JSON::encode(ProjectMeta::build_macos_bundle($ws, $g_strada_ui_dir));
+    });
+
+    my str $html = _load_ui_html($g_studio_dir);
+    WebView::set_html($w, $html);
+
+    # Native macOS menu bar & immediate app activation
+    my array @studio_menus = (
+        {
+            "title" => "File",
+            "items" => [
+                { "label" => "New File...",    "action" => "file.new",         "shortcut" => "Cmd+N" },
+                { "label" => "New Form...",    "action" => "file.new_form",    "shortcut" => "Shift+Cmd+N" },
+                { "label" => "New Project...", "action" => "file.new_project", "shortcut" => "" },
+                { "label" => "Open Folder...", "action" => "file.open_folder", "shortcut" => "Cmd+O" },
+                { "type" => "separator" },
+                { "label" => "Save",           "action" => "file.save",        "shortcut" => "Cmd+S" },
+                { "label" => "Save All",       "action" => "file.save_all",    "shortcut" => "Opt+Cmd+S" },
+                { "label" => "Close Tab",      "action" => "file.close_tab",   "shortcut" => "Cmd+W" },
+                { "type" => "separator" },
+                { "label" => "Settings...",               "action" => "studio.settings",         "shortcut" => "Cmd+," },
+                { "label" => "Project Settings & Icon...", "action" => "studio.project_settings", "shortcut" => "" }
+            ]
+        },
+        {
+            "title" => "Edit",
+            "items" => [
+                { "label" => "Undo",       "action" => "std:undo",      "shortcut" => "Cmd+Z" },
+                { "label" => "Redo",       "action" => "std:redo",      "shortcut" => "Shift+Cmd+Z" },
+                { "type" => "separator" },
+                { "label" => "Cut",        "action" => "std:cut",       "shortcut" => "Cmd+X" },
+                { "label" => "Copy",       "action" => "std:copy",      "shortcut" => "Cmd+C" },
+                { "label" => "Paste",      "action" => "std:paste",     "shortcut" => "Cmd+V" },
+                { "label" => "Select All", "action" => "std:selectAll", "shortcut" => "Cmd+A" },
+                { "type" => "separator" },
+                { "label" => "Find & Replace...", "action" => "edit.find", "shortcut" => "Cmd+F" }
+            ]
+        },
+        {
+            "title" => "View",
+            "items" => [
+                { "label" => "Command Palette...", "action" => "view.palette",  "shortcut" => "Shift+Cmd+P" },
+                { "type" => "separator" },
+                { "label" => "Explorer",           "action" => "view.explorer", "shortcut" => "" },
+                { "label" => "Search Workspace",   "action" => "view.search",   "shortcut" => "" },
+                { "label" => "Symbol Outline",     "action" => "view.outline",  "shortcut" => "" },
+                { "label" => "Terminal",           "action" => "view.terminal", "shortcut" => "" },
+                { "label" => "Strada Docs",        "action" => "view.docs",     "shortcut" => "" },
+                { "type" => "separator" },
+                { "label" => "Toggle Dark / Light Theme", "action" => "view.theme", "shortcut" => "" },
+                { "type" => "separator" },
+                { "label" => "Keymap: Standard IDE", "action" => "keymap.ide",   "shortcut" => "" },
+                { "label" => "Keymap: Vi / Vim",     "action" => "keymap.vim",   "shortcut" => "" },
+                { "label" => "Keymap: Emacs",        "action" => "keymap.emacs", "shortcut" => "" }
+            ]
+        },
+        {
+            "title" => "Build",
+            "items" => [
+                { "label" => "Check Syntax",    "action" => "build.check",   "shortcut" => "Cmd+K" },
+                { "label" => "Build",           "action" => "build.compile", "shortcut" => "Cmd+B" },
+                { "label" => "Build & Run",     "action" => "build.run",     "shortcut" => "Cmd+R" },
+                { "type" => "separator" },
+                { "label" => "Build iOS .app",  "action" => "build.ios",     "shortcut" => "" }
+            ]
+        },
+        {
+            "title" => "Window",
+            "items" => [
+                { "label" => "Minimize", "action" => "std:minimize", "shortcut" => "Cmd+M" },
+                { "label" => "Zoom",     "action" => "std:zoom",     "shortcut" => "" }
+            ]
+        }
+    );
+    WebView::set_menu($w, "Strada Studio", \@studio_menus, func (str $act) void {
+        WebView::eval($w, "window.__studioMenuAction && window.__studioMenuAction(" . JSON::encode($act) . ");");
+    });
+
+    my array @icon_cands = (
+        $g_studio_dir . "/assets/StradaStudio.png",
+        $g_studio_dir . "/assets/StradaStudio.icns",
+        $g_studio_dir . "/StradaStudio.icns"
+    );
+    for (my int $ii = 0; $ii < size(@icon_cands); $ii = $ii + 1) {
+        if (core::is_file($icon_cands[$ii]) == 1) {
+            WebView::set_icon($w, $icon_cands[$ii]);
+            last;
+        }
+    }
+
+    WebView::dispatch($w, func (int $wv) void {
+        WebView::activate($wv);
+    });
+
+    WebView::run($w);
+    WebView::destroy($w);
+    return 0;
+}

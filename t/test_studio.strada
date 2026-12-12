@@ -1,0 +1,211 @@
+/* TAP test suite for Strada Studio backend modules */
+
+use lib "src";
+use Workspace;
+use Compiler;
+use Analyzer;
+use FormCodeGen;
+use ProjectGen;
+use Settings;
+use ProjectMeta;
+
+my int $g_tests = 0;
+my int $g_fails = 0;
+
+func ok(int $cond, str $desc) void {
+    $g_tests = $g_tests + 1;
+    if ($cond) {
+        say("ok " . $g_tests . " - " . $desc);
+    } else {
+        $g_fails = $g_fails + 1;
+        say("not ok " . $g_tests . " - " . $desc);
+    }
+}
+
+func main(int $argc, array @argv) int {
+    my str $studio_dir = core::realpath(".");
+    my str $ui_dir = core::realpath("../strada-ui");
+    if (!defined($ui_dir) || length($ui_dir) == 0) {
+        $ui_dir = $studio_dir . "/../strada-ui";
+    }
+    my str $tmp_ws = $studio_dir . "/t/tmp_ws";
+    core::system("rm -rf " . Compiler::shell_quote($tmp_ws));
+
+    /* 1. Workspace tests */
+    my scalar $mk = Workspace::create_dir($tmp_ws);
+    ok($mk->{"ok"} == 1, "Workspace::create_dir succeeds");
+
+    my str $sample_path = $tmp_ws . "/hello.strada";
+    my str $sample_code = "package Hello;\nhas str \$title;\nfunc greet(str \$who) str {\n    return \"hi \" . \$who;\n}\nfunc main() int {\n    say(greet(\"Strada\"));\n    return 0;\n}\n";
+    my scalar $cf = Workspace::create_file($sample_path, $sample_code);
+    ok($cf->{"ok"} == 1, "Workspace::create_file writes hello.strada");
+
+    my scalar $rf = Workspace::read_file($sample_path);
+    ok($rf->{"ok"} == 1 && $rf->{"content"} eq $sample_code, "Workspace::read_file matches written content");
+
+    my scalar $tree = Workspace::list_tree($tmp_ws, 3);
+    ok($tree->{"ok"} == 1 && size($tree->{"tree"}) == 1, "Workspace::list_tree lists hello.strada");
+
+    my scalar $srch = Workspace::search_files($tmp_ws, "greet");
+    ok($srch->{"ok"} == 1 && size($srch->{"matches"}) >= 1, "Workspace::search_files finds symbol");
+
+    /* 2. Analyzer tests */
+    my scalar $out = Analyzer::outline($sample_code);
+    ok(size($out) >= 4, "Analyzer::outline extracts package, field, and functions");
+
+    my scalar $comp = Analyzer::completions();
+    ok(size($comp) > 30, "Analyzer::completions provides rich symbol catalog");
+
+    my scalar $hov = Analyzer::hover_info("libui::init_or_die");
+    ok($hov->{"found"} == 1, "Analyzer::hover_info finds libui::init_or_die");
+    my scalar $hov2 = Analyzer::hover_info("WebView::bind_sync");
+    ok($hov2->{"found"} == 1, "Analyzer::hover_info finds WebView::bind_sync");
+    my scalar $hov3 = Analyzer::hover_info("gtk4::widget_on_hover_enter");
+    ok($hov3->{"found"} == 1, "Analyzer::hover_info finds gtk4::widget_on_hover_enter");
+    my scalar $hov4 = Analyzer::hover_info("WebView::set_menu");
+    ok($hov4->{"found"} == 1, "Analyzer::hover_info finds WebView::set_menu");
+    my scalar $hov5 = Analyzer::hover_info("WebView::set_icon");
+    ok($hov5->{"found"} == 1, "Analyzer::hover_info finds WebView::set_icon");
+
+    /* 3. Compiler tests */
+    my scalar $chk_ok = Compiler::check_code($sample_path, $sample_code, $ui_dir);
+    ok($chk_ok->{"ok"} == 1 && size($chk_ok->{"diagnostics"}) == 0, "Compiler::check_code passes valid Strada");
+
+    my str $bad_code = "func main() int {\n    unknown_sym(;\n    return 0;\n}\n";
+    my scalar $chk_bad = Compiler::check_code($sample_path, $bad_code, $ui_dir);
+    ok($chk_bad->{"ok"} == 0 && size($chk_bad->{"diagnostics"}) >= 1, "Compiler::check_code catches syntax error with diagnostics");
+
+    my scalar $docs = Compiler::list_docs();
+    ok(size($docs) >= 3, "Compiler::list_docs lists Strada doc topics");
+
+    /* 4. FormCodeGen across ALL 4 UI engines + real strada --check validation */
+    my scalar $widgets = [];
+    push($widgets, { "id" => "lbl_h", "type" => "label", "text" => "App Title", "style" => "heading" });
+    push($widgets, {
+        "id" => "ent_u", "type" => "entry", "label" => "Username", "placeholder" => "user", "value" => "alice",
+        "events" => { "onChange" => "say(\"changed\");", "onFocus" => "say(\"focused\");" }
+    });
+    push($widgets, { "id" => "pwd_p", "type" => "password", "label" => "Password", "placeholder" => "secret", "value" => "" });
+    push($widgets, { "id" => "txt_n", "type" => "textarea", "label" => "Notes", "placeholder" => "...", "value" => "hello" });
+    push($widgets, { "id" => "chk_a", "type" => "checkbox", "text" => "Remember me", "checked" => 1 });
+    push($widgets, { "id" => "sw_d",  "type" => "switch",   "text" => "Notifications", "checked" => 0 });
+    push($widgets, { "id" => "sld_v", "type" => "slider",   "label" => "Volume", "min" => 0, "max" => 100, "value" => 50 });
+    push($widgets, { "id" => "spn_c", "type" => "spinbox",  "label" => "Count", "min" => 1, "max" => 10, "value" => 3 });
+    push($widgets, { "id" => "prg_b", "type" => "progress", "value" => 75 });
+    push($widgets, { "id" => "drp_o", "type" => "dropdown", "label" => "OS", "options" => ["macOS", "Linux", "Windows"] });
+    push($widgets, { "id" => "rad_m", "type" => "radio",    "options" => ["Fast", "Balanced"] });
+    push($widgets, { "id" => "sep_1", "type" => "separator" });
+    push($widgets, {
+        "id" => "cnv_1", "type" => "canvas",
+        "events" => { "onHoverEnter" => "say(\"canvas enter\");", "onHoverLeave" => "say(\"canvas leave\");" }
+    });
+    push($widgets, {
+        "id" => "btn_s", "type" => "button", "text" => "Submit", "style" => "primary",
+        "events" => {
+            "onClick"       => "say(\"clicked!\");",
+            "onHoverEnter"  => "say(\"hover enter\");",
+            "onHoverLeave"  => "say(\"hover leave\");",
+            "onDoubleClick" => "say(\"dbl click\");",
+            "onRightClick"  => "say(\"right click\");"
+        }
+    });
+
+    my scalar $menubar = [
+        {
+            "title" => "File",
+            "items" => [
+                { "label" => "New",  "type" => "item", "action" => "file.new", "shortcut" => "Cmd+N", "onClick" => "say(\"menu new\");" },
+                { "type" => "separator" },
+                { "label" => "Quit", "type" => "quit", "action" => "std:quit", "shortcut" => "Cmd+Q", "onClick" => "" }
+            ]
+        },
+        {
+            "title" => "Help",
+            "items" => [
+                { "label" => "About", "type" => "about", "action" => "std:about", "onClick" => "say(\"about\");" }
+            ]
+        }
+    ];
+
+    my scalar $form = {
+        "name" => "AllWidgetsForm",
+        "title" => "All Widgets Demo",
+        "engine" => "libui",
+        "width" => 520,
+        "height" => 640,
+        "padding" => 12,
+        "menubar" => $menubar,
+        "widgets" => $widgets
+    };
+
+    my array @engines = ("libui", "gtk4", "webview", "mobile");
+    for (my int $i = 0; $i < size(@engines); $i = $i + 1) {
+        my str $eng = $engines[$i];
+        my str $gen = FormCodeGen::generate($form, $eng, $ui_dir);
+        ok(length($gen) > 200, "FormCodeGen generates code for engine " . $eng);
+        ok(index($gen, "Submit") >= 0 && index($gen, "Username") >= 0, "FormCodeGen emits form widgets for " . $eng);
+        if ($eng eq "libui") {
+            ok(index($gen, "libui::new_menu") >= 0 && index($gen, "mouse_crossed") >= 0, "libui emits menubar and canvas hover");
+        } elsif ($eng eq "gtk4") {
+            ok(index($gen, "gtk4::popover_menu_bar_new_from_model") >= 0 && index($gen, "gtk4::widget_on_hover_enter") >= 0, "gtk4 emits GMenu menubar and hover controller");
+        } elsif ($eng eq "webview") {
+            ok(index($gen, "WebView::set_menu") >= 0 && index($gen, "onmouseenter") >= 0, "webview emits native menubar and hover DOM handler");
+        } elsif ($eng eq "mobile") {
+            ok(index($gen, "invokeMenu") >= 0 && index($gen, "ev_btn_s_onHoverEnter") >= 0, "mobile emits mobile menu drawer and multi-event RPC");
+        }
+        my str $gen_file = $tmp_ws . "/form_" . $eng . ".strada";
+        Workspace::write_file($gen_file, $gen);
+        my scalar $gchk = Compiler::check_code($gen_file, $gen, $ui_dir);
+        if ($gchk->{"ok"} != 1) {
+            say("# Check failure for " . $eng . ": " . $gchk->{"raw"});
+        }
+        ok($gchk->{"ok"} == 1, "Generated " . $eng . " form with menubar & events passes strada --check");
+    }
+
+    /* 6. Settings persistence round-trip */
+    my scalar $defs = Settings::defaults($ui_dir, $tmp_ws);
+    ok($defs->{"theme"} eq "dark" && int($defs->{"font_size"}) == 13 && $defs->{"default_engine"} eq "libui", "Settings::defaults returns expected keys");
+    $defs->{"theme"} = "light";
+    $defs->{"font_size"} = 15;
+    $defs->{"default_engine"} = "gtk4";
+    my str $cfg_path = $tmp_ws . "/cfg/settings.json";
+    my scalar $sres = Settings::save_to($cfg_path, $defs);
+    ok($sres->{"ok"} == 1, "Settings::save_to writes settings JSON");
+    my scalar $loaded = Settings::load_from($cfg_path, $ui_dir, $tmp_ws);
+    ok($loaded->{"theme"} eq "light" && int($loaded->{"font_size"}) == 15 && $loaded->{"default_engine"} eq "gtk4", "Settings::load_from round-trips saved settings");
+
+    /* 7. ProjectMeta & .icns generation */
+    my scalar $pm = ProjectMeta::defaults($tmp_ws);
+    $pm->{"name"} = "TestApp";
+    $pm->{"bundle_id"} = "org.strada.testapp";
+    $pm->{"icon_glyph"} = "TA";
+    my scalar $pms = ProjectMeta::save($tmp_ws, $pm);
+    ok($pms->{"ok"} == 1, "ProjectMeta::save writes strada-project.json");
+    my scalar $pml = ProjectMeta::load($tmp_ws);
+    ok($pml->{"name"} eq "TestApp" && $pml->{"bundle_id"} eq "org.strada.testapp" && $pml->{"icon_glyph"} eq "TA", "ProjectMeta::load round-trips metadata");
+    my str $icns_out = $tmp_ws . "/test.icns";
+    my int $icns_ok = ProjectMeta::build_icns($studio_dir . "/assets/StradaStudio.png", $icns_out);
+    ok($icns_ok == 1 && core::is_file($icns_out) == 1, "ProjectMeta::build_icns generates macOS .icns from PNG");
+
+    /* 5. ProjectGen across all templates + real strada --check */
+    my array @tpls = ("cli", "libui", "gtk4", "webview", "mobile");
+    for (my int $i = 0; $i < size(@tpls); $i = $i + 1) {
+        my str $tpl = $tpls[$i];
+        my str $pname = "proj_" . $tpl;
+        my scalar $pr = ProjectGen::create_project($tmp_ws, $pname, $tpl, $ui_dir);
+        ok($pr->{"ok"} == 1, "ProjectGen creates " . $tpl . " project");
+        my scalar $mread = Workspace::read_file($pr->{"main_file"});
+        my scalar $mchk = Compiler::check_code($pr->{"main_file"}, $mread->{"content"}, $ui_dir);
+        if ($mchk->{"ok"} != 1) {
+            say("# Project check failure for " . $tpl . ": " . $mchk->{"raw"});
+        }
+        ok($mchk->{"ok"} == 1, "ProjectGen " . $tpl . " starter passes strada --check");
+    }
+
+    core::system("rm -rf " . Compiler::shell_quote($tmp_ws));
+    say("1.." . $g_tests);
+    if ($g_fails > 0) {
+        return 1;
+    }
+    return 0;
+}

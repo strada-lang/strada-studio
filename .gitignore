@@ -1,0 +1,13 @@
+strada-studio
+strada-studio.exe
+Strada Studio.app/
+t/test_studio
+t/test_studio.exe
+*.o
+*.c
+*.so
+*.dylib
+.DS_Store
+*_preview
+*_preview.strada
+t/tmp_ws/

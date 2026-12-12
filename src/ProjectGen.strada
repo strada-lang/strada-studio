@@ -1,0 +1,117 @@
+package ProjectGen;
+version "1.0.0";
+
+use JSON;
+use FormCodeGen;
+
+func _starter_form(str $name, str $engine) scalar {
+    return {
+        "name"    => $name,
+        "title"   => $name,
+        "engine"  => $engine,
+        "width"   => 480,
+        "height"  => 360,
+        "padding" => 16,
+        "widgets" => [
+            { "id" => "lbl_title",  "type" => "label",    "text" => $name, "style" => "heading" },
+            { "id" => "ent_name",   "type" => "entry",    "label" => "Name", "placeholder" => "Enter your name...", "value" => "Strada" },
+            { "id" => "chk_active", "type" => "checkbox", "text" => "Enable feature", "checked" => 1 },
+            { "id" => "btn_submit", "type" => "button",   "text" => "Run Action", "style" => "primary", "onClick" => "" }
+        ]
+    };
+}
+
+func create_project(str $parent_dir, str $raw_name, str $template, str $strada_ui_dir) scalar {
+    my str $name = FormCodeGen::sanitize_ident(trim($raw_name), "MyStradaApp");
+    if (core::is_dir($parent_dir) != 1) {
+        return { "ok" => 0, "error" => "Parent directory does not exist: " . $parent_dir };
+    }
+    my str $proj_dir = $parent_dir . "/" . $name;
+    if (core::is_dir($proj_dir) == 1) {
+        return { "ok" => 0, "error" => "Project directory already exists: " . $proj_dir };
+    }
+    core::mkdir($proj_dir, 493);
+
+    my str $main_file = $proj_dir . "/main.strada";
+    my str $form_file = "";
+
+    if ($template eq "cli") {
+        my str $code = "# " . $name . " - Strada CLI Application\n\n" .
+                       "func main(int \$argc, array \@argv) int {\n" .
+                       "    say(\"Hello from " . $name . "!\");\n" .
+                       "    return 0;\n" .
+                       "}\n";
+        my str $mk = "STRADA ?= strada\n\nall: " . $name . "\n\n" .
+                     $name . ": main.strada\n\t\$(STRADA) main.strada -o " . $name . "\n\n" .
+                     "run: " . $name . "\n\t./" . $name . "\n\n" .
+                     "clean:\n\trm -f " . $name . " main.c\n";
+        core::spew($main_file, $code);
+        core::spew($proj_dir . "/Makefile", $mk);
+    } elsif ($template eq "libui") {
+        my scalar $form = ProjectGen::_starter_form($name, "libui");
+        $form_file = $proj_dir . "/main.sform.json";
+        core::spew($form_file, JSON::encode($form));
+        core::spew($main_file, FormCodeGen::generate_libui($form, $strada_ui_dir));
+        my str $mk = "STRADA ?= strada\nSTRADA_UI ?= " . $strada_ui_dir . "\nLIBUI_DIR = \$(STRADA_UI)/libui/vendor/libui-ng\n" .
+                     "UNAME_S := \$(shell uname -s)\n" .
+                     "ifeq (\$(UNAME_S),Darwin)\n" .
+                     "  LDFLAGS = \$(LIBUI_DIR)/build/meson-out/libui.a -Wl,-framework,Foundation -Wl,-framework,AppKit -lobjc\n" .
+                     "else\n" .
+                     "  LDFLAGS = \$(LIBUI_DIR)/build/meson-out/libui.a \$(shell pkg-config --libs gtk+-3.0) -lm -ldl\n" .
+                     "endif\n\nall: " . $name . "\n\n" .
+                     $name . ": main.strada\n\t\$(STRADA) -I\$(LIBUI_DIR) main.strada -o " . $name . " \$(LDFLAGS)\n\n" .
+                     "clean:\n\trm -f " . $name . " main.c\n";
+        core::spew($proj_dir . "/Makefile", $mk);
+    } elsif ($template eq "gtk4") {
+        my scalar $form = ProjectGen::_starter_form($name, "gtk4");
+        $form_file = $proj_dir . "/main.sform.json";
+        core::spew($form_file, JSON::encode($form));
+        core::spew($main_file, FormCodeGen::generate_gtk4($form, $strada_ui_dir));
+        my str $mk = "STRADA ?= strada\n" .
+                     "CFLAGS = \$(shell pkg-config --cflags gtk4)\n" .
+                     "LIBS   = \$(shell pkg-config --libs gtk4 | sed -E 's/-framework[[:space:]]+([^[:space:]]+)/-Wl,-framework,\\1/g')\n\n" .
+                     "all: " . $name . "\n\n" .
+                     $name . ": main.strada\n\t\$(STRADA) \$(CFLAGS) main.strada -o " . $name . " \$(LIBS)\n\n" .
+                     "clean:\n\trm -f " . $name . " main.c\n";
+        core::spew($proj_dir . "/Makefile", $mk);
+    } elsif ($template eq "webview") {
+        my scalar $form = ProjectGen::_starter_form($name, "webview");
+        $form_file = $proj_dir . "/main.sform.json";
+        core::spew($form_file, JSON::encode($form));
+        core::spew($main_file, FormCodeGen::generate_webview($form, $strada_ui_dir));
+        my str $mk = "STRADA ?= strada\nSTRADA_UI ?= " . $strada_ui_dir . "\nWV_INC = \$(STRADA_UI)/webview/vendor/webview/core/include\nWV_A = \$(STRADA_UI)/webview/build/libwebview.a\n" .
+                     "UNAME_S := \$(shell uname -s)\n" .
+                     "ifeq (\$(UNAME_S),Darwin)\n" .
+                     "  LDFLAGS = \$(WV_A) -Wl,-framework,WebKit -Wl,-framework,Cocoa -lc++ -ldl\n" .
+                     "else\n" .
+                     "  LDFLAGS = \$(WV_A) \$(shell pkg-config --libs gtk4 webkitgtk-6.0 2>/dev/null || pkg-config --libs gtk+-3.0 webkit2gtk-4.1) -lstdc++ -ldl\n" .
+                     "endif\n\nall: " . $name . "\n\n" .
+                     $name . ": main.strada\n\t\$(STRADA) -DWEBVIEW_STATIC -I\$(WV_INC) main.strada -o " . $name . " \$(LDFLAGS)\n\n" .
+                     "clean:\n\trm -f " . $name . " main.c\n";
+        core::spew($proj_dir . "/Makefile", $mk);
+    } elsif ($template eq "mobile") {
+        my scalar $form = ProjectGen::_starter_form($name, "mobile");
+        $form_file = $proj_dir . "/main.sform.json";
+        $main_file = $proj_dir . "/app.strada";
+        core::spew($form_file, JSON::encode($form));
+        core::spew($main_file, FormCodeGen::generate_mobile($form, $strada_ui_dir));
+        my str $mk = "STRADA_UI ?= " . $strada_ui_dir . "\nSTRADA_SRC ?= \$(STRADA_UI)/../strada-lang\n\n" .
+                     "all: transpile\n\n" .
+                     "transpile:\n\t\$(STRADA_SRC)/stradac -L \$(STRADA_UI)/mobile/strada -L \$(STRADA_SRC)/lib app.strada app.c\n\n" .
+                     "ios:\n\t\$(MAKE) -C \$(STRADA_UI)/mobile ios\n\n" .
+                     "android:\n\t\$(MAKE) -C \$(STRADA_UI)/mobile android\n\n" .
+                     "clean:\n\trm -f app.c\n";
+        core::spew($proj_dir . "/Makefile", $mk);
+    } else {
+        return { "ok" => 0, "error" => "Unknown template: " . $template };
+    }
+
+    return {
+        "ok"        => 1,
+        "path"      => $proj_dir,
+        "name"      => $name,
+        "template"  => $template,
+        "main_file" => $main_file,
+        "form_file" => $form_file
+    };
+}

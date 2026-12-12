@@ -1,0 +1,234 @@
+package Workspace;
+version "1.0.0";
+
+func clean_path(str $p) str {
+    my str $res = $p;
+    while (length($res) > 1 && substr($res, length($res) - 1, 1) eq "/") {
+        $res = substr($res, 0, length($res) - 1);
+    }
+    return $res;
+}
+
+func join_path(str $a, str $b) str {
+    my str $ca = Workspace::clean_path($a);
+    if (length($ca) == 0) { return $b; }
+    if (length($b) == 0) { return $ca; }
+    if ($ca eq "/") { return "/" . $b; }
+    return $ca . "/" . $b;
+}
+
+func path_ext(str $name) str {
+    my int $dot = rindex($name, ".");
+    if ($dot < 0) { return ""; }
+    return lc(substr($name, $dot + 1, length($name) - $dot - 1));
+}
+
+func should_skip_name(str $name) int {
+    if ($name eq ".git" || $name eq "vendor" || $name eq "build" ||
+        $name eq "node_modules" || $name eq ".DS_Store" || $name eq ".gradle") {
+        return 1;
+    }
+    if (index($name, ".strada_studio_tmp") == 0) {
+        return 1;
+    }
+    return 0;
+}
+
+func _scan_dir(str $root, str $cur, int $depth, int $max_depth) scalar {
+    my array @dirs = ();
+    my array @files = ();
+    my scalar $raw = core::readdir($cur);
+    if (!defined($raw)) {
+        return \@files;
+    }
+    my array @entries = sort($raw);
+    my int $root_len = length($root);
+    foreach my str $name (@entries) {
+        if (Workspace::should_skip_name($name)) { next; }
+        my str $full = Workspace::join_path($cur, $name);
+        my str $rel = $full;
+        if ($root_len > 0 && index($full, $root . "/") == 0) {
+            $rel = substr($full, $root_len + 1, length($full) - $root_len - 1);
+        }
+        if (core::is_dir($full) == 1) {
+            my scalar $children = [];
+            if ($depth < $max_depth) {
+                $children = Workspace::_scan_dir($root, $full, $depth + 1, $max_depth);
+            }
+            push(@dirs, {
+                "name"     => $name,
+                "path"     => $full,
+                "rel"      => $rel,
+                "is_dir"   => 1,
+                "ext"      => "",
+                "children" => $children
+            });
+        } else {
+            push(@files, {
+                "name"     => $name,
+                "path"     => $full,
+                "rel"      => $rel,
+                "is_dir"   => 0,
+                "ext"      => Workspace::path_ext($name),
+                "children" => []
+            });
+        }
+    }
+    my array @out = ();
+    foreach my scalar $d (@dirs) { push(@out, $d); }
+    foreach my scalar $f (@files) { push(@out, $f); }
+    return \@out;
+}
+
+func list_tree(str $root, int $max_depth) scalar {
+    my str $clean = Workspace::clean_path($root);
+    if (core::is_dir($clean) != 1) {
+        return { "ok" => 0, "error" => "Not a directory: " . $clean, "tree" => [] };
+    }
+    my scalar $real = core::realpath($clean);
+    if (defined($real) && length("" . $real) > 0) {
+        $clean = "" . $real;
+    }
+    my scalar $tree = Workspace::_scan_dir($clean, $clean, 0, $max_depth);
+    return { "ok" => 1, "root" => $clean, "name" => core::basename($clean), "tree" => $tree };
+}
+
+func read_file(str $path) scalar {
+    if (core::is_file($path) != 1) {
+        return { "ok" => 0, "error" => "File not found: " . $path };
+    }
+    my scalar $txt = core::slurp($path);
+    if (!defined($txt)) {
+        return { "ok" => 0, "error" => "Could not read file: " . $path };
+    }
+    return {
+        "ok"      => 1,
+        "path"    => $path,
+        "name"    => core::basename($path),
+        "ext"     => Workspace::path_ext($path),
+        "content" => "" . $txt
+    };
+}
+
+func write_file(str $path, str $content) scalar {
+    my str $dir = core::dirname($path);
+    if (length($dir) > 0 && core::is_dir($dir) != 1) {
+        core::mkdir($dir, 493);
+    }
+    core::spew($path, $content);
+    if (core::is_file($path) != 1) {
+        return { "ok" => 0, "error" => "Failed to write file: " . $path };
+    }
+    return { "ok" => 1, "path" => $path };
+}
+
+func create_file(str $path, str $content) scalar {
+    if (core::is_file($path) == 1 || core::is_dir($path) == 1) {
+        return { "ok" => 0, "error" => "Already exists: " . $path };
+    }
+    return Workspace::write_file($path, $content);
+}
+
+func create_dir(str $path) scalar {
+    if (core::is_dir($path) == 1) {
+        return { "ok" => 1, "path" => $path };
+    }
+    my int $rc = core::mkdir($path, 493);
+    if ($rc != 0 && core::is_dir($path) != 1) {
+        return { "ok" => 0, "error" => "Failed to create directory: " . $path };
+    }
+    return { "ok" => 1, "path" => $path };
+}
+
+func delete_path(str $path) scalar {
+    if (core::is_dir($path) == 1) {
+        my scalar $entries = core::readdir($path);
+        if (defined($entries)) {
+            my int $en = size($entries);
+            for (my int $ei = 0; $ei < $en; $ei = $ei + 1) {
+                Workspace::delete_path(Workspace::join_path($path, $entries->[$ei]));
+            }
+        }
+        my int $rc = core::rmdir($path);
+        return { "ok" => ($rc == 0 ? 1 : 0), "path" => $path };
+    }
+    if (core::is_file($path) == 1) {
+        my int $rc = core::unlink($path);
+        return { "ok" => ($rc == 0 ? 1 : 0), "path" => $path };
+    }
+    return { "ok" => 0, "error" => "Path not found: " . $path };
+}
+
+func rename_path(str $old_path, str $new_path) scalar {
+    my int $rc = core::rename($old_path, $new_path);
+    if ($rc != 0) {
+        return { "ok" => 0, "error" => "Rename failed" };
+    }
+    return { "ok" => 1, "old_path" => $old_path, "new_path" => $new_path };
+}
+
+func _is_searchable_file(str $name) int {
+    if ($name eq "Makefile" || $name eq "CMakeLists.txt") { return 1; }
+    my str $ext = Workspace::path_ext($name);
+    if ($ext eq "strada" || $ext eq "json" || $ext eq "c" || $ext eq "h" ||
+        $ext eq "cc" || $ext eq "cpp" || $ext eq "swift" || $ext eq "kt" ||
+        $ext eq "md" || $ext eq "txt" || $ext eq "sh" || $ext eq "xml" ||
+        $ext eq "kts" || $ext eq "plist" || $ext eq "css" || $ext eq "html" || $ext eq "js") {
+        return 1;
+    }
+    return 0;
+}
+
+func _search_dir(str $root, str $cur, str $qlc, scalar $matches, int $depth) void {
+    if ($depth > 8 || size($matches) >= 200) { return; }
+    my scalar $raw = core::readdir($cur);
+    if (!defined($raw)) { return; }
+    my array @entries = sort($raw);
+    my int $root_len = length($root);
+    foreach my str $name (@entries) {
+        if (size($matches) >= 200) { last; }
+        if (Workspace::should_skip_name($name)) { next; }
+        my str $full = Workspace::join_path($cur, $name);
+        if (core::is_dir($full) == 1) {
+            Workspace::_search_dir($root, $full, $qlc, $matches, $depth + 1);
+        } elsif (Workspace::_is_searchable_file($name)) {
+            my scalar $txt = core::slurp($full);
+            if (!defined($txt)) { next; }
+            my str $content = "" . $txt;
+            if (index(lc($content), $qlc) < 0) { next; }
+            my str $rel = $full;
+            if ($root_len > 0 && index($full, $root . "/") == 0) {
+                $rel = substr($full, $root_len + 1, length($full) - $root_len - 1);
+            }
+            my array @lines = split("\n", $content);
+            my int $ln = 1;
+            foreach my str $line (@lines) {
+                if (index(lc($line), $qlc) >= 0) {
+                    my str $trimmed = trim($line);
+                    if (length($trimmed) > 140) {
+                        $trimmed = substr($trimmed, 0, 140) . "...";
+                    }
+                    push($matches, {
+                        "path" => $full,
+                        "rel"  => $rel,
+                        "line" => $ln,
+                        "text" => $trimmed
+                    });
+                    if (size($matches) >= 200) { last; }
+                }
+                $ln = $ln + 1;
+            }
+        }
+    }
+}
+
+func search_files(str $root, str $query) scalar {
+    my array @matches = ();
+    my str $q = trim($query);
+    if (length($q) == 0) {
+        return { "ok" => 1, "matches" => \@matches };
+    }
+    my str $clean = Workspace::clean_path($root);
+    Workspace::_search_dir($clean, $clean, lc($q), \@matches, 0);
+    return { "ok" => 1, "matches" => \@matches };
+}

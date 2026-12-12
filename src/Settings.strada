@@ -1,0 +1,89 @@
+package Settings;
+version "1.0.0";
+
+use JSON;
+
+func config_dir() str {
+    my str $home = "" . (core::getenv("HOME") // ".");
+    if (length($home) == 0) { $home = "."; }
+    return $home . "/.strada-studio";
+}
+
+func config_path() str {
+    return Settings::config_dir() . "/settings.json";
+}
+
+func defaults(str $strada_ui_dir, str $workspace) scalar {
+    my str $proj_dir = length($workspace) > 0 ? ("" . (core::dirname($workspace) // $workspace)) : ("" . (core::getenv("HOME") // "."));
+    return {
+        "theme"                   => "dark",
+        "font_size"               => 13,
+        "tab_size"                => 4,
+        "word_wrap"               => 0,
+        "keymap"                  => "ide",
+        "live_check"              => 1,
+        "live_check_delay_ms"     => 550,
+        "auto_complete"           => 1,
+        "signature_help"          => 1,
+        "auto_close_brackets"     => 1,
+        "default_engine"          => "libui",
+        "default_form_width"      => 520,
+        "default_form_height"     => 440,
+        "default_form_padding"    => 16,
+        "include_default_menubar" => 1,
+        "strada_ui_dir"           => $strada_ui_dir,
+        "default_projects_dir"    => $proj_dir
+    };
+}
+
+func merge_defaults(scalar $in_cfg, str $strada_ui_dir, str $workspace) scalar {
+    my scalar $cfg = Settings::defaults($strada_ui_dir, $workspace);
+    if (defined($in_cfg) && ref($in_cfg) eq "HASH") {
+        my array @k = keys(%{$cfg});
+        for (my int $i = 0; $i < size(@k); $i = $i + 1) {
+            my str $key = $k[$i];
+            if (exists($in_cfg, $key) && defined($in_cfg->{$key})) {
+                $cfg->{$key} = $in_cfg->{$key};
+            }
+        }
+    }
+    return $cfg;
+}
+
+func load_from(str $path, str $strada_ui_dir, str $workspace) scalar {
+    my scalar $cfg = Settings::defaults($strada_ui_dir, $workspace);
+    if (core::is_file($path) == 1) {
+        my scalar $raw = core::slurp($path);
+        if (defined($raw)) {
+            my scalar $parsed = JSON::decode("" . $raw);
+            $cfg = Settings::merge_defaults($parsed, $strada_ui_dir, $workspace);
+        }
+    }
+    return $cfg;
+}
+
+func load(str $strada_ui_dir, str $workspace) scalar {
+    return Settings::load_from(Settings::config_path(), $strada_ui_dir, $workspace);
+}
+
+func save_to(str $path, scalar $cfg) scalar {
+    my str $dir = "" . (core::dirname($path) // ".");
+    if (core::is_dir($dir) != 1) {
+        core::mkdir($dir, 493);
+    }
+    my str $encoded = JSON::encode($cfg);
+    my int $rc = core::spew($path, $encoded);
+    if ($rc == 0) {
+        return { "ok" => 0, "error" => "Failed to write " . $path };
+    }
+    return { "ok" => 1, "path" => $path, "settings" => $cfg };
+}
+
+func save(scalar $cfg) scalar {
+    return Settings::save_to(Settings::config_path(), $cfg);
+}
+
+func reset(str $strada_ui_dir, str $workspace) scalar {
+    my scalar $cfg = Settings::defaults($strada_ui_dir, $workspace);
+    return Settings::save($cfg);
+}
