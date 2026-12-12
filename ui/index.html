@@ -111,6 +111,18 @@
             <button id="toggle-form-source-btn" class="tb-btn hidden" style="padding:2px 8px;font-size:11px;">{ } Edit JSON</button>
           </div>
 
+          <div id="editor-vb-bar" class="vb-bar hidden">
+            <span id="ed-vb-form-name" class="vb-form-badge">Form</span>
+            <label class="vb-label" for="ed-vb-obj">Object</label>
+            <select id="ed-vb-obj" class="tb-select vb-select" title="Select Form Widget or Menu Item"></select>
+            <label class="vb-label" for="ed-vb-ev">Event</label>
+            <select id="ed-vb-ev" class="tb-select vb-select" title="Select or Create Event Handler"></select>
+            <button id="ed-vb-go" class="tb-btn" type="button" style="padding:3px 9px;font-size:11px;" title="Jump to or insert event handler stub">+ Go / Add Event</button>
+            <div style="flex:1;"></div>
+            <button id="ed-vb-design" class="tb-btn" type="button" style="padding:3px 9px;font-size:11px;" title="Return to Form Designer (Shift+F7)">◈ Design View</button>
+            <button id="ed-vb-run" class="tb-btn run" type="button" style="padding:3px 9px;font-size:11px;" title="Save, Sync UI, and Run Form (F5)">▶ Run Form</button>
+          </div>
+
           <!-- Empty State -->
           <div id="empty-stage" style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:32px;text-align:center;">
             <div class="brand-mark" style="width:52px;height:52px;font-size:26px;border-radius:14px;">S</div>
@@ -156,44 +168,22 @@
                 </div>
                 <div style="display:flex;align-items:center;gap:6px;">
                   <button id="des-menus-btn" class="tb-btn" type="button" title="Edit Application Menubar">☰ Menus</button>
-                  <div class="segmented" title="Form &amp; Code View">
-                    <button id="des-view-design" type="button">◈ Design</button>
-                    <button id="des-view-split" class="active" type="button">◫ Split</button>
-                    <button id="des-view-code" type="button" title="Open Code-Behind in Full Editor (F7)">&lt;/&gt; Code</button>
-                  </div>
+                  <button id="des-view-code" class="tb-btn" type="button" title="Edit Form Events in Full Strada Code Editor (F7)">&lt;/&gt; View Code</button>
+                  <button id="des-toggle-ui" class="tb-btn" type="button" title="Toggle Generated UI Preview Pane">UI Preview</button>
                   <button id="des-copy-btn" class="tb-btn" type="button">Copy UI</button>
-                  <button id="des-export-btn" class="tb-btn primary" type="button">Sync Files</button>
+                  <button id="des-export-btn" class="tb-btn primary" type="button">Save &amp; Sync</button>
                   <button id="des-run-btn" class="tb-btn run" type="button">▶ Run App</button>
                 </div>
               </div>
 
-              <div id="des-body" class="designer-body">
+              <div id="des-body" class="designer-body code-hidden">
                 <div id="des-canvas-viewport" class="canvas-viewport"></div>
                 <div class="codegen-pane">
                   <div class="des-right-hdr">
-                    <div class="des-right-tabs">
-                      <button id="des-tab-handlers" class="panel-tab active" type="button">Code-Behind (Editable)</button>
-                      <button id="des-tab-ui" class="panel-tab" type="button">Generated UI</button>
-                    </div>
-                    <span id="des-cb-status" class="des-cb-status">Ready</span>
-                    <button id="des-popout-btn" class="icon-btn" type="button" title="Open Code-Behind in Full Editor (F7)">↗</button>
+                    <span class="des-right-title">Generated UI Strada Code (Read-only)</span>
+                    <button id="des-close-ui-btn" class="icon-btn" type="button" title="Hide UI Preview">✕</button>
                   </div>
-
-                  <div id="des-vb-bar" class="des-vb-bar">
-                    <select id="des-vb-obj" class="tb-select" title="Select Form Object"></select>
-                    <select id="des-vb-ev" class="tb-select" title="Select Event"></select>
-                    <button id="des-vb-go" class="tb-btn" type="button" style="padding:3px 8px;font-size:11px;">Go / Add</button>
-                  </div>
-
-                  <div id="des-cb-wrap" class="des-cb-wrap">
-                    <div id="des-cb-scroll" class="editor-scroll" style="height:100%;">
-                      <div class="editor-layers">
-                        <pre id="des-cb-backdrop" class="editor-backdrop" aria-hidden="true"></pre>
-                        <textarea id="des-cb-input" class="editor-input" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off"></textarea>
-                      </div>
-                    </div>
-                  </div>
-                  <pre id="des-codegen-pre" class="codegen-pre hidden"></pre>
+                  <pre id="des-codegen-pre" class="codegen-pre"></pre>
                 </div>
               </div>
             </div>

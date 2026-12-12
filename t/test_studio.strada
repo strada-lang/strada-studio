@@ -216,10 +216,10 @@ func main(int $argc, array @argv) int {
     FormHandlers::ensure_handler($cb_form_path, $cb_form, "on_ent_n_onChange", "ent_n", "onChange");
     FormHandlers::ensure_handler($cb_form_path, $cb_form, "on_menu_file_new", "menu", "onClick");
 
-    # Simulate user adding custom code in VbFormHandlers.strada, then ensuring again does NOT overwrite
+    # Simulate user adding custom code in VbFormHandlers.strada using VB $ctx helpers, then ensuring again does NOT overwrite
     my str $hfile = $eh1->{"path"};
     my str $hcur = "" . (core::slurp($hfile) // "");
-    my str $custom_marker = "say(\"USER_CODE_PRESERVED\");";
+    my str $custom_marker = "say(\"USER_CODE_PRESERVED\");\n    my str \$nm = \"\" . \$ctx->{\"get_text\"}->(\"ent_n\");\n    \$ctx->{\"set_text\"}->(\"lbl_h\", \"Hello \" . \$nm);\n    \$ctx->{\"alert\"}->(\"Submitted\", \$nm);";
     $hcur = replace_all($hcur, "say(\"btn_s onClick\");", $custom_marker);
     Workspace::write_file($hfile, $hcur);
 
@@ -233,6 +233,7 @@ func main(int $argc, array @argv) int {
         my scalar $syn = FormHandlers::sync_form_files($cb_form_path, $cb_form, "", $ui_dir);
         my str $ucode = "" . $syn->{"code"};
         ok(index($ucode, "use VbFormHandlers;") >= 0 && index($ucode, "VbFormHandlers::on_btn_s_onClick(") >= 0, "Code-behind wiring emitted for " . $eng);
+        ok(index($ucode, "\"get_text\"") >= 0 && index($ucode, "\"set_text\"") >= 0 && index($ucode, "\"alert\"") >= 0, "Cross-engine VB $ctx helpers emitted for " . $eng);
         my scalar $uchk = Compiler::check_code($syn->{"ui_path"}, $ucode, $ui_dir);
         if ($uchk->{"ok"} != 1) {
             say("# Code-behind check failure for " . $eng . ": " . $uchk->{"raw"});

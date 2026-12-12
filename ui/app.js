@@ -23,6 +23,7 @@
     sidebarCollapsed: false,
     settingsOpen: false,
     projectOpen: false,
+    vbContext: null,
     projectMeta: null,
     importedIconImg: null,
     settingsCat: "all",
@@ -355,16 +356,31 @@
       tab.savedContent = tab.content;
       tab.dirty = false;
       if (tab.isForm && designer && window.form_sync_files) {
-        const sres = await window.form_sync_files(tab.path, designer.form, designer.handlersContent || "");
+        let hText = "";
+        const hPathGuess = formHandlersPathFor(tab.path, designer.form);
+        const openH = state.tabs.find((t) => t.path === hPathGuess);
+        if (openH) {
+          if (openH.dirty) {
+            await window.fs_write(openH.path, openH.content);
+            openH.savedContent = openH.content;
+            openH.dirty = false;
+          }
+          hText = openH.content;
+        } else if (window.form_handlers_load) {
+          const hl = await window.form_handlers_load(tab.path, designer.form);
+          if (hl && hl.ok) hText = hl.content || "";
+        }
+        const sres = await window.form_sync_files(tab.path, designer.form, hText);
         if (sres && sres.ok) {
-          updateOpenTabContent(sres.handlers_path, designer.handlersContent || "");
           updateOpenTabContent(sres.ui_path, sres.code || "");
           await refreshTree();
         }
-      } else if (!tab.isForm && designer && designer.handlersPath === tab.path) {
-        designer.handlersContent = tab.content;
-        const cbEl = $("des-cb-input");
-        if (cbEl) cbEl.value = tab.content;
+      } else if (!tab.isForm && tab.name.endsWith("Handlers.strada")) {
+        const matchingForm = findMatchingFormForHandlers(tab.path);
+        if (matchingForm) {
+          await syncFormPairFromHandlers(tab.path, tab.content, matchingForm);
+          await refreshTree();
+        }
       }
       renderTabs();
       setStatus("Saved " + tab.name);
@@ -417,6 +433,7 @@
     const setStage = $("settings-stage");
     const projStage = $("project-stage");
     const subbar = $("editor-subbar");
+    const vbBar = $("editor-vb-bar");
 
     if (state.settingsOpen) {
       empty.classList.add("hidden");
@@ -424,6 +441,7 @@
       desStage.classList.add("hidden");
       projStage.classList.add("hidden");
       subbar.classList.add("hidden");
+      if (vbBar) vbBar.classList.add("hidden");
       setStage.classList.remove("hidden");
       $("settings-act-btn").classList.add("active");
       $("project-act-btn").classList.remove("active");
@@ -437,6 +455,7 @@
       codeStage.classList.add("hidden");
       desStage.classList.add("hidden");
       subbar.classList.add("hidden");
+      if (vbBar) vbBar.classList.add("hidden");
       projStage.classList.remove("hidden");
       $("project-act-btn").classList.add("active");
       return;
@@ -449,6 +468,7 @@
       codeStage.classList.add("hidden");
       desStage.classList.add("hidden");
       subbar.classList.add("hidden");
+      if (vbBar) vbBar.classList.add("hidden");
       $("st-cursor").textContent = "Ln 1, Col 1";
       return;
     }
@@ -473,9 +493,11 @@
     if (tab.isForm && tab.viewMode === "designer") {
       codeStage.classList.add("hidden");
       desStage.classList.remove("hidden");
+      if (vbBar) vbBar.classList.add("hidden");
     } else {
       desStage.classList.add("hidden");
       codeStage.classList.remove("hidden");
+      syncEditorVbBar(tab, matchingForm);
     }
   }
 
@@ -979,14 +1001,30 @@
       return;
     }
     if (tab.dirty) await saveTab();
+
+    let targetPath = tab.path;
+    let eng = selectedEngine();
+    let targetLabel = tab.name;
+
+    if (tab.name.endsWith("Handlers.strada")) {
+      const matchingForm = findMatchingFormForHandlers(tab.path);
+      if (matchingForm) {
+        const synced = await syncFormPairFromHandlers(tab.path, tab.content, matchingForm);
+        if (synced && synced.sres && synced.sres.ui_path) {
+          targetPath = synced.sres.ui_path;
+          targetLabel = synced.sres.ui_path.replace(/^.*\//, "");
+          if (synced.formObj && synced.formObj.engine) eng = synced.formObj.engine;
+        }
+      }
+    }
+
     switchBottomTab("output");
-    appendOutput((alsoRun ? "=== Build & Run: " : "=== Build: ") + tab.name + " ===", true);
+    appendOutput((alsoRun ? "=== Build & Run: " : "=== Build: ") + targetLabel + " ===", true);
     setStatus(alsoRun ? "Building & running..." : "Building...");
 
-    const eng = selectedEngine();
     const res = alsoRun
-      ? await window.code_run(tab.path, eng)
-      : await window.code_build(tab.path, eng);
+      ? await window.code_run(targetPath, eng)
+      : await window.code_build(targetPath, eng);
 
     if (!res) {
       appendOutput("RPC error calling compiler.");
@@ -995,7 +1033,7 @@
     appendOutput("Engine: " + (res.engine || "auto"));
     if (res.output) appendOutput(res.output);
     if (res.ok) {
-      setStatus((alsoRun ? "Launched " : "Built ") + (res.binary || tab.name));
+      setStatus((alsoRun ? "Launched " : "Built ") + (res.binary || targetLabel));
     } else {
       setStatus("Build failed (exit " + res.code + ")");
       await runCheckNow();
@@ -1003,7 +1041,7 @@
   }
 
   // ------------------------------------------------------------------
-  // Form Designer Integration
+  // Form Designer & Visual Basic Code-Behind Navigation
   // ------------------------------------------------------------------
   function updateOpenTabContent(filePath, newContent) {
     if (!filePath) return;
@@ -1015,9 +1053,58 @@
       if (activeTab() === t && !t.isForm) {
         $("code-input").value = newContent;
         renderEditor();
+        refreshOutline();
       }
       renderTabs();
     }
+  }
+
+  function formHandlersPathFor(formPath, formObj) {
+    const dir = String(formPath || "").replace(/\/[^/]+$/, "");
+    let base = (formObj && formObj.name) ? String(formObj.name).replace(/[^A-Za-z0-9_]/g, "") : "";
+    if (!base) {
+      base = String(formPath || "").replace(/^.*\//, "").replace(/\.sform\.json$/, "").replace(/[^A-Za-z0-9_]/g, "") || "MainForm";
+    }
+    return joinPath(dir || state.info.workspace, base + "Handlers.strada");
+  }
+
+  async function readFormObjForPath(formPath) {
+    if (!formPath) return null;
+    const openFormTab = state.tabs.find((t) => t.path === formPath);
+    if (openFormTab) {
+      if (openFormTab.isForm && openFormTab.viewMode === "designer" && designer && designer.formPath === formPath) {
+        return designer.form;
+      }
+      try { return JSON.parse(openFormTab.content); } catch (_) {}
+    }
+    const r = await window.fs_read(formPath);
+    if (r && r.ok && r.content) {
+      try { return JSON.parse(r.content); } catch (_) {}
+    }
+    return null;
+  }
+
+  async function flushOpenHandlersTab(handlersPath) {
+    if (!handlersPath) return "";
+    const openH = state.tabs.find((t) => t.path === handlersPath);
+    if (!openH) return "";
+    if (openH.dirty) {
+      await window.fs_write(openH.path, openH.content);
+      openH.savedContent = openH.content;
+      openH.dirty = false;
+      renderTabs();
+    }
+    return openH.content || "";
+  }
+
+  async function syncFormPairFromHandlers(handlersPath, handlersContent, formPath) {
+    const formObj = await readFormObjForPath(formPath);
+    if (!formObj || !window.form_sync_files) return null;
+    const sres = await window.form_sync_files(formPath, formObj, handlersContent || "");
+    if (sres && sres.ok) {
+      updateOpenTabContent(sres.ui_path, sres.code || "");
+    }
+    return { sres, formObj };
   }
 
   function findMatchingFormForHandlers(handlersPath) {
@@ -1039,6 +1126,241 @@
     return walk(state.tree);
   }
 
+  async function syncEditorVbBar(tab, formPath) {
+    const vbBar = $("editor-vb-bar");
+    if (!vbBar) return;
+    if (!tab || tab.isForm || !formPath) {
+      state.vbContext = null;
+      vbBar.classList.add("hidden");
+      return;
+    }
+    const formObj = await readFormObjForPath(formPath);
+    if (!formObj) {
+      state.vbContext = null;
+      vbBar.classList.add("hidden");
+      return;
+    }
+    // Check tab still active after async read
+    if (activeTab() !== tab) return;
+
+    state.vbContext = { formPath, formObj, handlersPath: tab.path };
+    $("ed-vb-form-name").textContent = formObj.name || "Form";
+
+    const objSel = $("ed-vb-obj");
+    const prevObj = objSel.value;
+    const esc = global.StradaLang.escHtml;
+    let opts = "";
+    (formObj.widgets || []).forEach((w) => {
+      opts += '<option value="' + esc(w.id) + '">' + esc(w.id + " (" + w.type + ")") + "</option>";
+    });
+    (formObj.menubar || []).forEach((m, mi) => {
+      (m.items || []).forEach((it, ii) => {
+        if (it.type === "separator" || it.type === "quit") return;
+        opts += '<option value="menu:' + mi + ":" + ii + '">' +
+          esc("Menu: " + (m.title || "Menu") + " → " + (it.label || "Item")) + "</option>";
+      });
+    });
+    objSel.innerHTML = opts || '<option value="">(No form controls)</option>';
+    if (prevObj && Array.from(objSel.options).some((o) => o.value === prevObj)) {
+      objSel.value = prevObj;
+    } else if (designer && designer.formPath === formPath && designer.form && designer.form.widgets[designer.selectedIndex]) {
+      objSel.value = designer.form.widgets[designer.selectedIndex].id;
+    }
+    if (state.vbSelectionHint && state.vbSelectionHint.obj && Array.from(objSel.options).some((o) => o.value === state.vbSelectionHint.obj)) {
+      objSel.value = state.vbSelectionHint.obj;
+    }
+
+    populateVbEventOptions();
+    if (state.vbSelectionHint && state.vbSelectionHint.ev && $("ed-vb-ev")) {
+      const evSel = $("ed-vb-ev");
+      if (Array.from(evSel.options).some((o) => o.value === state.vbSelectionHint.ev)) {
+        evSel.value = state.vbSelectionHint.ev;
+      }
+    }
+    state.vbSelectionHint = null;
+    vbBar.classList.remove("hidden");
+  }
+
+  function populateVbEventOptions() {
+    const evSel = $("ed-vb-ev");
+    const objSel = $("ed-vb-obj");
+    if (!evSel || !objSel || !state.vbContext || !state.vbContext.formObj) return;
+
+    const formObj = state.vbContext.formObj;
+    const objKey = objSel.value;
+    const esc = global.StradaLang.escHtml;
+    const meta = global.FormEventMeta || {
+      EVENT_SPECS: [{ key: "onClick", label: "Click / Activate" }],
+      defaultEventForType: () => "onClick"
+    };
+
+    if (objKey.startsWith("menu:")) {
+      const parts = objKey.split(":");
+      const m = (formObj.menubar || [])[parseInt(parts[1], 10)];
+      const it = m && (m.items || [])[parseInt(parts[2], 10)];
+      const bound = it && String(it.onClick || "").trim();
+      evSel.innerHTML = '<option value="onClick">' +
+        esc((bound ? "● " : "○ ") + "onClick" + (bound ? " — " + bound : " — Menu Activate")) +
+        "</option>";
+      return;
+    }
+
+    const w = (formObj.widgets || []).find((x) => x.id === objKey);
+    const evMap = (w && w.events && typeof w.events === "object") ? Object.assign({}, w.events) : {};
+    if (w && w.onClick && !evMap.onClick) evMap.onClick = w.onClick;
+
+    const prevEv = evSel.value;
+    evSel.innerHTML = meta.EVENT_SPECS.map((s) => {
+      const bound = String(evMap[s.key] || "").trim();
+      const label = (bound ? "● " : "○ ") + s.key + (bound ? " (" + bound + ")" : " — " + s.label);
+      return '<option value="' + esc(s.key) + '">' + esc(label) + "</option>";
+    }).join("");
+
+    if (prevEv && Array.from(evSel.options).some((o) => o.value === prevEv)) {
+      evSel.value = prevEv;
+    } else if (w) {
+      evSel.value = meta.defaultEventForType(w.type);
+    }
+  }
+
+  async function jumpOrAddVbEvent() {
+    const tab = activeTab();
+    if (!tab || !state.vbContext || !state.vbContext.formObj) return;
+    const { formPath, formObj } = state.vbContext;
+    const objKey = $("ed-vb-obj").value;
+    const evName = $("ed-vb-ev").value || "onClick";
+    if (!objKey) return;
+
+    const sanitize = (global.FormEventMeta && global.FormEventMeta.sanitizeIdent)
+      || ((s, fb) => String(s || "").replace(/[^A-Za-z0-9_]/g, "_") || fb || "item");
+
+    let fnName = "";
+    let widLabel = "";
+
+    if (objKey.startsWith("menu:")) {
+      const parts = objKey.split(":");
+      const mi = parseInt(parts[1], 10);
+      const ii = parseInt(parts[2], 10);
+      const m = (formObj.menubar || [])[mi];
+      const it = m && (m.items || [])[ii];
+      if (!m || !it) return;
+      const curVal = String(it.onClick || "").trim();
+      const base = it.action || ((m.title || "menu") + "_" + (it.label || ii));
+      fnName = /^[A-Za-z_][A-Za-z0-9_]*$/.test(curVal) ? curVal : ("on_menu_" + sanitize(base, "item"));
+      it.onClick = fnName;
+      widLabel = "menu_" + (it.label || "item");
+    } else {
+      const w = (formObj.widgets || []).find((x) => x.id === objKey);
+      if (!w) return;
+      if (!w.events || typeof w.events !== "object") w.events = {};
+      const curVal = String(w.events[evName] || "").trim();
+      fnName = /^[A-Za-z_][A-Za-z0-9_]*$/.test(curVal)
+        ? curVal
+        : ("on_" + sanitize(w.id, "widget") + "_" + sanitize(evName, "onClick"));
+      w.events[evName] = fnName;
+      if (evName === "onClick") w.onClick = fnName;
+      widLabel = w.id;
+    }
+
+    // Flush current full-editor buffer before appending handler stub
+    tab.content = $("code-input").value;
+    await window.fs_write(tab.path, tab.content);
+    tab.savedContent = tab.content;
+    tab.dirty = false;
+
+    // Persist updated event binding in .sform.json and sync any open form tab
+    const formJson = JSON.stringify(formObj, null, 2);
+    await window.fs_write(formPath, formJson);
+    const openFormTab = state.tabs.find((t) => t.path === formPath);
+    if (openFormTab) {
+      openFormTab.content = formJson;
+      openFormTab.savedContent = formJson;
+      openFormTab.dirty = false;
+      if (designer && designer.formPath === formPath) {
+        designer.form = JSON.parse(formJson);
+      }
+    }
+
+    const res = await window.form_ensure_handler(formPath, formObj, fnName, widLabel, evName);
+    if (res && res.ok) {
+      await window.form_sync_files(formPath, formObj, res.content || "");
+      tab.content = res.content || "";
+      tab.savedContent = tab.content;
+      tab.dirty = false;
+      $("code-input").value = tab.content;
+      renderTabs();
+      populateVbEventOptions();
+      jumpToLine(res.line || 1);
+      await runCheckNow();
+      await refreshOutline();
+      setStatus((res.created ? "Created handler " : "Editing handler ") + fnName + "(scalar $ctx)");
+    }
+  }
+
+  async function openFormHandlerInFullEditor(formObj, formPath, evSpec) {
+    const fpath = formPath || joinPath(state.info.workspace, ((formObj && formObj.name) || "MainForm") + ".sform.json");
+    const formJson = JSON.stringify(formObj, null, 2);
+
+    const formTab = state.tabs.find((t) => t.path === fpath);
+    if (formTab) {
+      formTab.content = formJson;
+      formTab.savedContent = formJson;
+      formTab.dirty = false;
+    }
+    await window.fs_write(fpath, formJson);
+
+    const hPath = formHandlersPathFor(fpath, formObj);
+    await flushOpenHandlersTab(hPath);
+
+    const res = await window.form_ensure_handler(fpath, formObj, evSpec.fnName, evSpec.wid, evSpec.ev);
+    if (!res || !res.ok) {
+      setStatus("Could not open handler: " + (evSpec.fnName || ""));
+      return;
+    }
+
+    const sres = await window.form_sync_files(fpath, formObj, res.content || "");
+    await refreshTree();
+    if (sres && sres.ok) updateOpenTabContent(sres.ui_path, sres.code || "");
+
+    state.vbSelectionHint = evSpec.kind === "widget"
+      ? { obj: evSpec.wid, ev: evSpec.ev }
+      : null;
+
+    updateOpenTabContent(res.path, res.content || "");
+    await openFile(res.path, res.line || 1);
+    renderTabs();
+    setStatus((res.created ? "Created handler " : "Editing handler ") + evSpec.fnName + "(scalar $ctx)");
+  }
+
+  async function openFormCodeInFullEditor(formObj, formPath) {
+    const fpath = formPath || joinPath(state.info.workspace, ((formObj && formObj.name) || "MainForm") + ".sform.json");
+    const formJson = JSON.stringify(formObj, null, 2);
+
+    const formTab = state.tabs.find((t) => t.path === fpath);
+    if (formTab) {
+      formTab.content = formJson;
+      formTab.savedContent = formJson;
+      formTab.dirty = false;
+    }
+    await window.fs_write(fpath, formJson);
+
+    const hPath = formHandlersPathFor(fpath, formObj);
+    let hContent = await flushOpenHandlersTab(hPath);
+    if (!hContent && window.form_handlers_load) {
+      const hl = await window.form_handlers_load(fpath, formObj);
+      if (hl && hl.ok) hContent = hl.content || "";
+    }
+
+    const sres = await window.form_sync_files(fpath, formObj, hContent);
+    await refreshTree();
+    if (sres && sres.ok) updateOpenTabContent(sres.ui_path, sres.code || "");
+
+    await openFile(hPath, 1);
+    renderTabs();
+    $("code-input").focus();
+    setStatus("Editing " + hPath.replace(/^.*\//, "") + " (Shift+F7 to return to Form Designer)");
+  }
+
   async function switchFromHandlersToForm() {
     const tab = activeTab();
     if (!tab || tab.isForm) return;
@@ -1046,6 +1368,12 @@
     if (!fpath) return;
     if (tab.dirty) await saveTab();
     await openFile(fpath);
+    const ft = activeTab();
+    if (ft && ft.isForm) {
+      ft.viewMode = "designer";
+      if (designer) designer.loadForm(ft.content, ft.path);
+      renderStage();
+    }
   }
 
   function initDesigner() {
@@ -1060,18 +1388,11 @@
       },
       onSave: () => saveTab(),
       onStatus: (msg) => setStatus(msg),
-      onOpenFullCode: async (handlersPath, line, handlersContent) => {
-        const tab = activeTab();
-        if (tab && tab.isForm && window.form_sync_files) {
-          tab.content = designer.toJSON();
-          await window.fs_write(tab.path, tab.content);
-          tab.savedContent = tab.content;
-          tab.dirty = false;
-          renderTabs();
-          await window.form_sync_files(tab.path, designer.form, handlersContent || "");
-          await refreshTree();
-        }
-        await openFile(handlersPath, line || 1);
+      onEditEvent: async (form, formPath, evSpec) => {
+        await openFormHandlerInFullEditor(form, formPath, evSpec);
+      },
+      onViewCode: async (form, formPath) => {
+        await openFormCodeInFullEditor(form, formPath);
       },
       onExportStrada: async (form) => {
         const tab = activeTab();
@@ -1083,12 +1404,17 @@
           tab.dirty = false;
           renderTabs();
         }
-        const sres = await window.form_sync_files(fpath, form, designer.handlersContent || "");
+        const hPath = formHandlersPathFor(fpath, form);
+        let hText = await flushOpenHandlersTab(hPath);
+        if (!hText && window.form_handlers_load) {
+          const hl = await window.form_handlers_load(fpath, form);
+          if (hl && hl.ok) hText = hl.content || "";
+        }
+        const sres = await window.form_sync_files(fpath, form, hText);
         await refreshTree();
         if (sres && sres.ok) {
-          updateOpenTabContent(sres.handlers_path, designer.handlersContent || "");
           updateOpenTabContent(sres.ui_path, sres.code || "");
-          setStatus("Synced " + sres.handlers_path + " & " + sres.ui_path);
+          setStatus("Saved & synced " + sres.handlers_path + " & " + sres.ui_path);
         }
       },
       onRunPreview: async (form, code) => {
@@ -1109,8 +1435,15 @@
       tab.dirty = false;
       renderTabs();
     }
-    const sres = await window.form_sync_files(fpath, form, (designer && designer.handlersContent) || "");
+    const hPath = formHandlersPathFor(fpath, form);
+    let hText = await flushOpenHandlersTab(hPath);
+    if (!hText && window.form_handlers_load) {
+      const hl = await window.form_handlers_load(fpath, form);
+      if (hl && hl.ok) hText = hl.content || "";
+    }
+    const sres = await window.form_sync_files(fpath, form, hText);
     await refreshTree();
+    if (sres && sres.ok) updateOpenTabContent(sres.ui_path, sres.code || "");
     const runPath = (sres && sres.ui_path) || joinPath(state.info.workspace, (form.name || "MainForm") + ".strada");
 
     switchBottomTab("output");
@@ -1813,8 +2146,13 @@
     $("empty-new-form").addEventListener("click", openNewForm);
     $("empty-open-ws").addEventListener("click", openFolderModal);
 
-    // Toggle Form Designer <-> raw JSON & Back to Form
+    // Toggle Form Designer <-> raw JSON & Full Editor VB Navigation Bar
     $("back-to-form-btn").addEventListener("click", switchFromHandlersToForm);
+    $("ed-vb-obj").addEventListener("change", populateVbEventOptions);
+    $("ed-vb-ev").addEventListener("change", jumpOrAddVbEvent);
+    $("ed-vb-go").addEventListener("click", jumpOrAddVbEvent);
+    $("ed-vb-design").addEventListener("click", switchFromHandlersToForm);
+    $("ed-vb-run").addEventListener("click", () => runBuild(true));
     $("toggle-form-source-btn").addEventListener("click", () => {
       const tab = activeTab();
       if (!tab || !tab.isForm) return;
@@ -1991,16 +2329,21 @@
       }
     });
 
-    // Global shortcuts (Command Palette, Settings, F7/Shift+F7 Form<->Code) + Custom IDE Context Menu
+    // Global shortcuts (Command Palette, Settings, F5 Run, F7/Shift+F7 Form<->Code) + Custom IDE Context Menu
     document.addEventListener("keydown", (ev) => {
       if (ev.key === "Escape") hideContextMenu();
-      if (ev.key === "F7") {
+      if (ev.key === "F5") {
+        ev.preventDefault();
+        runBuild(true);
+      } else if (ev.key === "F7") {
         ev.preventDefault();
         const tab = activeTab();
         if (ev.shiftKey) {
           switchFromHandlersToForm();
         } else if (tab && tab.isForm && designer) {
-          designer.popOutCode();
+          designer.viewCode();
+        } else if (tab && !tab.isForm && tab.name.endsWith("Handlers.strada")) {
+          switchFromHandlersToForm();
         }
       } else if ((ev.metaKey || ev.ctrlKey) && ev.shiftKey && ev.key.toLowerCase() === "p") {
         ev.preventDefault();

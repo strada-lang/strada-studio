@@ -165,6 +165,18 @@ func _emit_action(str $indent, str $handler, str $pkg, str $ctx_expr) str {
     return $indent . $handler . "\n";
 }
 
+func _libui_ctx(str $win_expr, str $wid, str $ev) str {
+    return "{ \"window\" => " . $win_expr . ", \"widgets\" => \\\%widgets, \"state\" => \\\%state, \"widget\" => \"" .
+           FormCodeGen::esc_str($wid) . "\", \"event\" => \"" . FormCodeGen::esc_str($ev) .
+           "\", \"get_text\" => \$fn_get_text, \"set_text\" => \$fn_set_text, \"alert\" => \$fn_alert }";
+}
+
+func _gtk4_ctx(str $wid, str $ev) str {
+    return "{ \"app\" => \$a, \"window\" => \$win, \"widgets\" => \\\%widgets, \"state\" => \\\%state, \"widget\" => \"" .
+           FormCodeGen::esc_str($wid) . "\", \"event\" => \"" . FormCodeGen::esc_str($ev) .
+           "\", \"get_text\" => \$fn_get_text, \"set_text\" => \$fn_set_text, \"alert\" => \$fn_alert }";
+}
+
 func _gtk_accel(str $sc) str {
     my str $raw = trim($sc);
     if (length($raw) == 0) { return ""; }
@@ -216,7 +228,33 @@ func generate_libui(scalar $form, str $strada_ui_dir) str {
     $out = $out . "func main() int {\n";
     $out = $out . "    libui::init_or_die();\n";
     $out = $out . "    my hash \%state = (\"clicks\" => 0, \"window\" => 0);\n";
-    $out = $out . "    my hash \%widgets = ();\n\n";
+    $out = $out . "    my hash \%widgets = ();\n";
+    $out = $out . "    my hash \%wtypes = ();\n";
+    if ($use_cb == 1) {
+        $out = $out . "    my scalar \$fn_get_text = func (str \$id) str {\n";
+        $out = $out . "        if (!exists(\\%widgets, \$id)) { return \"\"; }\n";
+        $out = $out . "        my int \$hw = \$widgets{\$id};\n";
+        $out = $out . "        my str \$tp = \"\" . (\$wtypes{\$id} // \"\");\n";
+        $out = $out . "        if (\$tp eq \"label\") { return libui::label_text(\$hw); }\n";
+        $out = $out . "        if (\$tp eq \"button\") { return libui::button_text(\$hw); }\n";
+        $out = $out . "        if (\$tp eq \"entry\" || \$tp eq \"password\") { return libui::entry_text(\$hw); }\n";
+        $out = $out . "        if (\$tp eq \"textarea\") { return libui::multiline_entry_text(\$hw); }\n";
+        $out = $out . "        return \"\";\n";
+        $out = $out . "    };\n";
+        $out = $out . "    my scalar \$fn_set_text = func (str \$id, str \$txt) void {\n";
+        $out = $out . "        if (!exists(\\%widgets, \$id)) { return; }\n";
+        $out = $out . "        my int \$hw = \$widgets{\$id};\n";
+        $out = $out . "        my str \$tp = \"\" . (\$wtypes{\$id} // \"\");\n";
+        $out = $out . "        if (\$tp eq \"label\") { libui::label_set_text(\$hw, \$txt); }\n";
+        $out = $out . "        elsif (\$tp eq \"button\") { libui::button_set_text(\$hw, \$txt); }\n";
+        $out = $out . "        elsif (\$tp eq \"entry\" || \$tp eq \"password\") { libui::entry_set_text(\$hw, \$txt); }\n";
+        $out = $out . "        elsif (\$tp eq \"textarea\") { libui::multiline_entry_set_text(\$hw, \$txt); }\n";
+        $out = $out . "    };\n";
+        $out = $out . "    my scalar \$fn_alert = func (str \$t, str \$m) void {\n";
+        $out = $out . "        libui::msg_box(\$state{\"window\"}, \$t, \$m);\n";
+        $out = $out . "    };\n";
+    }
+    $out = $out . "\n";
 
     # Native OS Menu Bar (must be constructed before new_window with has_menubar=1)
     if ($has_menubar == 1) {
@@ -235,7 +273,7 @@ func generate_libui(scalar $form, str $strada_ui_dir) str {
                 my str $label = FormCodeGen::_hget_str($it, "label", "Item");
                 my str $act = FormCodeGen::_hget_str($it, "action", $mtitle . "." . $label);
                 my str $handler = FormCodeGen::_hget_str($it, "onClick", "");
-                my str $mctx = "{ \"window\" => \$state{\"window\"}, \"widgets\" => \\\%widgets, \"state\" => \\\%state, \"widget\" => \"menu\", \"event\" => \"" . FormCodeGen::esc_str($act) . "\" }";
+                my str $mctx = FormCodeGen::_libui_ctx("\$state{\"window\"}", "menu", $act);
                 if ($itype eq "separator") {
                     $out = $out . "    libui::menu_append_separator(" . $mvar . ");\n";
                 } elsif ($itype eq "quit") {
@@ -315,7 +353,7 @@ func generate_libui(scalar $form, str $strada_ui_dir) str {
             $out = $out . "    my int " . $v . " = libui::new_label(\"" . FormCodeGen::esc_str($text) . "\");\n";
         } elsif ($wtype eq "button") {
             my str $handler = exists($evs, "onClick") ? $evs->{"onClick"} : "";
-            my str $ctx = "{ \"window\" => \$win, \"widgets\" => \\\%widgets, \"state\" => \\\%state, \"widget\" => \"" . $wid . "\", \"event\" => \"onClick\" }";
+            my str $ctx = FormCodeGen::_libui_ctx("\$win", $wid, "onClick");
             $out = $out . "    my int " . $v . " = libui::new_button(\"" . FormCodeGen::esc_str($text) . "\");\n";
             $out = $out . "    libui::button_on_clicked(" . $v . ", func (int \$b) void {\n";
             if (length(trim($handler)) > 0) {
@@ -338,7 +376,7 @@ func generate_libui(scalar $form, str $strada_ui_dir) str {
                 $out = $out . "    libui::entry_set_text(" . $v . ", \"" . FormCodeGen::esc_str($val) . "\");\n";
             }
             if (exists($evs, "onChange")) {
-                my str $ctx = "{ \"window\" => \$win, \"widgets\" => \\\%widgets, \"state\" => \\\%state, \"widget\" => \"" . $wid . "\", \"event\" => \"onChange\" }";
+                my str $ctx = FormCodeGen::_libui_ctx("\$win", $wid, "onChange");
                 $out = $out . "    libui::entry_on_changed(" . $v . ", func (int \$e) void {\n" .
                        FormCodeGen::_emit_action("        ", $evs->{"onChange"}, $pkg, $ctx) . "    });\n";
             }
@@ -352,7 +390,7 @@ func generate_libui(scalar $form, str $strada_ui_dir) str {
                 $out = $out . "    libui::multiline_entry_set_text(" . $v . ", \"" . FormCodeGen::esc_str($val) . "\");\n";
             }
             if (exists($evs, "onChange")) {
-                my str $ctx = "{ \"window\" => \$win, \"widgets\" => \\\%widgets, \"state\" => \\\%state, \"widget\" => \"" . $wid . "\", \"event\" => \"onChange\" }";
+                my str $ctx = FormCodeGen::_libui_ctx("\$win", $wid, "onChange");
                 $out = $out . "    libui::multiline_entry_on_changed(" . $v . ", func (int \$e) void {\n" .
                        FormCodeGen::_emit_action("        ", $evs->{"onChange"}, $pkg, $ctx) . "    });\n";
             }
@@ -364,7 +402,7 @@ func generate_libui(scalar $form, str $strada_ui_dir) str {
                 $out = $out . "    libui::checkbox_set_checked(" . $v . ", 1);\n";
             }
             if (exists($evs, "onChange")) {
-                my str $ctx = "{ \"window\" => \$win, \"widgets\" => \\\%widgets, \"state\" => \\\%state, \"widget\" => \"" . $wid . "\", \"event\" => \"onChange\" }";
+                my str $ctx = FormCodeGen::_libui_ctx("\$win", $wid, "onChange");
                 $out = $out . "    libui::checkbox_on_toggled(" . $v . ", func (int \$c) void {\n" .
                        FormCodeGen::_emit_action("        ", $evs->{"onChange"}, $pkg, $ctx) . "    });\n";
             }
@@ -376,7 +414,7 @@ func generate_libui(scalar $form, str $strada_ui_dir) str {
             $out = $out . "    my int " . $v . " = libui::new_" . $fn . "(" . $min . ", " . $max . ");\n";
             $out = $out . "    libui::" . $fn . "_set_value(" . $v . ", " . $ival . ");\n";
             if (exists($evs, "onChange")) {
-                my str $ctx = "{ \"window\" => \$win, \"widgets\" => \\\%widgets, \"state\" => \\\%state, \"widget\" => \"" . $wid . "\", \"event\" => \"onChange\" }";
+                my str $ctx = FormCodeGen::_libui_ctx("\$win", $wid, "onChange");
                 $out = $out . "    libui::" . $fn . "_on_changed(" . $v . ", func (int \$s) void {\n" .
                        FormCodeGen::_emit_action("        ", $evs->{"onChange"}, $pkg, $ctx) . "    });\n";
             }
@@ -396,7 +434,7 @@ func generate_libui(scalar $form, str $strada_ui_dir) str {
             }
             $out = $out . "    libui::" . $fn . "_set_selected(" . $v . ", 0);\n";
             if (exists($evs, "onChange")) {
-                my str $ctx = "{ \"window\" => \$win, \"widgets\" => \\\%widgets, \"state\" => \\\%state, \"widget\" => \"" . $wid . "\", \"event\" => \"onChange\" }";
+                my str $ctx = FormCodeGen::_libui_ctx("\$win", $wid, "onChange");
                 $out = $out . "    libui::" . $evt . "(" . $v . ", func (int \$c) void {\n" .
                        FormCodeGen::_emit_action("        ", $evs->{"onChange"}, $pkg, $ctx) . "    });\n";
             }
@@ -412,11 +450,11 @@ func generate_libui(scalar $form, str $strada_ui_dir) str {
             if (exists($evs, "onHoverEnter") || exists($evs, "onHoverLeave")) {
                 $out = $out . ",\n        \"mouse_crossed\" => func (int \$a, int \$left) void {\n";
                 if (exists($evs, "onHoverEnter")) {
-                    my str $ctx = "{ \"window\" => \$win, \"widgets\" => \\\%widgets, \"state\" => \\\%state, \"widget\" => \"" . $wid . "\", \"event\" => \"onHoverEnter\" }";
+                    my str $ctx = FormCodeGen::_libui_ctx("\$win", $wid, "onHoverEnter");
                     $out = $out . "            if (\$left == 0) {\n" . FormCodeGen::_emit_action("                ", $evs->{"onHoverEnter"}, $pkg, $ctx) . "            }\n";
                 }
                 if (exists($evs, "onHoverLeave")) {
-                    my str $ctx = "{ \"window\" => \$win, \"widgets\" => \\\%widgets, \"state\" => \\\%state, \"widget\" => \"" . $wid . "\", \"event\" => \"onHoverLeave\" }";
+                    my str $ctx = FormCodeGen::_libui_ctx("\$win", $wid, "onHoverLeave");
                     $out = $out . "            if (\$left != 0) {\n" . FormCodeGen::_emit_action("                ", $evs->{"onHoverLeave"}, $pkg, $ctx) . "            }\n";
                 }
                 $out = $out . "        }";
@@ -424,11 +462,11 @@ func generate_libui(scalar $form, str $strada_ui_dir) str {
             if (exists($evs, "onClick") || exists($evs, "onRightClick")) {
                 $out = $out . ",\n        \"mouse_event\" => func (int \$a, scalar \$me) void {\n";
                 if (exists($evs, "onClick")) {
-                    my str $ctx = "{ \"window\" => \$win, \"widgets\" => \\\%widgets, \"state\" => \\\%state, \"widget\" => \"" . $wid . "\", \"event\" => \"onClick\" }";
+                    my str $ctx = FormCodeGen::_libui_ctx("\$win", $wid, "onClick");
                     $out = $out . "            if (\$me->{\"down\"} == 1) {\n" . FormCodeGen::_emit_action("                ", $evs->{"onClick"}, $pkg, $ctx) . "            }\n";
                 }
                 if (exists($evs, "onRightClick")) {
-                    my str $ctx = "{ \"window\" => \$win, \"widgets\" => \\\%widgets, \"state\" => \\\%state, \"widget\" => \"" . $wid . "\", \"event\" => \"onRightClick\" }";
+                    my str $ctx = FormCodeGen::_libui_ctx("\$win", $wid, "onRightClick");
                     $out = $out . "            if (\$me->{\"down\"} == 3) {\n" . FormCodeGen::_emit_action("                ", $evs->{"onRightClick"}, $pkg, $ctx) . "            }\n";
                 }
                 $out = $out . "        }";
@@ -438,6 +476,7 @@ func generate_libui(scalar $form, str $strada_ui_dir) str {
         }
 
         $out = $out . "    \$widgets{\"" . $wid . "\"} = " . $v . ";\n";
+        $out = $out . "    \$wtypes{\"" . $wid . "\"} = \"" . $wtype . "\";\n";
 
         if (length($rg) > 0 && $layout ne "horizontal") {
             if ($rg ne $prev_rg) {
@@ -512,7 +551,33 @@ func generate_gtk4(scalar $form, str $strada_ui_dir) str {
     $out = $out . "        gtk4::window_set_title(\$win, \"" . FormCodeGen::esc_str($title) . "\");\n";
     $out = $out . "        gtk4::window_set_default_size(\$win, " . $width . ", " . $height . ");\n\n";
     $out = $out . "        my hash \%state = (\"clicks\" => 0);\n";
-    $out = $out . "        my hash \%widgets = ();\n\n";
+    $out = $out . "        my hash \%widgets = ();\n";
+    $out = $out . "        my hash \%wtypes = ();\n";
+    if ($use_cb == 1) {
+        $out = $out . "        my scalar \$fn_get_text = func (str \$id) str {\n";
+        $out = $out . "            if (!exists(\\%widgets, \$id)) { return \"\"; }\n";
+        $out = $out . "            my int \$hw = \$widgets{\$id};\n";
+        $out = $out . "            my str \$tp = \"\" . (\$wtypes{\$id} // \"\");\n";
+        $out = $out . "            if (\$tp eq \"label\") { return gtk4::label_get_text(\$hw); }\n";
+        $out = $out . "            if (\$tp eq \"button\") { return gtk4::button_get_label(\$hw); }\n";
+        $out = $out . "            if (\$tp eq \"entry\" || \$tp eq \"password\") { return gtk4::editable_get_text(\$hw); }\n";
+        $out = $out . "            if (\$tp eq \"textarea\") { return gtk4::text_view_get_text(\$hw); }\n";
+        $out = $out . "            return \"\";\n";
+        $out = $out . "        };\n";
+        $out = $out . "        my scalar \$fn_set_text = func (str \$id, str \$txt) void {\n";
+        $out = $out . "            if (!exists(\\%widgets, \$id)) { return; }\n";
+        $out = $out . "            my int \$hw = \$widgets{\$id};\n";
+        $out = $out . "            my str \$tp = \"\" . (\$wtypes{\$id} // \"\");\n";
+        $out = $out . "            if (\$tp eq \"label\") { gtk4::label_set_text(\$hw, \$txt); }\n";
+        $out = $out . "            elsif (\$tp eq \"button\") { gtk4::button_set_label(\$hw, \$txt); }\n";
+        $out = $out . "            elsif (\$tp eq \"entry\" || \$tp eq \"password\") { gtk4::editable_set_text(\$hw, \$txt); }\n";
+        $out = $out . "            elsif (\$tp eq \"textarea\") { gtk4::text_view_set_text(\$hw, \$txt); }\n";
+        $out = $out . "        };\n";
+        $out = $out . "        my scalar \$fn_alert = func (str \$t, str \$m) void {\n";
+        $out = $out . "            gtk4::alert_dialog_show(\$win, \$t, \$m, [\"OK\"], undef);\n";
+        $out = $out . "        };\n";
+    }
+    $out = $out . "\n";
 
     if ($has_menubar == 1) {
         $out = $out . "        # Application Menu Bar (GMenu + PopoverMenuBar)\n";
@@ -535,7 +600,7 @@ func generate_gtk4(scalar $form, str $strada_ui_dir) str {
                 my str $act_id = FormCodeGen::sanitize_ident($act_raw, "act_" . $mi . "_" . $ii);
                 my str $handler = FormCodeGen::_hget_str($it, "onClick", "");
                 my str $accel = FormCodeGen::_gtk_accel(FormCodeGen::_hget_str($it, "shortcut", ""));
-                my str $mctx = "{ \"app\" => \$a, \"window\" => \$win, \"widgets\" => \\\%widgets, \"state\" => \\\%state, \"widget\" => \"menu\", \"event\" => \"" . FormCodeGen::esc_str($act_id) . "\" }";
+                my str $mctx = FormCodeGen::_gtk4_ctx("menu", $act_id);
 
                 $out = $out . "        gtk4::application_add_action(\$a, \"" . $act_id . "\", func (int \$act) void {\n";
                 if ($itype eq "quit") {
@@ -594,7 +659,7 @@ func generate_gtk4(scalar $form, str $strada_ui_dir) str {
             }
         } elsif ($wtype eq "button") {
             my str $handler = exists($evs, "onClick") ? $evs->{"onClick"} : "";
-            my str $ctx = "{ \"app\" => \$a, \"window\" => \$win, \"widgets\" => \\\%widgets, \"state\" => \\\%state, \"widget\" => \"" . $wid . "\", \"event\" => \"onClick\" }";
+            my str $ctx = FormCodeGen::_gtk4_ctx($wid, "onClick");
             $out = $out . "        my int " . $v . " = gtk4::button_new_with_label(\"" . FormCodeGen::esc_str($text) . "\");\n";
             if ($style eq "primary") {
                 $out = $out . "        gtk4::widget_add_css_class(" . $v . ", \"suggested-action\");\n";
@@ -631,7 +696,7 @@ func generate_gtk4(scalar $form, str $strada_ui_dir) str {
                 $out = $out . "        gtk4::editable_set_text(" . $v . ", \"" . FormCodeGen::esc_str($val) . "\");\n";
             }
             if (exists($evs, "onChange")) {
-                my str $ctx = "{ \"app\" => \$a, \"window\" => \$win, \"widgets\" => \\\%widgets, \"state\" => \\\%state, \"widget\" => \"" . $wid . "\", \"event\" => \"onChange\" }";
+                my str $ctx = FormCodeGen::_gtk4_ctx($wid, "onChange");
                 $out = $out . "        gtk4::entry_on_changed(" . $v . ", func (int \$e) void {\n" .
                        FormCodeGen::_emit_action("            ", $evs->{"onChange"}, $pkg, $ctx) . "        });\n";
             }
@@ -646,7 +711,7 @@ func generate_gtk4(scalar $form, str $strada_ui_dir) str {
                 $out = $out . "        gtk4::text_view_set_text(" . $v . ", \"" . FormCodeGen::esc_str($val) . "\");\n";
             }
             if (exists($evs, "onChange")) {
-                my str $ctx = "{ \"app\" => \$a, \"window\" => \$win, \"widgets\" => \\\%widgets, \"state\" => \\\%state, \"widget\" => \"" . $wid . "\", \"event\" => \"onChange\" }";
+                my str $ctx = FormCodeGen::_gtk4_ctx($wid, "onChange");
                 $out = $out . "        gtk4::text_view_on_changed(" . $v . ", func (int \$t) void {\n" .
                        FormCodeGen::_emit_action("            ", $evs->{"onChange"}, $pkg, $ctx) . "        });\n";
             }
@@ -662,7 +727,7 @@ func generate_gtk4(scalar $form, str $strada_ui_dir) str {
                 $out = $out . "        gtk4::check_button_set_active(" . $v . ", 1);\n";
             }
             if (exists($evs, "onChange")) {
-                my str $ctx = "{ \"app\" => \$a, \"window\" => \$win, \"widgets\" => \\\%widgets, \"state\" => \\\%state, \"widget\" => \"" . $wid . "\", \"event\" => \"onChange\" }";
+                my str $ctx = FormCodeGen::_gtk4_ctx($wid, "onChange");
                 $out = $out . "        gtk4::check_button_on_toggled(" . $v . ", func (int \$c) void {\n" .
                        FormCodeGen::_emit_action("            ", $evs->{"onChange"}, $pkg, $ctx) . "        });\n";
             }
@@ -677,7 +742,7 @@ func generate_gtk4(scalar $form, str $strada_ui_dir) str {
                 $out = $out . "        gtk4::switch_set_active(" . $v . ", 1);\n";
             }
             if (exists($evs, "onChange")) {
-                my str $ctx = "{ \"app\" => \$a, \"window\" => \$win, \"widgets\" => \\\%widgets, \"state\" => \\\%state, \"widget\" => \"" . $wid . "\", \"event\" => \"onChange\" }";
+                my str $ctx = FormCodeGen::_gtk4_ctx($wid, "onChange");
                 $out = $out . "        gtk4::switch_on_state_set(" . $v . ", func (int \$sw, int \$st) int {\n" .
                        FormCodeGen::_emit_action("            ", $evs->{"onChange"}, $pkg, $ctx) . "            return 0;\n        });\n";
             }
@@ -691,7 +756,7 @@ func generate_gtk4(scalar $form, str $strada_ui_dir) str {
             $out = $out . "        my int " . $v . " = gtk4::scale_new_with_range(gtk4::ORIENTATION_HORIZONTAL(), " . $min . ", " . $max . ", 1.0);\n";
             $out = $out . "        gtk4::scale_set_value(" . $v . ", " . $nval . ");\n";
             if (exists($evs, "onChange")) {
-                my str $ctx = "{ \"app\" => \$a, \"window\" => \$win, \"widgets\" => \\\%widgets, \"state\" => \\\%state, \"widget\" => \"" . $wid . "\", \"event\" => \"onChange\" }";
+                my str $ctx = FormCodeGen::_gtk4_ctx($wid, "onChange");
                 $out = $out . "        gtk4::scale_on_value_changed(" . $v . ", func (int \$s) void {\n" .
                        FormCodeGen::_emit_action("            ", $evs->{"onChange"}, $pkg, $ctx) . "        });\n";
             }
@@ -702,7 +767,7 @@ func generate_gtk4(scalar $form, str $strada_ui_dir) str {
             $out = $out . "        my int " . $v . " = gtk4::spin_button_new_with_range(" . $min . ", " . $max . ", 1.0);\n";
             $out = $out . "        gtk4::spin_button_set_value(" . $v . ", " . $nval . ");\n";
             if (exists($evs, "onChange")) {
-                my str $ctx = "{ \"app\" => \$a, \"window\" => \$win, \"widgets\" => \\\%widgets, \"state\" => \\\%state, \"widget\" => \"" . $wid . "\", \"event\" => \"onChange\" }";
+                my str $ctx = FormCodeGen::_gtk4_ctx($wid, "onChange");
                 $out = $out . "        gtk4::spin_button_on_value_changed(" . $v . ", func (int \$s) void {\n" .
                        FormCodeGen::_emit_action("            ", $evs->{"onChange"}, $pkg, $ctx) . "        });\n";
             }
@@ -723,7 +788,7 @@ func generate_gtk4(scalar $form, str $strada_ui_dir) str {
             $arr_lit = $arr_lit . "]";
             $out = $out . "        my int " . $v . " = gtk4::drop_down_new_from_strings(" . $arr_lit . ");\n";
             if (exists($evs, "onChange")) {
-                my str $ctx = "{ \"app\" => \$a, \"window\" => \$win, \"widgets\" => \\\%widgets, \"state\" => \\\%state, \"widget\" => \"" . $wid . "\", \"event\" => \"onChange\" }";
+                my str $ctx = FormCodeGen::_gtk4_ctx($wid, "onChange");
                 $out = $out . "        gtk4::drop_down_on_selected(" . $v . ", func (int \$dd) void {\n" .
                        FormCodeGen::_emit_action("            ", $evs->{"onChange"}, $pkg, $ctx) . "        });\n";
             }
@@ -759,6 +824,7 @@ func generate_gtk4(scalar $form, str $strada_ui_dir) str {
         }
 
         $out = $out . "        \$widgets{\"" . $wid . "\"} = " . $v . ";\n";
+        $out = $out . "        \$wtypes{\"" . $wid . "\"} = \"" . $wtype . "\";\n";
         if ($expand != 0) {
             $out = $out . "        gtk4::widget_set_hexpand(" . $pack_var . ", 1);\n";
         }
@@ -794,37 +860,37 @@ func generate_gtk4(scalar $form, str $strada_ui_dir) str {
         # Universal GTK 4 Event Controllers (hover enter/leave, focus/blur, click, double-click, right-click)
         if ($wtype ne "separator") {
             if (exists($evs, "onHoverEnter")) {
-                my str $ctx = "{ \"app\" => \$a, \"window\" => \$win, \"widgets\" => \\\%widgets, \"state\" => \\\%state, \"widget\" => \"" . $wid . "\", \"event\" => \"onHoverEnter\" }";
+                my str $ctx = FormCodeGen::_gtk4_ctx($wid, "onHoverEnter");
                 $out = $out . "        gtk4::widget_on_hover_enter(" . $v . ", func (int \$w, num \$x, num \$y) void {\n" .
                        FormCodeGen::_emit_action("            ", $evs->{"onHoverEnter"}, $pkg, $ctx) . "        });\n";
             }
             if (exists($evs, "onHoverLeave")) {
-                my str $ctx = "{ \"app\" => \$a, \"window\" => \$win, \"widgets\" => \\\%widgets, \"state\" => \\\%state, \"widget\" => \"" . $wid . "\", \"event\" => \"onHoverLeave\" }";
+                my str $ctx = FormCodeGen::_gtk4_ctx($wid, "onHoverLeave");
                 $out = $out . "        gtk4::widget_on_hover_leave(" . $v . ", func (int \$w) void {\n" .
                        FormCodeGen::_emit_action("            ", $evs->{"onHoverLeave"}, $pkg, $ctx) . "        });\n";
             }
             if (exists($evs, "onFocus")) {
-                my str $ctx = "{ \"app\" => \$a, \"window\" => \$win, \"widgets\" => \\\%widgets, \"state\" => \\\%state, \"widget\" => \"" . $wid . "\", \"event\" => \"onFocus\" }";
+                my str $ctx = FormCodeGen::_gtk4_ctx($wid, "onFocus");
                 $out = $out . "        gtk4::widget_on_focus_enter(" . $v . ", func (int \$w) void {\n" .
                        FormCodeGen::_emit_action("            ", $evs->{"onFocus"}, $pkg, $ctx) . "        });\n";
             }
             if (exists($evs, "onBlur")) {
-                my str $ctx = "{ \"app\" => \$a, \"window\" => \$win, \"widgets\" => \\\%widgets, \"state\" => \\\%state, \"widget\" => \"" . $wid . "\", \"event\" => \"onBlur\" }";
+                my str $ctx = FormCodeGen::_gtk4_ctx($wid, "onBlur");
                 $out = $out . "        gtk4::widget_on_focus_leave(" . $v . ", func (int \$w) void {\n" .
                        FormCodeGen::_emit_action("            ", $evs->{"onBlur"}, $pkg, $ctx) . "        });\n";
             }
             if (exists($evs, "onDoubleClick")) {
-                my str $ctx = "{ \"app\" => \$a, \"window\" => \$win, \"widgets\" => \\\%widgets, \"state\" => \\\%state, \"widget\" => \"" . $wid . "\", \"event\" => \"onDoubleClick\" }";
+                my str $ctx = FormCodeGen::_gtk4_ctx($wid, "onDoubleClick");
                 $out = $out . "        gtk4::widget_on_click(" . $v . ", 1, func (int \$w, int \$np, num \$x, num \$y) void {\n            if (\$np == 2) {\n" .
                        FormCodeGen::_emit_action("                ", $evs->{"onDoubleClick"}, $pkg, $ctx) . "            }\n        });\n";
             }
             if (exists($evs, "onRightClick")) {
-                my str $ctx = "{ \"app\" => \$a, \"window\" => \$win, \"widgets\" => \\\%widgets, \"state\" => \\\%state, \"widget\" => \"" . $wid . "\", \"event\" => \"onRightClick\" }";
+                my str $ctx = FormCodeGen::_gtk4_ctx($wid, "onRightClick");
                 $out = $out . "        gtk4::widget_on_click(" . $v . ", 3, func (int \$w, int \$np, num \$x, num \$y) void {\n" .
                        FormCodeGen::_emit_action("            ", $evs->{"onRightClick"}, $pkg, $ctx) . "        });\n";
             }
             if ($wtype ne "button" && exists($evs, "onClick")) {
-                my str $ctx = "{ \"app\" => \$a, \"window\" => \$win, \"widgets\" => \\\%widgets, \"state\" => \\\%state, \"widget\" => \"" . $wid . "\", \"event\" => \"onClick\" }";
+                my str $ctx = FormCodeGen::_gtk4_ctx($wid, "onClick");
                 $out = $out . "        gtk4::widget_on_click(" . $v . ", 1, func (int \$w, int \$np, num \$x, num \$y) void {\n" .
                        FormCodeGen::_emit_action("            ", $evs->{"onClick"}, $pkg, $ctx) . "        });\n";
             }
@@ -1118,6 +1184,11 @@ func generate_webview(scalar $form, str $strada_ui_dir) str {
             $out = $out . "        my scalar \$fields = (defined(\$args) && size(\$args) > 0) ? \$args->[0] : {};\n";
             $out = $out . "        \$state{\"clicks\"} = \$state{\"clicks\"} + 1;\n";
             $out = $out . "        my scalar \$ctx = { \"webview\" => \$w, \"fields\" => \$fields, \"state\" => \\\%state, \"widget\" => \"" . $wid . "\", \"event\" => \"" . $ev . "\", \"message\" => \"\" };\n";
+            if ($use_cb == 1) {
+                $out = $out . "        \$ctx->{\"get_text\"} = func (str \$id) str { return exists(\$fields, \$id) && defined(\$fields->{\$id}) ? (\"\" . \$fields->{\$id}) : \"\"; };\n";
+                $out = $out . "        \$ctx->{\"set_text\"} = func (str \$id, str \$txt) void { my str \$jid = JSON::encode(\$id); my str \$jv = JSON::encode(\$txt); WebView::eval(\$w, \"var _el=document.getElementById(\" . \$jid . \");if(_el){if('value' in _el && _el.tagName!=='BUTTON' && _el.tagName!=='PROGRESS')_el.value=\" . \$jv . \";else _el.textContent=\" . \$jv . \";}\"); };\n";
+                $out = $out . "        \$ctx->{\"alert\"} = func (str \$t, str \$m) void { \$ctx->{\"message\"} = \$t . \": \" . \$m; };\n";
+            }
             if (length(trim($handler)) > 0) {
                 $out = $out . FormCodeGen::_emit_action("        ", $handler, $pkg, "\$ctx");
             }
@@ -1165,6 +1236,11 @@ func generate_webview(scalar $form, str $strada_ui_dir) str {
         $out = $out . "    );\n";
         $out = $out . "    WebView::set_menu(\$w, \"" . FormCodeGen::esc_str($title) . "\", \\\@app_menus, func (str \$act) void {\n";
         $out = $out . "        my scalar \$ctx = { \"webview\" => \$w, \"state\" => \\\%state, \"widget\" => \"menu\", \"event\" => \$act, \"message\" => \"\" };\n";
+        if ($use_cb == 1) {
+            $out = $out . "        \$ctx->{\"get_text\"} = func (str \$id) str { return \"\"; };\n";
+            $out = $out . "        \$ctx->{\"set_text\"} = func (str \$id, str \$txt) void { my str \$jid = JSON::encode(\$id); my str \$jv = JSON::encode(\$txt); WebView::eval(\$w, \"var _el=document.getElementById(\" . \$jid . \");if(_el){if('value' in _el && _el.tagName!=='BUTTON' && _el.tagName!=='PROGRESS')_el.value=\" . \$jv . \";else _el.textContent=\" . \$jv . \";}\"); };\n";
+            $out = $out . "        \$ctx->{\"alert\"} = func (str \$t, str \$m) void { \$ctx->{\"message\"} = \$t . \": \" . \$m; };\n";
+        }
         if (length($dispatch) > 0) {
             $out = $out . $dispatch;
         }
@@ -1220,6 +1296,11 @@ func generate_mobile(scalar $form, str $strada_ui_dir) str {
             $out = $out . "        my scalar \$fields = (defined(\$args) && size(\$args) > 0) ? \$args->[0] : {};\n";
             $out = $out . "        \$state{\"clicks\"} = \$state{\"clicks\"} + 1;\n";
             $out = $out . "        my scalar \$ctx = { \"fields\" => \$fields, \"state\" => \\\%state, \"widget\" => \"" . $wid . "\", \"event\" => \"" . $ev . "\", \"message\" => \"\" };\n";
+            if ($use_cb == 1) {
+                $out = $out . "        \$ctx->{\"get_text\"} = func (str \$id) str { return exists(\$fields, \$id) && defined(\$fields->{\$id}) ? (\"\" . \$fields->{\$id}) : \"\"; };\n";
+                $out = $out . "        \$ctx->{\"set_text\"} = func (str \$id, str \$txt) void { \$ctx->{\"message\"} = \$txt; };\n";
+                $out = $out . "        \$ctx->{\"alert\"} = func (str \$t, str \$m) void { \$ctx->{\"message\"} = \$t . \": \" . \$m; };\n";
+            }
             if (length(trim($handler)) > 0) {
                 $out = $out . FormCodeGen::_emit_action("        ", $handler, $pkg, "\$ctx");
             }
@@ -1243,6 +1324,11 @@ func generate_mobile(scalar $form, str $strada_ui_dir) str {
                 my str $handler = FormCodeGen::_hget_str($it, "onClick", "");
                 $out = $out . "    MobileBridge::register(\"menu_" . $act . "\", func (scalar \$args) scalar {\n";
                 $out = $out . "        my scalar \$ctx = { \"state\" => \\\%state, \"widget\" => \"menu\", \"event\" => \"" . FormCodeGen::esc_str($act) . "\", \"message\" => \"\" };\n";
+                if ($use_cb == 1) {
+                    $out = $out . "        \$ctx->{\"get_text\"} = func (str \$id) str { return \"\"; };\n";
+                    $out = $out . "        \$ctx->{\"set_text\"} = func (str \$id, str \$txt) void { \$ctx->{\"message\"} = \$txt; };\n";
+                    $out = $out . "        \$ctx->{\"alert\"} = func (str \$t, str \$m) void { \$ctx->{\"message\"} = \$t . \": \" . \$m; };\n";
+                }
                 if (length(trim($handler)) > 0) {
                     $out = $out . FormCodeGen::_emit_action("        ", $handler, $pkg, "\$ctx");
                 }

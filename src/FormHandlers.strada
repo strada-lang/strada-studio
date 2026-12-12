@@ -27,16 +27,23 @@ func handler_fn_name(str $wid, str $ev) str {
 }
 
 func default_content(str $pkg) str {
-    return "# Code-Behind handlers for form\n" .
-        "# Your code here is preserved whenever you edit form layout, widgets, menus, or UI engine.\n" .
-        "# Handler context \$ctx contains: state, widget, event, widgets/window (desktop), fields/message (webview/mobile).\n\n" .
+    return "# Visual Code-Behind for " . $pkg . "\n" .
+        "# All handler logic lives here in the full Strada editor and is preserved when changing layout or UI engine.\n" .
+        "#\n" .
+        "# Portable Visual-Basic helpers on \$ctx (work across libui, gtk4, webview, and mobile):\n" .
+        "#   \$ctx->{\"get_text\"}->(\"widget_id\")          Read text from entry/label/button\n" .
+        "#   \$ctx->{\"set_text\"}->(\"widget_id\", \"text\")  Update text on label/button/entry\n" .
+        "#   \$ctx->{\"alert\"}->(\"Title\", \"Message\")      Show alert / status dialog\n" .
+        "#   \$ctx->{\"state\"}                             Shared hash across handlers\n\n" .
         "package " . $pkg . ";\n" .
         "version \"1.0.0\";\n\n" .
         "func on_btn_go_onClick(scalar \$ctx) void {\n" .
-        "    say(\"Submit clicked!\");\n" .
-        "    if (exists(\$ctx, \"message\")) {\n" .
-        "        \$ctx->{\"message\"} = \"Submitted!\";\n" .
-        "    }\n" .
+        "    my scalar \$get = \$ctx->{\"get_text\"};\n" .
+        "    my scalar \$set = \$ctx->{\"set_text\"};\n" .
+        "    my str \$name = \$get->(\"ent_name\");\n" .
+        "    if (length(\$name) == 0) { \$name = \"Strada\"; }\n" .
+        "    \$set->(\"lbl_title\", \"Hello, \" . \$name . \"!\");\n" .
+        "    \$ctx->{\"alert\"}->(\"Submitted\", \"Welcome, \" . \$name . \"!\");\n" .
         "}\n";
 }
 
