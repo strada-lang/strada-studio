@@ -1,4 +1,4 @@
-// Visual Form Designer for Strada Studio — targets libui, gtk4, webview, and mobile.
+// Visual Form Designer for Strada Studio — VB-style Form + Live Code-Behind across libui, gtk4, webview, mobile.
 (function (global) {
   "use strict";
 
@@ -20,22 +20,34 @@
   ];
 
   const EVENT_SPECS = [
-    { key: "onClick",       label: "Click / Activate", placeholder: 'say("Clicked!");' },
-    { key: "onHoverEnter",  label: "Hover Enter",      placeholder: 'say("Pointer entered widget");' },
-    { key: "onHoverLeave",  label: "Hover Leave",      placeholder: 'say("Pointer left widget");' },
-    { key: "onChange",      label: "Value Changed",    placeholder: 'say("Value updated");' },
-    { key: "onFocus",       label: "Focus Enter",      placeholder: 'say("Focused");' },
-    { key: "onBlur",        label: "Focus Leave",      placeholder: 'say("Blurred");' },
-    { key: "onDoubleClick", label: "Double Click",     placeholder: 'say("Double clicked!");' },
-    { key: "onRightClick",  label: "Right Click",      placeholder: 'say("Context menu!");' }
+    { key: "onClick",       label: "Click / Activate" },
+    { key: "onHoverEnter",  label: "Hover Enter" },
+    { key: "onHoverLeave",  label: "Hover Leave" },
+    { key: "onChange",      label: "Value Changed" },
+    { key: "onFocus",       label: "Focus Enter" },
+    { key: "onBlur",        label: "Focus Leave" },
+    { key: "onDoubleClick", label: "Double Click" },
+    { key: "onRightClick",  label: "Right Click" }
   ];
+
+  function defaultEventForType(type) {
+    if (["entry", "password", "textarea", "checkbox", "switch", "slider", "spinbox", "dropdown", "radio"].includes(type)) {
+      return "onChange";
+    }
+    return "onClick";
+  }
+
+  function sanitizeIdent(s, fb) {
+    const clean = String(s || "").replace(/[^A-Za-z0-9_]/g, "_");
+    return clean || fb || "item";
+  }
 
   function defaultMenubar() {
     return [
       {
         title: "File",
         items: [
-          { label: "New",  type: "item", action: "file.new",  shortcut: "Cmd+N", onClick: 'say("New triggered");' },
+          { label: "New",  type: "item", action: "file.new",  shortcut: "Cmd+N", onClick: "on_menu_file_new" },
           { label: "Open", type: "item", action: "file.open", shortcut: "Cmd+O", onClick: 'say("Open triggered");' },
           { type: "separator" },
           { label: "Quit", type: "quit", action: "std:quit",  shortcut: "Cmd+Q", onClick: "" }
@@ -63,7 +75,8 @@
       name: "MainForm",
       title: "Strada App",
       engine: engine || "libui",
-      width: 500,
+      layout: "vertical",
+      width: 520,
       height: 440,
       padding: 16,
       menubar: defaultMenubar(),
@@ -71,7 +84,7 @@
         { id: "lbl_title", type: "label", text: "Welcome to Strada Studio", style: "heading" },
         { id: "ent_name",  type: "entry", label: "Name", placeholder: "Enter your name...", value: "Strada" },
         { id: "chk_agree", type: "checkbox", text: "Enable native notifications", checked: 1 },
-        { id: "btn_go",    type: "button", text: "Submit", style: "primary", onClick: "", events: {} }
+        { id: "btn_go",    type: "button", text: "Submit", style: "primary", onClick: "on_btn_go_onClick", events: { onClick: "on_btn_go_onClick" } }
       ]
     };
   }
@@ -93,16 +106,24 @@
 
   class FormDesigner {
     constructor(hooks) {
-      this.hooks = hooks || {}; // { onDirty, onExportStrada, onRunPreview, onStatus }
+      this.hooks = hooks || {}; // { onDirty, onSave, onExportStrada, onRunPreview, onOpenFullCode, onStatus }
       this.form = createDefaultForm("libui");
+      this.formPath = "";
+      this.handlersPath = "";
+      this.handlersContent = "";
+      this.handlersDiags = [];
+      this.checkTimer = null;
+
       this.selectedIndex = 0;
       this.inspectorMode = "widget"; // "widget" | "menu"
       this.selectedMenuIndex = 0;
       this.selectedMenuItemIndex = 0;
       this.openMenuDropdown = -1;
-      this.showCode = true;
+      this.viewMode = "split";       // "design" | "split"
+      this.rightTab = "handlers";    // "handlers" | "ui"
       this.generatedCode = "";
       this.dragIndex = -1;
+
       this._renderPalette();
       this._bindEvents();
     }
@@ -119,10 +140,78 @@
           this.render();
         });
       }
-      document.getElementById("des-toggle-code").addEventListener("click", () => {
-        this.showCode = !this.showCode;
-        document.getElementById("des-body").classList.toggle("code-hidden", !this.showCode);
+
+      document.getElementById("des-view-design").addEventListener("click", () => this.setViewMode("design"));
+      document.getElementById("des-view-split").addEventListener("click", () => this.setViewMode("split"));
+      document.getElementById("des-view-code").addEventListener("click", () => this.popOutCode());
+      document.getElementById("des-popout-btn").addEventListener("click", () => this.popOutCode());
+
+      document.getElementById("des-tab-handlers").addEventListener("click", () => this.setRightTab("handlers"));
+      document.getElementById("des-tab-ui").addEventListener("click", () => this.setRightTab("ui"));
+
+      document.getElementById("des-vb-obj").addEventListener("change", () => {
+        const key = document.getElementById("des-vb-obj").value;
+        if (key && !key.startsWith("menu:")) {
+          const idx = this.form.widgets.findIndex((w) => w.id === key);
+          if (idx >= 0) {
+            this.selectedIndex = idx;
+            this.inspectorMode = "widget";
+            const evSel = document.getElementById("des-vb-ev");
+            if (evSel) evSel.value = defaultEventForType(this.form.widgets[idx].type);
+            this.render();
+          }
+        }
       });
+      document.getElementById("des-vb-go").addEventListener("click", () => this._handleVbGo());
+
+      // Code-Behind live editor events
+      const cbIn = document.getElementById("des-cb-input");
+      const cbScroll = document.getElementById("des-cb-scroll");
+      cbIn.addEventListener("input", () => {
+        this.handlersContent = cbIn.value;
+        this._renderCbHighlight();
+        if (this.hooks.onDirty) this.hooks.onDirty();
+        this._scheduleCbCheck();
+      });
+      cbIn.addEventListener("click", () => this._renderCbHighlight());
+      cbIn.addEventListener("keyup", () => this._renderCbHighlight());
+      cbIn.addEventListener("keydown", (ev) => {
+        const mod = ev.metaKey || ev.ctrlKey;
+        if (mod && ev.key.toLowerCase() === "s") {
+          ev.preventDefault();
+          if (this.hooks.onSave) this.hooks.onSave();
+          return;
+        }
+        if (ev.key === "Tab") {
+          ev.preventDefault();
+          const s = cbIn.selectionStart || 0;
+          const e = cbIn.selectionEnd || s;
+          cbIn.value = cbIn.value.slice(0, s) + "    " + cbIn.value.slice(e);
+          cbIn.setSelectionRange(s + 4, s + 4);
+          this.handlersContent = cbIn.value;
+          this._renderCbHighlight();
+          if (this.hooks.onDirty) this.hooks.onDirty();
+        } else if (ev.key === "Enter" && !ev.shiftKey && !mod) {
+          ev.preventDefault();
+          const s = cbIn.selectionStart || 0;
+          const v = cbIn.value;
+          const ls = v.lastIndexOf("\n", s - 1) + 1;
+          const lineBefore = v.slice(ls, s);
+          const m = lineBefore.match(/^(\s*)/);
+          let indent = m ? m[1] : "";
+          if (/\{\s*$/.test(lineBefore)) indent += "    ";
+          cbIn.value = v.slice(0, s) + "\n" + indent + v.slice(cbIn.selectionEnd || s);
+          const np = s + 1 + indent.length;
+          cbIn.setSelectionRange(np, np);
+          this.handlersContent = cbIn.value;
+          this._renderCbHighlight();
+          if (this.hooks.onDirty) this.hooks.onDirty();
+        }
+      });
+      cbScroll.addEventListener("scroll", () => {
+        // Sync happens naturally since both are inside cbScroll
+      });
+
       document.getElementById("des-export-btn").addEventListener("click", () => {
         if (this.hooks.onExportStrada) this.hooks.onExportStrada(this.form, this.generatedCode);
       });
@@ -130,11 +219,214 @@
         if (this.hooks.onRunPreview) this.hooks.onRunPreview(this.form, this.generatedCode);
       });
       document.getElementById("des-copy-btn").addEventListener("click", () => {
-        if (navigator.clipboard && this.generatedCode) {
-          navigator.clipboard.writeText(this.generatedCode);
-          if (this.hooks.onStatus) this.hooks.onStatus("Copied generated Strada code to clipboard.");
+        const text = this.rightTab === "handlers" ? this.handlersContent : this.generatedCode;
+        if (navigator.clipboard && text) {
+          navigator.clipboard.writeText(text);
+          if (this.hooks.onStatus) this.hooks.onStatus("Copied " + (this.rightTab === "handlers" ? "Code-Behind" : "Generated UI") + " to clipboard.");
         }
       });
+    }
+
+    setViewMode(mode) {
+      this.viewMode = mode === "design" ? "design" : "split";
+      document.getElementById("des-body").classList.toggle("code-hidden", this.viewMode === "design");
+      document.getElementById("des-view-design").classList.toggle("active", this.viewMode === "design");
+      document.getElementById("des-view-split").classList.toggle("active", this.viewMode === "split");
+      if (this.viewMode === "split") this._renderCbHighlight();
+    }
+
+    setRightTab(tab) {
+      this.rightTab = tab === "ui" ? "ui" : "handlers";
+      document.getElementById("des-tab-handlers").classList.toggle("active", this.rightTab === "handlers");
+      document.getElementById("des-tab-ui").classList.toggle("active", this.rightTab === "ui");
+      document.getElementById("des-vb-bar").classList.toggle("hidden", this.rightTab !== "handlers");
+      document.getElementById("des-cb-wrap").classList.toggle("hidden", this.rightTab !== "handlers");
+      document.getElementById("des-codegen-pre").classList.toggle("hidden", this.rightTab !== "ui");
+      if (this.rightTab === "handlers") this._renderCbHighlight();
+    }
+
+    popOutCode() {
+      const cbIn = document.getElementById("des-cb-input");
+      let line = 1;
+      if (cbIn && document.activeElement === cbIn) {
+        line = cbIn.value.slice(0, cbIn.selectionStart || 0).split("\n").length;
+      }
+      if (this.hooks.onOpenFullCode && this.handlersPath) {
+        this.hooks.onOpenFullCode(this.handlersPath, line, this.handlersContent);
+      }
+    }
+
+    _scheduleCbCheck() {
+      clearTimeout(this.checkTimer);
+      this.checkTimer = setTimeout(() => this._runCbCheck(), 550);
+    }
+
+    async _runCbCheck() {
+      if (!this.handlersPath || !window.code_check) return;
+      const res = await window.code_check(this.handlersPath, this.handlersContent || "");
+      const st = document.getElementById("des-cb-status");
+      if (!res) return;
+      this.handlersDiags = res.diagnostics || [];
+      if (this.handlersDiags.length === 0) {
+        st.textContent = "✓ Handlers clean";
+        st.style.color = "var(--teal)";
+      } else {
+        const d0 = this.handlersDiags[0];
+        st.textContent = "⚠ Ln " + (d0.line || 1) + ": " + (d0.message || "error");
+        st.style.color = "var(--red)";
+      }
+      this._renderCbHighlight();
+    }
+
+    _renderCbHighlight() {
+      const cbIn = document.getElementById("des-cb-input");
+      const cbBack = document.getElementById("des-cb-backdrop");
+      const cbScroll = document.getElementById("des-cb-scroll");
+      if (!cbIn || !cbBack || !cbScroll) return;
+
+      const text = cbIn.value;
+      const pos = cbIn.selectionStart || 0;
+      const activeLine = text.slice(0, pos).split("\n").length;
+      const diagMap = {};
+      (this.handlersDiags || []).forEach((d) => {
+        if (d.line) diagMap[d.line] = { severity: d.severity || "error", message: d.message || "" };
+      });
+      cbBack.innerHTML = global.StradaLang.highlightStrada(text, activeLine, diagMap) + "\n";
+
+      cbIn.style.height = "auto";
+      const h = Math.max(cbScroll.clientHeight, cbBack.scrollHeight + 40);
+      const w = Math.max(cbScroll.clientWidth, cbBack.scrollWidth + 40);
+      cbIn.style.height = h + "px";
+      cbIn.style.width = w + "px";
+    }
+
+    _jumpCbToLine(lineNum) {
+      this.setViewMode("split");
+      this.setRightTab("handlers");
+      const cbIn = document.getElementById("des-cb-input");
+      const cbScroll = document.getElementById("des-cb-scroll");
+      const lines = cbIn.value.split("\n");
+      const target = Math.max(1, Math.min(lines.length, lineNum || 1));
+      let offset = 0;
+      for (let i = 0; i < target - 1; i++) offset += lines[i].length + 1;
+      cbIn.focus();
+      cbIn.setSelectionRange(offset, offset);
+      cbScroll.scrollTop = Math.max(0, (target - 4) * 21);
+      this._renderCbHighlight();
+    }
+
+    async openHandlerForWidget(w, evName) {
+      if (!w) return;
+      if (!w.events || typeof w.events !== "object") w.events = {};
+      const ev = evName || defaultEventForType(w.type);
+      const curVal = String(w.events[ev] || "").trim();
+      const fnName = /^[A-Za-z_][A-Za-z0-9_]*$/.test(curVal)
+        ? curVal
+        : ("on_" + sanitizeIdent(w.id, "widget") + "_" + sanitizeIdent(ev, "onClick"));
+      w.events[ev] = fnName;
+      if (ev === "onClick") w.onClick = fnName;
+
+      // Save latest textarea content before ensuring handler stub
+      if (window.form_handlers_load && this.formPath && this.handlersContent) {
+        await window.fs_write(this.handlersPath, this.handlersContent);
+      }
+      if (window.form_ensure_handler && this.formPath) {
+        const res = await window.form_ensure_handler(this.formPath, this.form, fnName, w.id, ev);
+        if (res && res.ok) {
+          this.handlersPath = res.path;
+          this.handlersContent = res.content || "";
+          document.getElementById("des-cb-input").value = this.handlersContent;
+          this._changed();
+          this._jumpCbToLine(res.line || 1);
+          this._runCbCheck();
+          if (this.hooks.onStatus) {
+            this.hooks.onStatus((res.created ? "Created handler " : "Editing handler ") + fnName + "(scalar $ctx)");
+          }
+          return;
+        }
+      }
+      this._changed();
+    }
+
+    async openHandlerForMenuItem(menuObj, itemObj, miIdx, iiIdx) {
+      if (!itemObj) return;
+      const curVal = String(itemObj.onClick || "").trim();
+      const base = itemObj.action || ((menuObj.title || "menu") + "_" + (itemObj.label || iiIdx));
+      const fnName = /^[A-Za-z_][A-Za-z0-9_]*$/.test(curVal)
+        ? curVal
+        : ("on_menu_" + sanitizeIdent(base, "item"));
+      itemObj.onClick = fnName;
+
+      if (this.handlersPath && this.handlersContent) {
+        await window.fs_write(this.handlersPath, this.handlersContent);
+      }
+      if (window.form_ensure_handler && this.formPath) {
+        const res = await window.form_ensure_handler(this.formPath, this.form, fnName, "menu_" + (itemObj.label || "item"), "onClick");
+        if (res && res.ok) {
+          this.handlersPath = res.path;
+          this.handlersContent = res.content || "";
+          document.getElementById("des-cb-input").value = this.handlersContent;
+          this._changed();
+          this._jumpCbToLine(res.line || 1);
+          this._runCbCheck();
+          if (this.hooks.onStatus) {
+            this.hooks.onStatus((res.created ? "Created menu handler " : "Editing menu handler ") + fnName + "(scalar $ctx)");
+          }
+          return;
+        }
+      }
+      this._changed();
+    }
+
+    async _handleVbGo() {
+      const objKey = document.getElementById("des-vb-obj").value;
+      const evName = document.getElementById("des-vb-ev").value || "onClick";
+      if (!objKey) return;
+      if (objKey.startsWith("menu:")) {
+        const parts = objKey.split(":");
+        const mi = parseInt(parts[1], 10);
+        const ii = parseInt(parts[2], 10);
+        const m = (this.form.menubar || [])[mi];
+        const it = m && (m.items || [])[ii];
+        if (m && it) await this.openHandlerForMenuItem(m, it, mi, ii);
+      } else {
+        const w = this.form.widgets.find((x) => x.id === objKey);
+        if (w) await this.openHandlerForWidget(w, evName);
+      }
+    }
+
+    _refreshVbSelectors() {
+      const objSel = document.getElementById("des-vb-obj");
+      const evSel = document.getElementById("des-vb-ev");
+      if (!objSel || !evSel) return;
+
+      const curObj = objSel.value;
+      let opts = "";
+      this.form.widgets.forEach((w) => {
+        opts += '<option value="' + global.StradaLang.escHtml(w.id) + '">' +
+          global.StradaLang.escHtml(w.id + " (" + w.type + ")") + "</option>";
+      });
+      (this.form.menubar || []).forEach((m, mi) => {
+        (m.items || []).forEach((it, ii) => {
+          if (it.type === "separator" || it.type === "quit") return;
+          opts += '<option value="menu:' + mi + ":" + ii + '">' +
+            global.StradaLang.escHtml("Menu: " + (m.title || "Menu") + " → " + (it.label || "Item")) + "</option>";
+        });
+      });
+      objSel.innerHTML = opts;
+
+      const selW = this.form.widgets[this.selectedIndex];
+      if (selW && this.inspectorMode === "widget") {
+        objSel.value = selW.id;
+      } else if (curObj) {
+        objSel.value = curObj;
+      }
+
+      if (evSel.options.length === 0) {
+        evSel.innerHTML = EVENT_SPECS.map((s) =>
+          '<option value="' + s.key + '">' + global.StradaLang.escHtml(s.key) + "</option>"
+        ).join("");
+      }
     }
 
     _renderPalette() {
@@ -155,7 +447,8 @@
       });
     }
 
-    loadForm(jsonOrObj) {
+    async loadForm(jsonOrObj, formPath) {
+      if (formPath !== undefined) this.formPath = formPath;
       if (typeof jsonOrObj === "string") {
         try {
           this.form = JSON.parse(jsonOrObj);
@@ -167,10 +460,22 @@
       }
       if (!Array.isArray(this.form.widgets)) this.form.widgets = [];
       if (!Array.isArray(this.form.menubar)) this.form.menubar = [];
+      if (!this.form.layout) this.form.layout = "vertical";
       this.selectedIndex = this.form.widgets.length > 0 ? 0 : -1;
       this.selectedMenuIndex = this.form.menubar.length > 0 ? 0 : -1;
       this.selectedMenuItemIndex = 0;
       this.openMenuDropdown = -1;
+
+      if (this.formPath && window.form_handlers_load) {
+        const res = await window.form_handlers_load(this.formPath, this.form);
+        if (res && res.ok) {
+          this.handlersPath = res.path;
+          this.handlersContent = res.content || "";
+          document.getElementById("des-cb-input").value = this.handlersContent;
+          this._renderCbHighlight();
+          this._runCbCheck();
+        }
+      }
       this.render();
       this.refreshCodegen();
     }
@@ -234,13 +539,81 @@
       document.getElementById("des-engine").value = this.form.engine || "libui";
       const menuBtn = document.getElementById("des-menus-btn");
       if (menuBtn) menuBtn.classList.toggle("active", this.inspectorMode === "menu");
+      this._refreshVbSelectors();
       this._renderCanvas();
       this._renderInspector();
+    }
+
+    _buildWidgetNode(w, idx) {
+      const node = document.createElement("div");
+      node.className = "w-node" + (this.inspectorMode === "widget" && idx === this.selectedIndex ? " selected" : "");
+      node.draggable = true;
+      node.title = "Click to select · Double-click to edit Code-Behind handler";
+
+      node.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        this.selectedIndex = idx;
+        this.inspectorMode = "widget";
+        this.openMenuDropdown = -1;
+        this.render();
+      });
+      node.addEventListener("dblclick", (ev) => {
+        ev.stopPropagation();
+        this.selectedIndex = idx;
+        this.inspectorMode = "widget";
+        this.openHandlerForWidget(w, defaultEventForType(w.type));
+      });
+      node.addEventListener("dragstart", () => { this.dragIndex = idx; });
+      node.addEventListener("dragover", (ev) => ev.preventDefault());
+      node.addEventListener("drop", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const newType = ev.dataTransfer.getData("text/strada-widget");
+        if (newType) {
+          this.addWidget(newType);
+          return;
+        }
+        if (this.dragIndex >= 0 && this.dragIndex !== idx) {
+          const [moved] = this.form.widgets.splice(this.dragIndex, 1);
+          this.form.widgets.splice(idx, 0, moved);
+          this.selectedIndex = idx;
+          this.dragIndex = -1;
+          this._changed();
+        }
+      });
+
+      const acts = document.createElement("div");
+      acts.className = "w-node-actions";
+      acts.innerHTML =
+        '<button class="icon-btn" title="Edit Code-Behind Handler">{ }</button>' +
+        '<button class="icon-btn" title="Move Up">↑</button>' +
+        '<button class="icon-btn" title="Move Down">↓</button>' +
+        '<button class="icon-btn" title="Delete">✕</button>';
+      const [bCode, bUp, bDn, bDel] = acts.querySelectorAll("button");
+      bCode.addEventListener("click", (e) => { e.stopPropagation(); this.openHandlerForWidget(w, defaultEventForType(w.type)); });
+      bUp.addEventListener("click", (e) => { e.stopPropagation(); this.moveWidget(idx, -1); });
+      bDn.addEventListener("click", (e) => { e.stopPropagation(); this.moveWidget(idx, 1); });
+      bDel.addEventListener("click", (e) => { e.stopPropagation(); this.deleteWidget(idx); });
+      node.appendChild(acts);
+
+      const body = document.createElement("div");
+      body.innerHTML = this._renderWidgetMock(w);
+      const evs = collectWidgetEvents(w);
+      const evKeys = Object.keys(evs);
+      if (evKeys.length > 0) {
+        const badges = document.createElement("div");
+        badges.className = "ev-badges";
+        badges.innerHTML = evKeys.map((k) => '<span class="ev-badge">⚡ ' + global.StradaLang.escHtml(k) + "</span>").join("");
+        body.appendChild(badges);
+      }
+      node.appendChild(body);
+      return node;
     }
 
     _renderCanvas() {
       const vp = document.getElementById("des-canvas-viewport");
       const eng = this.form.engine || "libui";
+      const layout = this.form.layout || "vertical";
       const isMobile = eng === "mobile";
       const frame = document.createElement("div");
       frame.className = "preview-frame engine-" + eng;
@@ -335,7 +708,7 @@
       frame.appendChild(mbar);
 
       const canvas = document.createElement("div");
-      canvas.className = "preview-canvas";
+      canvas.className = "preview-canvas layout-" + layout;
       canvas.style.gap = Math.max(4, Math.min(24, Number(this.form.padding || 12))) + "px";
 
       canvas.addEventListener("click", () => {
@@ -353,66 +726,29 @@
 
       if (this.form.widgets.length === 0) {
         const empty = document.createElement("div");
-        empty.style.cssText = "padding:32px;text-align:center;color:var(--text-faint);border:1px dashed var(--border-strong);border-radius:8px;";
-        empty.textContent = "Click or drag widgets from the left Toolbox to design your Strada form.";
+        empty.style.cssText = "padding:32px;text-align:center;color:var(--text-faint);border:1px dashed var(--border-strong);border-radius:8px;grid-column:1 / -1;";
+        empty.textContent = "Click or drag widgets from the left Toolbox. Double-click any widget to edit its Code-Behind.";
         canvas.appendChild(empty);
       }
 
+      let curRowName = "";
+      let curRowEl = null;
       this.form.widgets.forEach((w, idx) => {
-        const node = document.createElement("div");
-        node.className = "w-node" + (this.inspectorMode === "widget" && idx === this.selectedIndex ? " selected" : "");
-        node.draggable = true;
-
-        node.addEventListener("click", (ev) => {
-          ev.stopPropagation();
-          this.selectedIndex = idx;
-          this.inspectorMode = "widget";
-          this.openMenuDropdown = -1;
-          this.render();
-        });
-        node.addEventListener("dragstart", () => { this.dragIndex = idx; });
-        node.addEventListener("dragover", (ev) => ev.preventDefault());
-        node.addEventListener("drop", (ev) => {
-          ev.preventDefault();
-          ev.stopPropagation();
-          const newType = ev.dataTransfer.getData("text/strada-widget");
-          if (newType) {
-            this.addWidget(newType);
-            return;
+        const node = this._buildWidgetNode(w, idx);
+        const rg = String(w.rowGroup || "").trim();
+        if (rg && layout !== "horizontal") {
+          if (rg !== curRowName) {
+            curRowEl = document.createElement("div");
+            curRowEl.className = "preview-hrow";
+            canvas.appendChild(curRowEl);
+            curRowName = rg;
           }
-          if (this.dragIndex >= 0 && this.dragIndex !== idx) {
-            const [moved] = this.form.widgets.splice(this.dragIndex, 1);
-            this.form.widgets.splice(idx, 0, moved);
-            this.selectedIndex = idx;
-            this.dragIndex = -1;
-            this._changed();
-          }
-        });
-
-        const acts = document.createElement("div");
-        acts.className = "w-node-actions";
-        acts.innerHTML =
-          '<button class="icon-btn" title="Move Up">↑</button>' +
-          '<button class="icon-btn" title="Move Down">↓</button>' +
-          '<button class="icon-btn" title="Delete">✕</button>';
-        const [bUp, bDn, bDel] = acts.querySelectorAll("button");
-        bUp.addEventListener("click", (e) => { e.stopPropagation(); this.moveWidget(idx, -1); });
-        bDn.addEventListener("click", (e) => { e.stopPropagation(); this.moveWidget(idx, 1); });
-        bDel.addEventListener("click", (e) => { e.stopPropagation(); this.deleteWidget(idx); });
-        node.appendChild(acts);
-
-        const body = document.createElement("div");
-        body.innerHTML = this._renderWidgetMock(w);
-        const evs = collectWidgetEvents(w);
-        const evKeys = Object.keys(evs);
-        if (evKeys.length > 0) {
-          const badges = document.createElement("div");
-          badges.className = "ev-badges";
-          badges.innerHTML = evKeys.map((k) => '<span class="ev-badge">⚡ ' + global.StradaLang.escHtml(k) + "</span>").join("");
-          body.appendChild(badges);
+          curRowEl.appendChild(node);
+        } else {
+          curRowName = "";
+          curRowEl = null;
+          canvas.appendChild(node);
         }
-        node.appendChild(body);
-        canvas.appendChild(node);
       });
 
       frame.appendChild(canvas);
@@ -477,12 +813,18 @@
         return;
       }
       const esc = global.StradaLang.escHtml;
+      const layout = this.form.layout || "vertical";
       let html =
         '<div class="prop-group">' +
-        '<div style="font-size:11px;font-weight:700;color:var(--teal);text-transform:uppercase;">Form Properties</div>' +
+        '<div style="font-size:11px;font-weight:700;color:var(--teal);text-transform:uppercase;">Form Layout &amp; Properties</div>' +
         '<div class="prop-row"><label>Window Title</label><input id="fp-title" value="' + esc(this.form.title || "") + '"></div>' +
+        '<div class="prop-row"><label>Layout Mode</label><select id="fp-layout">' +
+        '<option value="vertical"' + (layout === "vertical" ? " selected" : "") + ">Vertical Stack</option>" +
+        '<option value="grid2"' + (layout === "grid2" ? " selected" : "") + ">2-Column Grid</option>" +
+        '<option value="horizontal"' + (layout === "horizontal" ? " selected" : "") + ">Horizontal Row</option>" +
+        "</select></div>" +
         '<div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">' +
-        '<div class="prop-row"><label>Width</label><input id="fp-w" type="number" value="' + (this.form.width || 500) + '"></div>' +
+        '<div class="prop-row"><label>Width</label><input id="fp-w" type="number" value="' + (this.form.width || 520) + '"></div>' +
         '<div class="prop-row"><label>Height</label><input id="fp-h" type="number" value="' + (this.form.height || 440) + '"></div>' +
         "</div>" +
         '<div class="prop-row"><label>Padding / Spacing</label><input id="fp-pad" type="number" value="' + (this.form.padding ?? 16) + '"></div>' +
@@ -496,8 +838,15 @@
         const optsStr = Array.isArray(w.options) ? w.options.join(", ") : (w.options || "");
         html +=
           '<div class="prop-group">' +
-          '<div style="font-size:11px;font-weight:700;color:var(--accent);text-transform:uppercase;">Widget: ' + esc(w.type) + "</div>" +
-          '<div class="prop-row"><label>ID / Variable Name</label><input id="wp-id" value="' + esc(w.id || "") + '"></div>';
+          '<div style="display:flex;justify-content:space-between;align-items:center;">' +
+          '<span style="font-size:11px;font-weight:700;color:var(--accent);text-transform:uppercase;">Widget: ' + esc(w.type) + "</span>" +
+          '<button type="button" id="wp-edit-def" class="tb-btn" style="padding:2px 7px;font-size:10.5px;">{ } Edit Code</button>' +
+          "</div>" +
+          '<div class="prop-row"><label>ID / Variable Name</label><input id="wp-id" value="' + esc(w.id || "") + '"></div>' +
+          '<div style="display:grid;grid-template-columns:1fr auto;gap:6px;align-items:end;">' +
+          '<div class="prop-row"><label>Horizontal Row Group (optional)</label><input id="wp-rg" placeholder="e.g. actions" value="' + esc(w.rowGroup || "") + '"></div>' +
+          '<div class="prop-row" style="padding-bottom:5px;"><label><input id="wp-exp" type="checkbox"' + (w.expand ? " checked" : "") + "> Fill</label></div>" +
+          "</div>";
         if (w.type === "label" || w.type === "button" || w.type === "checkbox" || w.type === "switch") {
           html += '<div class="prop-row"><label>Text</label><input id="wp-text" value="' + esc(w.text || "") + '"></div>';
         }
@@ -534,26 +883,27 @@
         }
         html += "</div>";
 
-        // Universal Multi-Event Triggers Section
+        // Universal Multi-Event Triggers Section (Code-Behind + inline support)
         html += '<div class="prop-group">' +
-          '<div style="font-size:11px;font-weight:700;color:var(--teal);text-transform:uppercase;">Events &amp; Triggers</div>' +
+          '<div style="font-size:11px;font-weight:700;color:var(--teal);text-transform:uppercase;">Events &amp; Code-Behind</div>' +
           '<div style="display:flex;gap:6px;">' +
           '<select id="wp-ev-add" class="tb-select" style="flex:1;">' +
-          '<option value="">+ Add Event Trigger...</option>' +
+          '<option value="">+ Add Event Handler...</option>' +
           EVENT_SPECS.map((s) => '<option value="' + s.key + '">' + esc(s.key + " — " + s.label) + "</option>").join("") +
           "</select></div>";
 
         const activeEvents = Object.keys(w.events).filter((k) => w.events[k] !== undefined);
         if (activeEvents.length === 0) {
-          html += '<div style="font-size:11px;color:var(--text-faint);">Choose an event (onClick, onHoverEnter, onHoverLeave, onFocus, etc.) to trigger a Strada caller.</div>';
+          html += '<div style="font-size:11px;color:var(--text-faint);">Double-click this widget on the form canvas or pick an event above to jump into its Strada handler function.</div>';
         }
         activeEvents.forEach((ek) => {
-          const spec = EVENT_SPECS.find((s) => s.key === ek) || { label: ek, placeholder: 'say("triggered");' };
           html +=
             '<div class="ev-card">' +
             '<div class="ev-card-hdr"><span>⚡ ' + esc(ek) + '</span>' +
-            '<button type="button" class="icon-btn wp-ev-del" data-ev="' + esc(ek) + '" title="Remove Event">✕</button></div>' +
-            '<textarea class="wp-ev-code" data-ev="' + esc(ek) + '" rows="2" placeholder="' + esc(spec.placeholder) + '">' + esc(w.events[ek] || "") + "</textarea>" +
+            '<div style="display:flex;gap:4px;">' +
+            '<button type="button" class="tb-btn wp-ev-jump" data-ev="' + esc(ek) + '" style="padding:1px 6px;font-size:10px;">Edit ↗</button>' +
+            '<button type="button" class="icon-btn wp-ev-del" data-ev="' + esc(ek) + '" title="Remove Event">✕</button></div></div>' +
+            '<input class="wp-ev-code" data-ev="' + esc(ek) + '" value="' + esc(w.events[ek] || "") + '" placeholder="handler_fn_name">' +
             "</div>";
         });
         html += "</div>";
@@ -566,12 +916,19 @@
         if (el) el.addEventListener("input", fn);
       };
       bind("fp-title", (e) => { this.form.title = e.target.value; this._changed(); });
+      const fpLayout = document.getElementById("fp-layout");
+      if (fpLayout) fpLayout.addEventListener("change", (e) => { this.form.layout = e.target.value; this._changed(); });
       bind("fp-w", (e) => { this.form.width = parseInt(e.target.value, 10) || 400; this._changed(); });
       bind("fp-h", (e) => { this.form.height = parseInt(e.target.value, 10) || 300; this._changed(); });
       bind("fp-pad", (e) => { this.form.padding = parseInt(e.target.value, 10) || 0; this._changed(); });
 
       if (w) {
+        const defBtn = document.getElementById("wp-edit-def");
+        if (defBtn) defBtn.addEventListener("click", () => this.openHandlerForWidget(w, defaultEventForType(w.type)));
         bind("wp-id", (e) => { w.id = e.target.value; this._changed(); });
+        bind("wp-rg", (e) => { w.rowGroup = e.target.value; this._changed(); });
+        const expEl = document.getElementById("wp-exp");
+        if (expEl) expEl.addEventListener("change", (e) => { w.expand = e.target.checked ? 1 : 0; this._changed(); });
         bind("wp-text", (e) => { w.text = e.target.value; this._changed(); });
         bind("wp-label", (e) => { w.label = e.target.value; this._changed(); });
         bind("wp-ph", (e) => { w.placeholder = e.target.value; this._changed(); });
@@ -592,18 +949,15 @@
           addEvEl.addEventListener("change", (e) => {
             const ek = e.target.value;
             if (!ek) return;
-            if (!w.events) w.events = {};
-            if (w.events[ek] === undefined) {
-              const spec = EVENT_SPECS.find((s) => s.key === ek);
-              w.events[ek] = spec ? spec.placeholder : 'say("' + ek + '");';
-              if (ek === "onClick") w.onClick = w.events[ek];
-            }
-            this._changed();
+            this.openHandlerForWidget(w, ek);
           });
         }
-        pane.querySelectorAll(".wp-ev-code").forEach((ta) => {
-          ta.addEventListener("input", (e) => {
-            const ek = ta.dataset.ev;
+        pane.querySelectorAll(".wp-ev-jump").forEach((b) => {
+          b.addEventListener("click", () => this.openHandlerForWidget(w, b.dataset.ev));
+        });
+        pane.querySelectorAll(".wp-ev-code").forEach((inp) => {
+          inp.addEventListener("input", (e) => {
+            const ek = inp.dataset.ev;
             w.events[ek] = e.target.value;
             if (ek === "onClick") w.onClick = e.target.value;
             if (this.hooks.onDirty) this.hooks.onDirty();
@@ -679,7 +1033,10 @@
         if (curItem && curItem.type !== "separator") {
           html +=
             '<div class="prop-group">' +
-            '<div style="font-size:11px;font-weight:700;color:var(--teal);text-transform:uppercase;">Menu Item Details</div>' +
+            '<div style="display:flex;justify-content:space-between;align-items:center;">' +
+            '<span style="font-size:11px;font-weight:700;color:var(--teal);text-transform:uppercase;">Menu Item Details</span>' +
+            '<button type="button" id="mi-edit-code" class="tb-btn" style="padding:2px 7px;font-size:10.5px;">Edit Code ↗</button>' +
+            "</div>" +
             '<div class="prop-row"><label>Label</label><input id="mi-label" value="' + esc(curItem.label || "") + '"></div>' +
             '<div class="prop-row"><label>Type</label><select id="mi-type">' +
             ["item", "check", "about", "preferences", "quit"].map((t) =>
@@ -690,7 +1047,7 @@
             '<div class="prop-row"><label>Shortcut</label><input id="mi-sc" placeholder="Cmd+S" value="' + esc(curItem.shortcut || "") + '"></div>' +
             '<div class="prop-row"><label>Action ID</label><input id="mi-act" placeholder="file.save" value="' + esc(curItem.action || "") + '"></div>' +
             "</div>" +
-            '<div class="prop-row"><label>onClick (Strada snippet)</label><textarea id="mi-code" rows="3" placeholder=\'say("Menu item clicked");\'>' + esc(curItem.onClick || "") + "</textarea></div>" +
+            '<div class="prop-row"><label>Handler Function or Strada Snippet</label><input id="mi-code" placeholder="on_menu_action" value="' + esc(curItem.onClick || "") + '"></div>' +
             "</div>";
         }
       }
@@ -701,7 +1058,7 @@
       if (addMenu) addMenu.addEventListener("click", () => {
         this.form.menubar.push({
           title: "Menu" + (this.form.menubar.length + 1),
-          items: [{ label: "Do Action", type: "item", action: "app.action", shortcut: "", onClick: 'say("Menu action");' }]
+          items: [{ label: "Do Action", type: "item", action: "app.action", shortcut: "", onClick: "on_menu_app_action" }]
         });
         this.selectedMenuIndex = this.form.menubar.length - 1;
         this.selectedMenuItemIndex = 0;
@@ -735,7 +1092,8 @@
 
         const addIt = document.getElementById("mb-add-item");
         if (addIt) addIt.addEventListener("click", () => {
-          curMenu.items.push({ label: "New Item", type: "item", action: "menu.item_" + (curMenu.items.length + 1), shortcut: "", onClick: 'say("New Item");' });
+          const n = curMenu.items.length + 1;
+          curMenu.items.push({ label: "New Item", type: "item", action: "menu.item_" + n, shortcut: "", onClick: "on_menu_item_" + n });
           this.selectedMenuItemIndex = curMenu.items.length - 1;
           this._changed();
         });
@@ -791,6 +1149,8 @@
             if (this.hooks.onDirty) this.hooks.onDirty();
             this.refreshCodegen();
           });
+          const miEdit = document.getElementById("mi-edit-code");
+          if (miEdit) miEdit.addEventListener("click", () => this.openHandlerForMenuItem(curMenu, curItem, this.selectedMenuIndex, this.selectedMenuItemIndex));
         }
       }
     }

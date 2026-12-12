@@ -107,6 +107,7 @@
           <div id="editor-subbar" class="subbar hidden">
             <span id="active-path-label" style="font-family:var(--font-mono);color:var(--text-faint);"></span>
             <span id="hint-banner" class="hint-banner">Strada Studio</span>
+            <button id="back-to-form-btn" class="tb-btn hidden" style="padding:2px 8px;font-size:11px;" title="Switch to Form Designer (Shift+F7)">◈ View Form</button>
             <button id="toggle-form-source-btn" class="tb-btn hidden" style="padding:2px 8px;font-size:11px;">{ } Edit JSON</button>
           </div>
 
@@ -155,18 +156,44 @@
                 </div>
                 <div style="display:flex;align-items:center;gap:6px;">
                   <button id="des-menus-btn" class="tb-btn" type="button" title="Edit Application Menubar">☰ Menus</button>
-                  <button id="des-toggle-code" class="tb-btn" type="button">Code Preview</button>
-                  <button id="des-copy-btn" class="tb-btn" type="button">Copy Strada</button>
-                  <button id="des-export-btn" class="tb-btn primary" type="button">Export .strada</button>
-                  <button id="des-run-btn" class="tb-btn run" type="button">▶ Run Preview</button>
+                  <div class="segmented" title="Form &amp; Code View">
+                    <button id="des-view-design" type="button">◈ Design</button>
+                    <button id="des-view-split" class="active" type="button">◫ Split</button>
+                    <button id="des-view-code" type="button" title="Open Code-Behind in Full Editor (F7)">&lt;/&gt; Code</button>
+                  </div>
+                  <button id="des-copy-btn" class="tb-btn" type="button">Copy UI</button>
+                  <button id="des-export-btn" class="tb-btn primary" type="button">Sync Files</button>
+                  <button id="des-run-btn" class="tb-btn run" type="button">▶ Run App</button>
                 </div>
               </div>
 
               <div id="des-body" class="designer-body">
                 <div id="des-canvas-viewport" class="canvas-viewport"></div>
                 <div class="codegen-pane">
-                  <div class="pane-title">Generated Strada Code</div>
-                  <pre id="des-codegen-pre" class="codegen-pre"></pre>
+                  <div class="des-right-hdr">
+                    <div class="des-right-tabs">
+                      <button id="des-tab-handlers" class="panel-tab active" type="button">Code-Behind (Editable)</button>
+                      <button id="des-tab-ui" class="panel-tab" type="button">Generated UI</button>
+                    </div>
+                    <span id="des-cb-status" class="des-cb-status">Ready</span>
+                    <button id="des-popout-btn" class="icon-btn" type="button" title="Open Code-Behind in Full Editor (F7)">↗</button>
+                  </div>
+
+                  <div id="des-vb-bar" class="des-vb-bar">
+                    <select id="des-vb-obj" class="tb-select" title="Select Form Object"></select>
+                    <select id="des-vb-ev" class="tb-select" title="Select Event"></select>
+                    <button id="des-vb-go" class="tb-btn" type="button" style="padding:3px 8px;font-size:11px;">Go / Add</button>
+                  </div>
+
+                  <div id="des-cb-wrap" class="des-cb-wrap">
+                    <div id="des-cb-scroll" class="editor-scroll" style="height:100%;">
+                      <div class="editor-layers">
+                        <pre id="des-cb-backdrop" class="editor-backdrop" aria-hidden="true"></pre>
+                        <textarea id="des-cb-input" class="editor-input" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off"></textarea>
+                      </div>
+                    </div>
+                  </div>
+                  <pre id="des-codegen-pre" class="codegen-pre hidden"></pre>
                 </div>
               </div>
             </div>

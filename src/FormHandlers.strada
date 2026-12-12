@@ -1,0 +1,135 @@
+package FormHandlers;
+version "1.0.0";
+
+use Workspace;
+use FormCodeGen;
+
+func handlers_pkg(scalar $form) str {
+    my str $name = FormCodeGen::_hget_str($form, "name", "MainForm");
+    return FormCodeGen::sanitize_ident($name, "MainForm") . "Handlers";
+}
+
+func handlers_path(str $form_path, scalar $form) str {
+    my str $dir = length($form_path) > 0 ? ("" . (core::dirname($form_path) // ".")) : ".";
+    return Workspace::join_path($dir, FormHandlers::handlers_pkg($form) . ".strada");
+}
+
+func ui_path(str $form_path, scalar $form) str {
+    my str $dir = length($form_path) > 0 ? ("" . (core::dirname($form_path) // ".")) : ".";
+    my str $name = FormCodeGen::sanitize_ident(FormCodeGen::_hget_str($form, "name", "MainForm"), "MainForm");
+    return Workspace::join_path($dir, $name . ".strada");
+}
+
+func handler_fn_name(str $wid, str $ev) str {
+    my str $cw = FormCodeGen::sanitize_ident($wid, "widget");
+    my str $ce = FormCodeGen::sanitize_ident($ev, "onClick");
+    return "on_" . $cw . "_" . $ce;
+}
+
+func default_content(str $pkg) str {
+    return "# Code-Behind handlers for form\n" .
+        "# Your code here is preserved whenever you edit form layout, widgets, menus, or UI engine.\n" .
+        "# Handler context \$ctx contains: state, widget, event, widgets/window (desktop), fields/message (webview/mobile).\n\n" .
+        "package " . $pkg . ";\n" .
+        "version \"1.0.0\";\n\n" .
+        "func on_btn_go_onClick(scalar \$ctx) void {\n" .
+        "    say(\"Submit clicked!\");\n" .
+        "    if (exists(\$ctx, \"message\")) {\n" .
+        "        \$ctx->{\"message\"} = \"Submitted!\";\n" .
+        "    }\n" .
+        "}\n";
+}
+
+func ensure_file(str $form_path, scalar $form) scalar {
+    my str $pkg = FormHandlers::handlers_pkg($form);
+    my str $hpath = FormHandlers::handlers_path($form_path, $form);
+    my str $content = "";
+    if (core::is_file($hpath) == 1) {
+        $content = "" . (core::slurp($hpath) // "");
+    } else {
+        $content = FormHandlers::default_content($pkg);
+        Workspace::write_file($hpath, $content);
+    }
+    return {
+        "ok"      => 1,
+        "path"    => $hpath,
+        "pkg"     => $pkg,
+        "content" => $content
+    };
+}
+
+func _find_func_line(str $content, str $fn_name) int {
+    my array @lines = split("\n", $content);
+    my int $n = size(@lines);
+    for (my int $i = 0; $i < $n; $i = $i + 1) {
+        my str $ln = trim($lines[$i]);
+        if ($ln =~ /^(?:async\s+|private\s+)?func\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(/) {
+            if ($1 eq $fn_name) {
+                return $i + 2; # 1-based line inside function body
+            }
+        }
+    }
+    return 0;
+}
+
+func ensure_handler(str $form_path, scalar $form, str $fn_name, str $wid, str $ev) scalar {
+    my scalar $ef = FormHandlers::ensure_file($form_path, $form);
+    my str $hpath = "" . $ef->{"path"};
+    my str $pkg = "" . $ef->{"pkg"};
+    my str $content = "" . $ef->{"content"};
+    my str $clean_fn = FormCodeGen::sanitize_ident($fn_name, FormHandlers::handler_fn_name($wid, $ev));
+
+    my int $existing_line = FormHandlers::_find_func_line($content, $clean_fn);
+    if ($existing_line > 0) {
+        return {
+            "ok"      => 1,
+            "path"    => $hpath,
+            "pkg"     => $pkg,
+            "fn_name" => $clean_fn,
+            "content" => $content,
+            "line"    => $existing_line,
+            "created" => 0
+        };
+    }
+
+    if (length($content) > 0 && substr($content, length($content) - 1, 1) ne "\n") {
+        $content = $content . "\n";
+    }
+    my str $stub = "\nfunc " . $clean_fn . "(scalar \$ctx) void {\n" .
+        "    # Handle " . $ev . " for " . $wid . "\n" .
+        "    say(\"" . FormCodeGen::esc_str($wid . " " . $ev) . "\");\n" .
+        "    if (exists(\$ctx, \"message\")) {\n" .
+        "        \$ctx->{\"message\"} = \"" . FormCodeGen::esc_str($wid . " [" . $ev . "]") . "\";\n" .
+        "    }\n" .
+        "}\n";
+    $content = $content . $stub;
+    Workspace::write_file($hpath, $content);
+    my int $line = FormHandlers::_find_func_line($content, $clean_fn);
+    return {
+        "ok"      => 1,
+        "path"    => $hpath,
+        "pkg"     => $pkg,
+        "fn_name" => $clean_fn,
+        "content" => $content,
+        "line"    => $line,
+        "created" => 1
+    };
+}
+
+func sync_form_files(str $form_path, scalar $form, str $handlers_content, str $strada_ui_dir) scalar {
+    my str $hpath = FormHandlers::handlers_path($form_path, $form);
+    my str $upath = FormHandlers::ui_path($form_path, $form);
+    if (length(trim($handlers_content)) > 0) {
+        Workspace::write_file($hpath, $handlers_content);
+    } else {
+        FormHandlers::ensure_file($form_path, $form);
+    }
+    my str $ui_code = FormCodeGen::generate($form, "", $strada_ui_dir);
+    my scalar $wres = Workspace::write_file($upath, $ui_code);
+    return {
+        "ok"            => ($wres->{"ok"} == 1 ? 1 : 0),
+        "ui_path"       => $upath,
+        "handlers_path" => $hpath,
+        "code"          => $ui_code
+    };
+}

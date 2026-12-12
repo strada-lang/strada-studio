@@ -311,7 +311,7 @@
     state.activeIdx = idx;
     const tab = state.tabs[idx];
     if (tab.isForm && tab.viewMode === "designer" && designer) {
-      designer.loadForm(tab.content);
+      designer.loadForm(tab.content, tab.path);
     } else {
       $("code-input").value = tab.content;
     }
@@ -354,6 +354,18 @@
     if (res && res.ok) {
       tab.savedContent = tab.content;
       tab.dirty = false;
+      if (tab.isForm && designer && window.form_sync_files) {
+        const sres = await window.form_sync_files(tab.path, designer.form, designer.handlersContent || "");
+        if (sres && sres.ok) {
+          updateOpenTabContent(sres.handlers_path, designer.handlersContent || "");
+          updateOpenTabContent(sres.ui_path, sres.code || "");
+          await refreshTree();
+        }
+      } else if (!tab.isForm && designer && designer.handlersPath === tab.path) {
+        designer.handlersContent = tab.content;
+        const cbEl = $("des-cb-input");
+        if (cbEl) cbEl.value = tab.content;
+      }
       renderTabs();
       setStatus("Saved " + tab.name);
       if (tab.path.endsWith(".strada")) {
@@ -446,6 +458,11 @@
     $("active-path-label").textContent = tab.path;
 
     const formToggle = $("toggle-form-source-btn");
+    const backBtn = $("back-to-form-btn");
+    const matchingForm = (!tab.isForm && tab.name.endsWith("Handlers.strada")) ? findMatchingFormForHandlers(tab.path) : "";
+    if (backBtn) {
+      backBtn.classList.toggle("hidden", !matchingForm);
+    }
     if (tab.isForm) {
       formToggle.classList.remove("hidden");
       formToggle.textContent = tab.viewMode === "designer" ? "{ } Edit JSON" : "◈ Form Designer";
@@ -988,6 +1005,49 @@
   // ------------------------------------------------------------------
   // Form Designer Integration
   // ------------------------------------------------------------------
+  function updateOpenTabContent(filePath, newContent) {
+    if (!filePath) return;
+    const t = state.tabs.find((x) => x.path === filePath);
+    if (t) {
+      t.content = newContent;
+      t.savedContent = newContent;
+      t.dirty = false;
+      if (activeTab() === t && !t.isForm) {
+        $("code-input").value = newContent;
+        renderEditor();
+      }
+      renderTabs();
+    }
+  }
+
+  function findMatchingFormForHandlers(handlersPath) {
+    const dir = handlersPath.replace(/\/[^/]+$/, "");
+    const base = handlersPath.replace(/^.*\//, "").replace(/Handlers\.strada$/, "");
+    const cand = joinPath(dir, base + ".sform.json");
+    const inTab = state.tabs.find((t) => t.path === cand);
+    if (inTab) return cand;
+    const walk = (nodes) => {
+      for (const n of nodes || []) {
+        if (!n.is_dir && n.path === cand) return cand;
+        if (n.is_dir && n.children) {
+          const hit = walk(n.children);
+          if (hit) return hit;
+        }
+      }
+      return "";
+    };
+    return walk(state.tree);
+  }
+
+  async function switchFromHandlersToForm() {
+    const tab = activeTab();
+    if (!tab || tab.isForm) return;
+    const fpath = findMatchingFormForHandlers(tab.path);
+    if (!fpath) return;
+    if (tab.dirty) await saveTab();
+    await openFile(fpath);
+  }
+
   function initDesigner() {
     designer = new global.FormDesigner({
       onDirty: () => {
@@ -998,30 +1058,38 @@
           renderTabs();
         }
       },
+      onSave: () => saveTab(),
       onStatus: (msg) => setStatus(msg),
-      onExportStrada: async (form, code) => {
-        let gen = code;
-        if (!gen) {
-          const r = await window.form_generate(form, form.engine);
-          gen = (r && r.code) || "";
+      onOpenFullCode: async (handlersPath, line, handlersContent) => {
+        const tab = activeTab();
+        if (tab && tab.isForm && window.form_sync_files) {
+          tab.content = designer.toJSON();
+          await window.fs_write(tab.path, tab.content);
+          tab.savedContent = tab.content;
+          tab.dirty = false;
+          renderTabs();
+          await window.form_sync_files(tab.path, designer.form, handlersContent || "");
+          await refreshTree();
         }
-        const safeName = (form.name || "MainForm").replace(/[^A-Za-z0-9_]/g, "");
-        const hasSrc = state.tree.some((n) => n.is_dir && n.name === "src");
-        const targetDir = hasSrc ? joinPath(state.info.workspace, "src") : state.info.workspace;
-        const targetPath = joinPath(targetDir, safeName + ".strada");
-        await window.fs_write(targetPath, gen);
+        await openFile(handlersPath, line || 1);
+      },
+      onExportStrada: async (form) => {
+        const tab = activeTab();
+        const fpath = (tab && tab.isForm) ? tab.path : joinPath(state.info.workspace, (form.name || "MainForm") + ".sform.json");
+        if (tab && tab.isForm) {
+          tab.content = designer.toJSON();
+          await window.fs_write(tab.path, tab.content);
+          tab.savedContent = tab.content;
+          tab.dirty = false;
+          renderTabs();
+        }
+        const sres = await window.form_sync_files(fpath, form, designer.handlersContent || "");
         await refreshTree();
-        // Refresh existing tab if open, else open new tab
-        const existing = state.tabs.findIndex((t) => t.path === targetPath);
-        if (existing >= 0) {
-          state.tabs[existing].content = gen;
-          state.tabs[existing].savedContent = gen;
-          state.tabs[existing].dirty = false;
-          activateTab(existing);
-        } else {
-          await openFile(targetPath);
+        if (sres && sres.ok) {
+          updateOpenTabContent(sres.handlers_path, designer.handlersContent || "");
+          updateOpenTabContent(sres.ui_path, sres.code || "");
+          setStatus("Synced " + sres.handlers_path + " & " + sres.ui_path);
         }
-        setStatus("Exported runnable " + form.engine + " app to " + targetPath);
       },
       onRunPreview: async (form, code) => {
         await runDesignerPreview(form, code);
@@ -1032,25 +1100,28 @@
   async function runDesignerPreview(formArg, codeArg) {
     const form = formArg || (designer && designer.form);
     if (!form) return;
-    let gen = codeArg || (designer && designer.generatedCode) || "";
-    if (!gen) {
-      const r = await window.form_generate(form, form.engine);
-      gen = (r && r.code) || "";
+    const tab = activeTab();
+    const fpath = (tab && tab.isForm) ? tab.path : joinPath(state.info.workspace, (form.name || "MainForm") + ".sform.json");
+    if (tab && tab.isForm) {
+      tab.content = designer.toJSON();
+      await window.fs_write(tab.path, tab.content);
+      tab.savedContent = tab.content;
+      tab.dirty = false;
+      renderTabs();
     }
-    const safeName = (form.name || "MainForm").replace(/[^A-Za-z0-9_]/g, "");
-    const previewPath = joinPath(state.info.workspace, safeName + "_preview.strada");
-    await window.fs_write(previewPath, gen);
+    const sres = await window.form_sync_files(fpath, form, (designer && designer.handlersContent) || "");
     await refreshTree();
+    const runPath = (sres && sres.ui_path) || joinPath(state.info.workspace, (form.name || "MainForm") + ".strada");
 
     switchBottomTab("output");
-    appendOutput("=== Preview Form [" + form.engine + "]: " + safeName + " ===", true);
-    setStatus("Compiling & launching " + form.engine + " preview...");
-    const res = await window.code_run(previewPath, form.engine);
+    appendOutput("=== Build & Run Form [" + form.engine + "]: " + runPath + " ===", true);
+    setStatus("Compiling & launching " + form.engine + " app...");
+    const res = await window.code_run(runPath, form.engine);
     if (res && res.output) appendOutput(res.output);
     if (res && res.ok) {
-      setStatus("Launched " + form.engine + " preview: " + (res.binary || ""));
+      setStatus("Launched " + form.engine + " app: " + (res.binary || ""));
     } else {
-      setStatus("Preview build failed (check Output panel).");
+      setStatus("Build failed (check Output panel).");
     }
   }
 
@@ -1742,7 +1813,8 @@
     $("empty-new-form").addEventListener("click", openNewForm);
     $("empty-open-ws").addEventListener("click", openFolderModal);
 
-    // Toggle Form Designer <-> raw JSON
+    // Toggle Form Designer <-> raw JSON & Back to Form
+    $("back-to-form-btn").addEventListener("click", switchFromHandlersToForm);
     $("toggle-form-source-btn").addEventListener("click", () => {
       const tab = activeTab();
       if (!tab || !tab.isForm) return;
@@ -1755,7 +1827,7 @@
       } else {
         tab.content = $("code-input").value;
         tab.viewMode = "designer";
-        designer.loadForm(tab.content);
+        designer.loadForm(tab.content, tab.path);
         renderStage();
       }
     });
@@ -1919,10 +1991,18 @@
       }
     });
 
-    // Global shortcuts (Command Palette & Settings) + Custom IDE Context Menu
+    // Global shortcuts (Command Palette, Settings, F7/Shift+F7 Form<->Code) + Custom IDE Context Menu
     document.addEventListener("keydown", (ev) => {
       if (ev.key === "Escape") hideContextMenu();
-      if ((ev.metaKey || ev.ctrlKey) && ev.shiftKey && ev.key.toLowerCase() === "p") {
+      if (ev.key === "F7") {
+        ev.preventDefault();
+        const tab = activeTab();
+        if (ev.shiftKey) {
+          switchFromHandlersToForm();
+        } else if (tab && tab.isForm && designer) {
+          designer.popOutCode();
+        }
+      } else if ((ev.metaKey || ev.ctrlKey) && ev.shiftKey && ev.key.toLowerCase() === "p") {
         ev.preventDefault();
         openPalette();
       } else if ((ev.metaKey || ev.ctrlKey) && ev.key === ",") {

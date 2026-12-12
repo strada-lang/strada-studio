@@ -6,6 +6,7 @@ use Workspace;
 use Compiler;
 use Analyzer;
 use FormCodeGen;
+use FormHandlers;
 use ProjectGen;
 use Settings;
 use ProjectMeta;
@@ -264,13 +265,38 @@ func main(int $argc, array @argv) int {
         return JSON::encode(Compiler::build_ios(_arg_str($a, 0, $g_strada_ui_dir . "/mobile")));
     });
 
-    # Visual Form Designer code generator
+    # Visual Form Designer code generator & VB-style code-behind
     WebView::bind_sync($w, "form_generate", func (str $req) str {
         my scalar $a = _decode_args($req);
         my scalar $form = size($a) > 0 ? $a->[0] : {};
         my str $eng = _arg_str($a, 1, "");
         my str $code = FormCodeGen::generate($form, $eng, $g_strada_ui_dir);
         return JSON::encode({ "ok" => 1, "code" => $code });
+    });
+
+    WebView::bind_sync($w, "form_handlers_load", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        my str $fp = _arg_str($a, 0, "");
+        my scalar $form = size($a) > 1 ? $a->[1] : {};
+        return JSON::encode(FormHandlers::ensure_file($fp, $form));
+    });
+
+    WebView::bind_sync($w, "form_ensure_handler", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        my str $fp = _arg_str($a, 0, "");
+        my scalar $form = size($a) > 1 ? $a->[1] : {};
+        my str $fn = _arg_str($a, 2, "on_action");
+        my str $wid = _arg_str($a, 3, "widget");
+        my str $ev = _arg_str($a, 4, "onClick");
+        return JSON::encode(FormHandlers::ensure_handler($fp, $form, $fn, $wid, $ev));
+    });
+
+    WebView::bind_sync($w, "form_sync_files", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        my str $fp = _arg_str($a, 0, "");
+        my scalar $form = size($a) > 1 ? $a->[1] : {};
+        my str $hc = _arg_str($a, 2, "");
+        return JSON::encode(FormHandlers::sync_form_files($fp, $form, $hc, $g_strada_ui_dir));
     });
 
     # Project scaffolding wizard

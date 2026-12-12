@@ -8,6 +8,7 @@ use FormCodeGen;
 use ProjectGen;
 use Settings;
 use ProjectMeta;
+use FormHandlers;
 
 my int $g_tests = 0;
 my int $g_fails = 0;
@@ -186,6 +187,58 @@ func main(int $argc, array @argv) int {
     my str $icns_out = $tmp_ws . "/test.icns";
     my int $icns_ok = ProjectMeta::build_icns($studio_dir . "/assets/StradaStudio.png", $icns_out);
     ok($icns_ok == 1 && core::is_file($icns_out) == 1, "ProjectMeta::build_icns generates macOS .icns from PNG");
+
+    /* 8. VB-style FormHandlers Code-Behind + Flexible Layout Codegen across all 4 engines */
+    my str $cb_form_path = $tmp_ws . "/VbForm.sform.json";
+    my scalar $cb_form = {
+        "name"    => "VbForm",
+        "title"   => "VB Code-Behind App",
+        "engine"  => "libui",
+        "layout"  => "grid2",
+        "width"   => 540,
+        "height"  => 420,
+        "padding" => 12,
+        "menubar" => [
+            { "title" => "File", "items" => [
+                { "label" => "New", "type" => "item", "action" => "file.new", "shortcut" => "Cmd+N", "onClick" => "on_menu_file_new" }
+            ] }
+        ],
+        "widgets" => [
+            { "id" => "lbl_h", "type" => "label",  "text" => "Hello", "rowGroup" => "top" },
+            { "id" => "ent_n", "type" => "entry",  "label" => "Name", "rowGroup" => "top", "events" => { "onChange" => "on_ent_n_onChange" } },
+            { "id" => "btn_s", "type" => "button", "text" => "Go", "events" => { "onClick" => "on_btn_s_onClick", "onHoverEnter" => "on_btn_s_onHoverEnter" } }
+        ]
+    };
+
+    my scalar $eh1 = FormHandlers::ensure_handler($cb_form_path, $cb_form, "on_btn_s_onClick", "btn_s", "onClick");
+    ok($eh1->{"ok"} == 1 && $eh1->{"created"} == 1 && $eh1->{"line"} > 0, "FormHandlers::ensure_handler creates new handler stub");
+    FormHandlers::ensure_handler($cb_form_path, $cb_form, "on_btn_s_onHoverEnter", "btn_s", "onHoverEnter");
+    FormHandlers::ensure_handler($cb_form_path, $cb_form, "on_ent_n_onChange", "ent_n", "onChange");
+    FormHandlers::ensure_handler($cb_form_path, $cb_form, "on_menu_file_new", "menu", "onClick");
+
+    # Simulate user adding custom code in VbFormHandlers.strada, then ensuring again does NOT overwrite
+    my str $hfile = $eh1->{"path"};
+    my str $hcur = "" . (core::slurp($hfile) // "");
+    my str $custom_marker = "say(\"USER_CODE_PRESERVED\");";
+    $hcur = replace_all($hcur, "say(\"btn_s onClick\");", $custom_marker);
+    Workspace::write_file($hfile, $hcur);
+
+    my scalar $eh2 = FormHandlers::ensure_handler($cb_form_path, $cb_form, "on_btn_s_onClick", "btn_s", "onClick");
+    ok($eh2->{"created"} == 0 && index($eh2->{"content"}, $custom_marker) >= 0, "FormHandlers::ensure_handler preserves existing user code");
+
+    my array @cb_engs = ("libui", "gtk4", "webview", "mobile");
+    for (my int $ci = 0; $ci < size(@cb_engs); $ci = $ci + 1) {
+        my str $eng = $cb_engs[$ci];
+        $cb_form->{"engine"} = $eng;
+        my scalar $syn = FormHandlers::sync_form_files($cb_form_path, $cb_form, "", $ui_dir);
+        my str $ucode = "" . $syn->{"code"};
+        ok(index($ucode, "use VbFormHandlers;") >= 0 && index($ucode, "VbFormHandlers::on_btn_s_onClick(") >= 0, "Code-behind wiring emitted for " . $eng);
+        my scalar $uchk = Compiler::check_code($syn->{"ui_path"}, $ucode, $ui_dir);
+        if ($uchk->{"ok"} != 1) {
+            say("# Code-behind check failure for " . $eng . ": " . $uchk->{"raw"});
+        }
+        ok($uchk->{"ok"} == 1, "Code-behind form (" . $eng . ", grid2 + rowGroup) passes strada --check");
+    }
 
     /* 5. ProjectGen across all templates + real strada --check */
     my array @tpls = ("cli", "libui", "gtk4", "webview", "mobile");
