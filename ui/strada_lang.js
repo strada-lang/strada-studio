@@ -42,7 +42,7 @@
   ]);
 
   function escHtml(s) {
-    return s
+    return String(s ?? "")
       .replace(/&/g, "&amp;")
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;");
@@ -216,11 +216,15 @@
     const html = new Array(lines.length);
     for (let idx = 0; idx < lines.length; idx++) {
       const ln = idx + 1;
-      const d = diagMap ? diagMap.get(ln) : null;
+      let raw = null;
+      if (diagMap) {
+        raw = typeof diagMap.get === "function" ? diagMap.get(ln) : diagMap[ln];
+      }
+      const sev = raw ? (typeof raw === "string" ? raw : raw.severity) : null;
       let cls = "code-line";
       if (ln === activeLine) cls += " active-line";
-      if (d === "error") cls += " diag-err";
-      else if (d === "warning") cls += " diag-warn";
+      if (sev === "error") cls += " diag-err";
+      else if (sev === "warning") cls += " diag-warn";
       const rendered = highlightLine(lines[idx], state);
       html[idx] = '<span class="' + cls + '">' + (rendered || " ") + "</span>";
     }

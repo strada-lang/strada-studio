@@ -557,9 +557,16 @@
     const diagMap = buildDiagMap(tab.diagList);
 
     const isStrada = tab.path.endsWith(".strada");
-    const html = isStrada
-      ? global.StradaLang.highlightStrada(text, line, diagMap)
-      : global.StradaLang.highlightPlain(text, line);
+    let html;
+    if (isStrada) {
+      try {
+        html = global.StradaLang.highlightStrada(text, line, diagMap);
+      } catch (_) {
+        html = global.StradaLang.highlightPlain(text, line);
+      }
+    } else {
+      html = global.StradaLang.highlightPlain(text, line);
+    }
 
     backdrop.innerHTML = html + "\n";
 
