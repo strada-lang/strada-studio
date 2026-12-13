@@ -30,11 +30,16 @@ func default_content(str $pkg) str {
     return "# Visual Code-Behind for " . $pkg . "\n" .
         "# All handler logic lives here in the full Strada editor and is preserved when changing layout or UI engine.\n" .
         "#\n" .
-        "# Portable Visual-Basic helpers on \$ctx (work across libui, gtk4, webview, and mobile):\n" .
-        "#   \$ctx->{\"get_text\"}->(\"widget_id\")          Read text from entry/label/button\n" .
-        "#   \$ctx->{\"set_text\"}->(\"widget_id\", \"text\")  Update text on label/button/entry\n" .
-        "#   \$ctx->{\"alert\"}->(\"Title\", \"Message\")      Show alert / status dialog\n" .
-        "#   \$ctx->{\"state\"}                             Shared hash across handlers\n\n" .
+        "# Portable FormContext OOP helpers on \$ctx (work across libui, gtk4, stradagui, webview, and mobile):\n" .
+        "#   \$ctx->get_text(\"widget_id\")            Read text from entry/label/button/textarea\n" .
+        "#   \$ctx->set_text(\"widget_id\", \"text\")    Update text on label/button/entry/textarea\n" .
+        "#   \$ctx->get_checked(\"widget_id\")         Read checkbox/switch state (0 or 1)\n" .
+        "#   \$ctx->set_checked(\"widget_id\", 1)      Set checkbox/switch state\n" .
+        "#   \$ctx->get_value(\"widget_id\")           Read slider/spinbox/calendar/color/text value\n" .
+        "#   \$ctx->set_value(\"widget_id\", \"val\")    Set slider/spinbox/progress/text value\n" .
+        "#   \$ctx->alert(\"Title\", \"Message\")        Show alert dialog / status toast\n" .
+        "#   \$ctx->state_get(\"k\") / \$ctx->state_set(\"k\", \$v)\n" .
+        "#   \$ctx->widget() / \$ctx->event() / \$ctx->handle(\"widget_id\")\n\n" .
         "package " . $pkg . ";\n" .
         "version \"1.0.0\";\n";
 }
@@ -97,19 +102,17 @@ func ensure_file(str $form_path, scalar $form) scalar {
         if (FormHandlers::_form_has_handler($form, "on_btn_go_onClick") == 1) {
             $content = $content . "\n" .
                 "func on_btn_go_onClick(scalar \$ctx) void {\n" .
-                "    my scalar \$get = \$ctx->{\"get_text\"};\n" .
-                "    my scalar \$set = \$ctx->{\"set_text\"};\n" .
-                "    my str \$name = \$get->(\"ent_name\");\n" .
+                "    my str \$name = \$ctx->get_text(\"ent_name\");\n" .
                 "    if (length(\$name) == 0) { \$name = \"Strada\"; }\n" .
-                "    \$set->(\"lbl_title\", \"Hello, \" . \$name . \"!\");\n" .
-                "    \$ctx->{\"alert\"}->(\"Submitted\", \"Welcome, \" . \$name . \"!\");\n" .
+                "    \$ctx->set_text(\"lbl_title\", \"Hello, \" . \$name . \"!\");\n" .
+                "    \$ctx->alert(\"Submitted\", \"Welcome, \" . \$name . \"!\");\n" .
                 "    say(\"Submit clicked: \" . \$name);\n" .
                 "}\n";
         }
         if (FormHandlers::_form_has_handler($form, "on_menu_file_new") == 1) {
             $content = $content . "\n" .
                 "func on_menu_file_new(scalar \$ctx) void {\n" .
-                "    \$ctx->{\"set_text\"}->(\"lbl_title\", \"New Document\");\n" .
+                "    \$ctx->set_text(\"lbl_title\", \"New Document\");\n" .
                 "    say(\"Menu File -> New\");\n" .
                 "}\n";
         }
@@ -161,7 +164,7 @@ func ensure_handler(str $form_path, scalar $form, str $fn_name, str $wid, str $e
         $content = $content . "\n";
     }
     my str $stub = "\nfunc " . $clean_fn . "(scalar \$ctx) void {\n" .
-        "    # Handle " . $ev . " for " . $wid . "\n" .
+        "    # Handle " . $ev . " for " . $wid . " (type \$ctx-> for autocomplete)\n" .
         "    say(\"" . FormCodeGen::esc_str($wid . " " . $ev) . "\");\n" .
         "    if (exists(\$ctx, \"message\")) {\n" .
         "        \$ctx->{\"message\"} = \"" . FormCodeGen::esc_str($wid . " [" . $ev . "]") . "\";\n" .

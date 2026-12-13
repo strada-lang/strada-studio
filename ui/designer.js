@@ -3,23 +3,29 @@
   "use strict";
 
   const WIDGET_PALETTE = [
-    { type: "label",     cat: "Display",    icon: "Aa", label: "Label",      defaults: { text: "Label Text", style: "default" } },
-    { type: "progress",  cat: "Display",    icon: "▬",  label: "Progress",   defaults: { value: 65 } },
-    { type: "separator", cat: "Display",    icon: "―",  label: "Separator",  defaults: {} },
-    { type: "canvas",    cat: "Display",    icon: "◈",  label: "2D Canvas",  defaults: {} },
-    { type: "button",    cat: "Inputs",     icon: "▣",  label: "Button",     defaults: { text: "Click Me", style: "primary", events: {} } },
-    { type: "entry",     cat: "Inputs",     icon: "⌨",  label: "Text Entry", defaults: { label: "Field", placeholder: "Enter text...", value: "" } },
-    { type: "password",  cat: "Inputs",     icon: "••", label: "Password",   defaults: { label: "Password", placeholder: "Secret...", value: "" } },
-    { type: "textarea",  cat: "Inputs",     icon: "¶",  label: "Multiline",  defaults: { label: "Notes", placeholder: "Write here...", value: "" } },
-    { type: "checkbox",  cat: "Inputs",     icon: "☑",  label: "Checkbox",   defaults: { text: "Enable option", checked: 1 } },
-    { type: "switch",    cat: "Inputs",     icon: "⊶",  label: "Switch",     defaults: { text: "Dark Mode", checked: 0 } },
-    { type: "slider",    cat: "Inputs",     icon: "⊶",  label: "Slider",     defaults: { label: "Value", min: 0, max: 100, value: 45 } },
-    { type: "spinbox",   cat: "Inputs",     icon: "±",  label: "Spinbox",    defaults: { label: "Count", min: 0, max: 100, value: 10 } },
-    { type: "dropdown",  cat: "Inputs",     icon: "▾",  label: "Dropdown",   defaults: { label: "Choice", options: ["macOS", "Linux", "Windows"] } },
-    { type: "radio",     cat: "Inputs",     icon: "◉",  label: "Radio Group",defaults: { options: ["Option A", "Option B", "Option C"] } },
-    { type: "tabs",      cat: "Containers", icon: "▤",  label: "Tabs",       defaults: { tabs: ["General", "Details", "Settings"], tabContents: ["General content", "Details overview", "Settings panel"], events: {} } },
-    { type: "table",     cat: "Containers", icon: "⊞",  label: "Data Table", defaults: { label: "Items", columns: ["Name", "Role", "Status"], rows: [["Alice", "Engineer", "Active"], ["Bob", "Designer", "Review"], ["Carol", "Lead", "Active"]], editable: 0, events: {} } },
-    { type: "grid",      cat: "Containers", icon: "▦",  label: "Grid Panel", defaults: { label: "Grid", columns: 3, items: ["Cell 1", "Cell 2", "Cell 3", "Cell 4", "Cell 5", "Cell 6"], events: {} } }
+    { type: "label",       cat: "Display",    icon: "Aa", label: "Label",       defaults: { text: "Label Text", style: "default" } },
+    { type: "link",        cat: "Display",    icon: "🔗", label: "Hyperlink",   defaults: { text: "Visit Strada Docs", url: "https://strada-lang.github.io" } },
+    { type: "progress",    cat: "Display",    icon: "▬",  label: "Progress",    defaults: { value: 65 } },
+    { type: "separator",   cat: "Display",    icon: "―",  label: "Separator",   defaults: {} },
+    { type: "canvas",      cat: "Display",    icon: "◈",  label: "2D Canvas",   defaults: {} },
+    { type: "button",      cat: "Inputs",     icon: "▣",  label: "Button",      defaults: { text: "Click Me", style: "primary", events: {} } },
+    { type: "entry",       cat: "Inputs",     icon: "⌨",  label: "Text Entry",  defaults: { label: "Field", placeholder: "Enter text...", value: "" } },
+    { type: "password",    cat: "Inputs",     icon: "••", label: "Password",    defaults: { label: "Password", placeholder: "Secret...", value: "" } },
+    { type: "search",      cat: "Inputs",     icon: "🔍", label: "Search Box",  defaults: { label: "Search", placeholder: "Search...", value: "" } },
+    { type: "textarea",    cat: "Inputs",     icon: "¶",  label: "Multiline",   defaults: { label: "Notes", placeholder: "Write here...", value: "" } },
+    { type: "checkbox",    cat: "Inputs",     icon: "☑",  label: "Checkbox",    defaults: { text: "Enable option", checked: 1 } },
+    { type: "switch",      cat: "Inputs",     icon: "⊶",  label: "Switch",      defaults: { text: "Dark Mode", checked: 0 } },
+    { type: "slider",      cat: "Inputs",     icon: "⊶",  label: "Slider",      defaults: { label: "Value", min: 0, max: 100, value: 45 } },
+    { type: "spinbox",     cat: "Inputs",     icon: "±",  label: "Spinbox",     defaults: { label: "Count", min: 0, max: 100, value: 10 } },
+    { type: "dropdown",    cat: "Inputs",     icon: "▾",  label: "Dropdown",    defaults: { label: "Choice", options: ["macOS", "Linux", "Windows"] } },
+    { type: "radio",       cat: "Inputs",     icon: "◉",  label: "Radio Group", defaults: { options: ["Option A", "Option B", "Option C"] } },
+    { type: "calendar",    cat: "Inputs",     icon: "📅", label: "Calendar",    defaults: { label: "Date", value: "2026-01-01" } },
+    { type: "timepicker",  cat: "Inputs",     icon: "⏰", label: "Time Picker", defaults: { label: "Time", value: "09:30" } },
+    { type: "colorpicker", cat: "Inputs",     icon: "🎨", label: "Color Picker",defaults: { label: "Accent Color", value: "#3b82f6" } },
+    { type: "group",       cat: "Containers", icon: "▢",  label: "Group Box",   defaults: { text: "Group Title", content: "Grouped content area" } },
+    { type: "tabs",        cat: "Containers", icon: "▤",  label: "Tabs",        defaults: { tabs: ["General", "Details", "Settings"], tabContents: ["General content", "Details overview", "Settings panel"], events: {} } },
+    { type: "table",       cat: "Containers", icon: "⊞",  label: "Data Table",  defaults: { label: "Items", columns: ["Name", "Role", "Status"], rows: [["Alice", "Engineer", "Active"], ["Bob", "Designer", "Review"], ["Carol", "Lead", "Active"]], editable: 0, events: {} } },
+    { type: "grid",        cat: "Containers", icon: "▦",  label: "Grid Panel",  defaults: { label: "Grid", columns: 3, items: ["Cell 1", "Cell 2", "Cell 3", "Cell 4", "Cell 5", "Cell 6"], events: {} } }
   ];
 
   const EVENT_SPECS = [
@@ -34,7 +40,7 @@
   ];
 
   function defaultEventForType(type) {
-    if (["entry", "password", "textarea", "checkbox", "switch", "slider", "spinbox", "dropdown", "radio", "tabs"].includes(type)) {
+    if (["entry", "password", "search", "textarea", "checkbox", "switch", "slider", "spinbox", "dropdown", "radio", "tabs", "calendar", "timepicker", "colorpicker"].includes(type)) {
       return "onChange";
     }
     return "onClick";
@@ -705,25 +711,60 @@
       vp.appendChild(frame);
     }
 
+    _typographyCss(w) {
+      if (!w) return "";
+      const css = [];
+      const fsz = Number(w.fontSize);
+      if (fsz > 0) css.push("font-size:" + fsz + "px");
+      if (w.fontFamily === "serif") css.push("font-family:Georgia,serif");
+      else if (w.fontFamily === "monospace") css.push("font-family:var(--font-mono)");
+      else if (w.fontFamily === "sans-serif") css.push("font-family:-apple-system,BlinkMacSystemFont,sans-serif");
+      if (w.fontWeight === "bold" || w.fontBold) css.push("font-weight:700");
+      if (w.fontItalic) css.push("font-style:italic");
+      if (w.textColor) css.push("color:" + global.StradaLang.escHtml(String(w.textColor)));
+      if (w.textAlign === "left" || w.textAlign === "center" || w.textAlign === "right") {
+        css.push("text-align:" + w.textAlign);
+        css.push("display:block");
+        css.push("width:100%");
+      }
+      return css.join(";");
+    }
+
     _renderWidgetMock(w) {
       const esc = global.StradaLang.escHtml;
       const text = esc(w.text || w.label || w.id);
       const lbl = w.label ? '<div style="font-size:11px;color:var(--text-dim);margin-bottom:3px;">' + esc(w.label) + "</div>" : "";
+      const tyCss = this._typographyCss(w);
+      const tyAttr = tyCss ? (' style="' + tyCss + '"') : "";
       switch (w.type) {
         case "label":
-          return '<div class="mock-lbl ' + (w.style === "heading" ? "heading" : "") + '">' + text + "</div>";
+          return '<div class="mock-lbl ' + (w.style === "heading" ? "heading" : "") + '"' + tyAttr + ">" + text + "</div>";
+        case "link":
+          return '<div class="mock-link"' + tyAttr + ">🔗 " + text + "</div>";
         case "button":
-          return '<div class="mock-btn ' + (w.style || "") + '">' + text + "</div>";
+          return '<div class="mock-btn ' + (w.style || "") + '"' + tyAttr + ">" + text + "</div>";
         case "entry":
-          return lbl + '<div class="mock-input">' + esc(w.value || w.placeholder || "Text entry...") + "</div>";
+          return lbl + '<div class="mock-input"' + tyAttr + ">" + esc(w.value || w.placeholder || "Text entry...") + "</div>";
         case "password":
-          return lbl + '<div class="mock-input">••••••••</div>';
+          return lbl + '<div class="mock-input"' + tyAttr + ">••••••••</div>";
+        case "search":
+          return lbl + '<div class="mock-input" style="display:flex;align-items:center;gap:6px;' + tyCss + '"><span>🔍</span><span>' + esc(w.value || w.placeholder || "Search...") + "</span></div>";
+        case "calendar":
+          return lbl + '<div class="mock-calendar"><div class="mock-cal-hdr">📅 ' + esc(w.value || "2026-01-01") + '</div><div class="mock-cal-grid"><span>M</span><span>T</span><span>W</span><span>T</span><span>F</span><span>S</span><span>S</span><span class="sel">1</span><span>2</span><span>3</span><span>4</span><span>5</span><span>6</span><span>7</span></div></div>';
+        case "timepicker":
+          return lbl + '<div class="mock-input" style="display:flex;justify-content:space-between;align-items:center;"><span>⏰ ' + esc(w.value || w.placeholder || "09:30") + '</span><span style="color:var(--text-faint);font-size:11px;">HH:MM</span></div>';
+        case "colorpicker": {
+          const hex = /^#[0-9a-fA-F]{6}$/.test(String(w.value || "")) ? w.value : "#3b82f6";
+          return lbl + '<div class="mock-input" style="display:flex;align-items:center;gap:8px;"><span class="mock-swatch" style="background:' + hex + ';"></span><span style="font-family:var(--font-mono);font-size:12px;">' + esc(hex) + "</span></div>";
+        }
+        case "group":
+          return '<div class="mock-group"><div class="mock-group-title"' + tyAttr + ">" + text + '</div><div style="font-size:12px;color:var(--text-dim);">' + esc(w.content || "Grouped content area") + "</div></div>";
         case "textarea":
-          return lbl + '<div class="mock-input" style="min-height:54px;">' + esc(w.value || w.placeholder || "Multiline text...") + "</div>";
+          return lbl + '<div class="mock-input" style="min-height:54px;' + tyCss + '">' + esc(w.value || w.placeholder || "Multiline text...") + "</div>";
         case "checkbox":
-          return '<div style="display:flex;align-items:center;gap:8px;font-size:13px;">' + (w.checked ? "☑" : "☐") + " <span>" + text + "</span></div>";
+          return '<div style="display:flex;align-items:center;gap:8px;font-size:13px;' + tyCss + '">' + (w.checked ? "☑" : "☐") + " <span>" + text + "</span></div>";
         case "switch":
-          return '<div style="display:flex;justify-content:space-between;align-items:center;font-size:13px;"><span>' + text + '</span><span style="padding:2px 9px;border-radius:12px;background:' + (w.checked ? "var(--accent)" : "var(--surface-2)") + ';font-size:11px;">' + (w.checked ? "ON" : "OFF") + "</span></div>";
+          return '<div style="display:flex;justify-content:space-between;align-items:center;font-size:13px;' + tyCss + '"><span>' + text + '</span><span style="padding:2px 9px;border-radius:12px;background:' + (w.checked ? "var(--accent)" : "var(--surface-2)") + ';font-size:11px;">' + (w.checked ? "ON" : "OFF") + "</span></div>";
         case "slider":
           return lbl + '<input type="range" style="width:100%;pointer-events:none;" min="' + (w.min || 0) + '" max="' + (w.max || 100) + '" value="' + (w.value || 50) + '">';
         case "spinbox":
@@ -840,11 +881,17 @@
             (maxSp >= 3 ? ('<option value="3"' + (sp === 3 ? " selected" : "") + ">3 Columns (Full Row)</option>") : "") +
             "</select></div>";
         }
-        if (w.type === "label" || w.type === "button" || w.type === "checkbox" || w.type === "switch") {
+        if (w.type === "label" || w.type === "button" || w.type === "checkbox" || w.type === "switch" || w.type === "link" || w.type === "group") {
           html += '<div class="prop-row"><label>Text</label><input id="wp-text" value="' + esc(w.text || "") + '"></div>';
         }
-        if (w.type === "entry" || w.type === "password" || w.type === "textarea" || w.type === "slider" || w.type === "spinbox" || w.type === "dropdown" || w.type === "table" || w.type === "grid") {
+        if (w.type === "entry" || w.type === "password" || w.type === "search" || w.type === "textarea" || w.type === "slider" || w.type === "spinbox" || w.type === "dropdown" || w.type === "table" || w.type === "grid" || w.type === "calendar" || w.type === "timepicker" || w.type === "colorpicker") {
           html += '<div class="prop-row"><label>Label</label><input id="wp-label" value="' + esc(w.label || "") + '"></div>';
+        }
+        if (w.type === "link") {
+          html += '<div class="prop-row"><label>Target URL</label><input id="wp-url" value="' + esc(w.url || "https://strada-lang.github.io") + '"></div>';
+        }
+        if (w.type === "group") {
+          html += '<div class="prop-row"><label>Group Content</label><input id="wp-content" value="' + esc(w.content || "Grouped content area") + '"></div>';
         }
         if (w.type === "tabs") {
           const tabsStr = Array.isArray(w.tabs) ? w.tabs.join(", ") : (w.tabs || "General, Details");
@@ -864,11 +911,15 @@
           html += '<div class="prop-row"><label>Grid Columns</label><input id="wp-grid-cols" type="number" min="1" max="8" value="' + (w.columns ?? 3) + '"></div>';
           html += '<div class="prop-row"><label>Cell Items (comma-separated)</label><textarea id="wp-grid-items" rows="3">' + esc(itemsStr) + "</textarea></div>";
         }
-        if (w.type === "entry" || w.type === "password" || w.type === "textarea") {
+        if (w.type === "entry" || w.type === "password" || w.type === "search" || w.type === "textarea" || w.type === "timepicker") {
           html += '<div class="prop-row"><label>Placeholder</label><input id="wp-ph" value="' + esc(w.placeholder || "") + '"></div>';
         }
-        if (w.type === "entry" || w.type === "textarea" || w.type === "slider" || w.type === "spinbox" || w.type === "progress") {
-          html += '<div class="prop-row"><label>Initial Value</label><input id="wp-val" value="' + esc(String(w.value ?? "")) + '"></div>';
+        if (w.type === "colorpicker") {
+          const chex = /^#[0-9a-fA-F]{6}$/.test(String(w.value || "")) ? w.value : "#3b82f6";
+          html += '<div class="prop-row"><label>Initial Color</label><input id="wp-val" type="color" value="' + esc(chex) + '"></div>';
+        } else if (w.type === "entry" || w.type === "search" || w.type === "textarea" || w.type === "slider" || w.type === "spinbox" || w.type === "progress" || w.type === "calendar" || w.type === "timepicker") {
+          const lblVal = w.type === "calendar" ? "Initial Date (YYYY-MM-DD)" : (w.type === "timepicker" ? "Initial Time (HH:MM)" : "Initial Value");
+          html += '<div class="prop-row"><label>' + lblVal + '</label><input id="wp-val" value="' + esc(String(w.value ?? "")) + '"></div>';
         }
         if (w.type === "slider" || w.type === "spinbox") {
           html +=
@@ -893,6 +944,38 @@
             "</select></div>";
         }
         html += "</div>";
+
+        if (["label", "button", "entry", "password", "search", "textarea", "checkbox", "switch", "link", "group"].includes(w.type)) {
+          const colVal = /^#[0-9a-fA-F]{6}$/.test(String(w.textColor || "")) ? w.textColor : "#f8fafc";
+          html +=
+            '<div class="prop-group">' +
+            '<div style="font-size:11px;font-weight:700;color:var(--accent);text-transform:uppercase;">Typography &amp; Text Style</div>' +
+            '<div style="display:grid;grid-template-columns:1fr 78px;gap:6px;">' +
+            '<div class="prop-row"><label>Font Family</label><select id="wp-ffam">' +
+            '<option value=""' + (!w.fontFamily ? " selected" : "") + ">Default</option>" +
+            '<option value="sans-serif"' + (w.fontFamily === "sans-serif" ? " selected" : "") + ">Sans-Serif</option>" +
+            '<option value="serif"' + (w.fontFamily === "serif" ? " selected" : "") + ">Serif</option>" +
+            '<option value="monospace"' + (w.fontFamily === "monospace" ? " selected" : "") + ">Monospace</option>" +
+            "</select></div>" +
+            '<div class="prop-row"><label>Size (px)</label><input id="wp-fsz" type="number" min="8" max="72" placeholder="Auto" value="' + (w.fontSize ? esc(String(w.fontSize)) : "") + '"></div>' +
+            "</div>" +
+            '<div style="display:flex;gap:12px;align-items:center;font-size:12px;">' +
+            '<label><input id="wp-fbold" type="checkbox"' + (w.fontWeight === "bold" ? " checked" : "") + '> <strong>Bold</strong></label>' +
+            '<label><input id="wp-fital" type="checkbox"' + (w.fontItalic ? " checked" : "") + '> <em>Italic</em></label>' +
+            "</div>" +
+            '<div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;align-items:end;">' +
+            '<div class="prop-row"><label>Text Color</label><div style="display:flex;gap:4px;align-items:center;">' +
+            '<input id="wp-fcol" type="color" value="' + esc(colVal) + '" style="flex:1;height:28px;padding:1px;">' +
+            '<button type="button" id="wp-fcol-clear" class="icon-btn" title="Reset Color">↺</button>' +
+            "</div></div>" +
+            '<div class="prop-row"><label>Alignment</label><select id="wp-falign">' +
+            '<option value=""' + (!w.textAlign ? " selected" : "") + ">Default</option>" +
+            '<option value="left"' + (w.textAlign === "left" ? " selected" : "") + ">Left</option>" +
+            '<option value="center"' + (w.textAlign === "center" ? " selected" : "") + ">Center</option>" +
+            '<option value="right"' + (w.textAlign === "right" ? " selected" : "") + ">Right</option>" +
+            "</select></div>" +
+            "</div></div>";
+        }
 
         // Visual Studio ⚡ Events Grid — every click jumps directly into the Full Strada Editor
         html += '<div class="prop-group">' +
@@ -958,8 +1041,27 @@
         if (csEl) csEl.addEventListener("change", (e) => { w.colSpan = parseInt(e.target.value, 10) || 1; this._changed(); });
         bind("wp-text", (e) => { w.text = e.target.value; this._changed(); });
         bind("wp-label", (e) => { w.label = e.target.value; this._changed(); });
+        bind("wp-url", (e) => { w.url = e.target.value; this._changed(); });
+        bind("wp-content", (e) => { w.content = e.target.value; this._changed(); });
         bind("wp-ph", (e) => { w.placeholder = e.target.value; this._changed(); });
         bind("wp-val", (e) => { w.value = e.target.value; this._changed(); });
+        const ffEl = document.getElementById("wp-ffam");
+        if (ffEl) ffEl.addEventListener("change", (e) => { w.fontFamily = e.target.value; this._changed(); });
+        bind("wp-fsz", (e) => {
+          const n = parseInt(e.target.value, 10);
+          w.fontSize = (n && n > 0) ? n : 0;
+          this._changed();
+        });
+        const fbEl = document.getElementById("wp-fbold");
+        if (fbEl) fbEl.addEventListener("change", (e) => { w.fontWeight = e.target.checked ? "bold" : ""; this._changed(); });
+        const fiEl = document.getElementById("wp-fital");
+        if (fiEl) fiEl.addEventListener("change", (e) => { w.fontItalic = e.target.checked ? 1 : 0; this._changed(); });
+        const fcEl = document.getElementById("wp-fcol");
+        if (fcEl) fcEl.addEventListener("input", (e) => { w.textColor = e.target.value; this._changed(); });
+        const fccEl = document.getElementById("wp-fcol-clear");
+        if (fccEl) fccEl.addEventListener("click", () => { w.textColor = ""; this._changed(); });
+        const faEl = document.getElementById("wp-falign");
+        if (faEl) faEl.addEventListener("change", (e) => { w.textAlign = e.target.value; this._changed(); });
         bind("wp-min", (e) => { w.min = parseInt(e.target.value, 10) || 0; this._changed(); });
         bind("wp-max", (e) => { w.max = parseInt(e.target.value, 10) || 100; this._changed(); });
         bind("wp-opts", (e) => {

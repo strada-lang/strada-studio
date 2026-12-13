@@ -252,15 +252,157 @@ func _emit_action(str $indent, str $handler, str $pkg, str $ctx_expr) str {
 }
 
 func _libui_ctx(str $win_expr, str $wid, str $ev) str {
-    return "{ \"window\" => " . $win_expr . ", \"widgets\" => \\\%widgets, \"state\" => \\\%state, \"widget\" => \"" .
+    return "bless({ \"window\" => " . $win_expr . ", \"widgets\" => \\\%widgets, \"state\" => \\\%state, \"widget\" => \"" .
            FormCodeGen::esc_str($wid) . "\", \"event\" => \"" . FormCodeGen::esc_str($ev) .
-           "\", \"get_text\" => \$fn_get_text, \"set_text\" => \$fn_set_text, \"alert\" => \$fn_alert }";
+           "\", \"get_text\" => \$fn_get_text, \"set_text\" => \$fn_set_text, \"alert\" => \$fn_alert" .
+           ", \"get_checked\" => \$fn_get_checked, \"set_checked\" => \$fn_set_checked" .
+           ", \"get_value\" => \$fn_get_value, \"set_value\" => \$fn_set_value }, \"FormContext\")";
 }
 
 func _gtk4_ctx(str $wid, str $ev) str {
-    return "{ \"app\" => \$a, \"window\" => \$win, \"widgets\" => \\\%widgets, \"state\" => \\\%state, \"widget\" => \"" .
+    return "bless({ \"app\" => \$a, \"window\" => \$win, \"widgets\" => \\\%widgets, \"state\" => \\\%state, \"widget\" => \"" .
            FormCodeGen::esc_str($wid) . "\", \"event\" => \"" . FormCodeGen::esc_str($ev) .
-           "\", \"get_text\" => \$fn_get_text, \"set_text\" => \$fn_set_text, \"alert\" => \$fn_alert }";
+           "\", \"get_text\" => \$fn_get_text, \"set_text\" => \$fn_set_text, \"alert\" => \$fn_alert" .
+           ", \"get_checked\" => \$fn_get_checked, \"set_checked\" => \$fn_set_checked" .
+           ", \"get_value\" => \$fn_get_value, \"set_value\" => \$fn_set_value }, \"FormContext\")";
+}
+
+func _emit_form_context_pkg(str $next_pkg) str {
+    my str $c = "package FormContext;\n\n" .
+        "func get_text(scalar \$self, str \$id) str {\n" .
+        "    my scalar \$fn = \$self->{\"get_text\"};\n" .
+        "    return defined(\$fn) ? (\"\" . \$fn->(\$id)) : \"\";\n" .
+        "}\n" .
+        "func set_text(scalar \$self, str \$id, str \$txt) void {\n" .
+        "    my scalar \$fn = \$self->{\"set_text\"};\n" .
+        "    if (defined(\$fn)) { \$fn->(\$id, \$txt); }\n" .
+        "}\n" .
+        "func alert(scalar \$self, str \$title, str \$msg) void {\n" .
+        "    my scalar \$fn = \$self->{\"alert\"};\n" .
+        "    if (defined(\$fn)) { \$fn->(\$title, \$msg); }\n" .
+        "}\n" .
+        "func get_checked(scalar \$self, str \$id) int {\n" .
+        "    my scalar \$fn = \$self->{\"get_checked\"};\n" .
+        "    return defined(\$fn) ? int(\$fn->(\$id)) : 0;\n" .
+        "}\n" .
+        "func set_checked(scalar \$self, str \$id, int \$val) void {\n" .
+        "    my scalar \$fn = \$self->{\"set_checked\"};\n" .
+        "    if (defined(\$fn)) { \$fn->(\$id, \$val); }\n" .
+        "}\n" .
+        "func get_value(scalar \$self, str \$id) str {\n" .
+        "    my scalar \$fn = \$self->{\"get_value\"};\n" .
+        "    if (defined(\$fn)) { return \"\" . \$fn->(\$id); }\n" .
+        "    return FormContext::get_text(\$self, \$id);\n" .
+        "}\n" .
+        "func set_value(scalar \$self, str \$id, str \$val) void {\n" .
+        "    my scalar \$fn = \$self->{\"set_value\"};\n" .
+        "    if (defined(\$fn)) { \$fn->(\$id, \$val); return; }\n" .
+        "    FormContext::set_text(\$self, \$id, \$val);\n" .
+        "}\n" .
+        "func state_get(scalar \$self, str \$key) scalar {\n" .
+        "    my scalar \$st = \$self->{\"state\"};\n" .
+        "    if (defined(\$st) && exists(\$st, \$key)) { return \$st->{\$key}; }\n" .
+        "    return undef;\n" .
+        "}\n" .
+        "func state_set(scalar \$self, str \$key, scalar \$val) void {\n" .
+        "    my scalar \$st = \$self->{\"state\"};\n" .
+        "    if (defined(\$st)) { \$st->{\$key} = \$val; }\n" .
+        "}\n" .
+        "func widget(scalar \$self) str { return \"\" . (\$self->{\"widget\"} // \"\"); }\n" .
+        "func event(scalar \$self) str  { return \"\" . (\$self->{\"event\"} // \"\"); }\n" .
+        "func handle(scalar \$self, str \$id) int {\n" .
+        "    my scalar \$ws = \$self->{\"widgets\"};\n" .
+        "    if (defined(\$ws) && exists(\$ws, \$id)) { return int(\$ws->{\$id}); }\n" .
+        "    return 0;\n" .
+        "}\n\n";
+    if (length($next_pkg) > 0) {
+        $c = $c . "package " . $next_pkg . ";\n\n";
+    }
+    return $c;
+}
+
+func _hex_val(str $ch) int {
+    my str $c = lc($ch);
+    if ($c eq "0") { return 0; } if ($c eq "1") { return 1; } if ($c eq "2") { return 2; }
+    if ($c eq "3") { return 3; } if ($c eq "4") { return 4; } if ($c eq "5") { return 5; }
+    if ($c eq "6") { return 6; } if ($c eq "7") { return 7; } if ($c eq "8") { return 8; }
+    if ($c eq "9") { return 9; } if ($c eq "a") { return 10; } if ($c eq "b") { return 11; }
+    if ($c eq "c") { return 12; } if ($c eq "d") { return 13; } if ($c eq "e") { return 14; }
+    if ($c eq "f") { return 15; }
+    return 0;
+}
+
+func _hex2(str $pair) int {
+    return FormCodeGen::_hex_val(substr($pair, 0, 1)) * 16 + FormCodeGen::_hex_val(substr($pair, 1, 1));
+}
+
+func _hex_to_rgb(str $raw) scalar {
+    my str $s = trim($raw);
+    if (substr($s, 0, 1) eq "#") { $s = substr($s, 1, length($s) - 1); }
+    if ($s =~ /^[0-9A-Fa-f]{6}$/) {
+        my num $r = (0.0 + FormCodeGen::_hex2(substr($s, 0, 2))) / 255.0;
+        my num $g = (0.0 + FormCodeGen::_hex2(substr($s, 2, 2))) / 255.0;
+        my num $b = (0.0 + FormCodeGen::_hex2(substr($s, 4, 2))) / 255.0;
+        return { "ok" => 1, "r" => $r, "g" => $g, "b" => $b, "hex" => "#" . lc($s) };
+    }
+    return { "ok" => 0, "r" => 0.0, "g" => 0.0, "b" => 0.0, "hex" => "" };
+}
+
+func _typography_info(scalar $w) scalar {
+    my num $fsz = FormCodeGen::_hget_num($w, "fontSize", 0.0);
+    my str $fam = trim(FormCodeGen::_hget_str($w, "fontFamily", ""));
+    my int $bold = (FormCodeGen::_hget_str($w, "fontWeight", "") eq "bold" || FormCodeGen::_hget_int($w, "fontBold", 0) != 0) ? 1 : 0;
+    my int $italic = FormCodeGen::_hget_int($w, "fontItalic", 0) != 0 ? 1 : 0;
+    my str $wtype = FormCodeGen::_hget_str($w, "type", "");
+    my str $style = FormCodeGen::_hget_str($w, "style", "default");
+    if ($wtype eq "label" && $style eq "heading") {
+        if ($fsz <= 0.0) { $fsz = 18.0; }
+        $bold = 1;
+    }
+    my scalar $rgb = FormCodeGen::_hex_to_rgb(FormCodeGen::_hget_str($w, "textColor", ""));
+    my str $al_s = lc(trim(FormCodeGen::_hget_str($w, "textAlign", "")));
+    my int $al_i = ($al_s eq "center") ? 1 : (($al_s eq "right") ? 2 : (($al_s eq "left") ? 0 : -1));
+    my int $has_any = ($fsz > 0.0 || length($fam) > 0 || $bold != 0 || $italic != 0 || $rgb->{"ok"} == 1 || $al_i >= 0) ? 1 : 0;
+    return {
+        "has_any"   => $has_any,
+        "size"      => $fsz,
+        "family"    => $fam,
+        "bold"      => $bold,
+        "italic"    => $italic,
+        "use_color" => $rgb->{"ok"},
+        "r"         => $rgb->{"r"},
+        "g"         => $rgb->{"g"},
+        "b"         => $rgb->{"b"},
+        "hex"       => $rgb->{"hex"},
+        "align_str" => $al_s,
+        "align_int" => $al_i
+    };
+}
+
+func _css_style_rules(scalar $ty) str {
+    if ($ty->{"has_any"} != 1) { return ""; }
+    my str $s = "";
+    if (length($ty->{"family"}) > 0) { $s = $s . "font-family:" . $ty->{"family"} . ";"; }
+    if ($ty->{"size"} > 0.0) { $s = $s . "font-size:" . int($ty->{"size"}) . "px;"; }
+    if ($ty->{"bold"} != 0) { $s = $s . "font-weight:700;"; }
+    if ($ty->{"italic"} != 0) { $s = $s . "font-style:italic;"; }
+    if ($ty->{"use_color"} == 1) { $s = $s . "color:" . $ty->{"hex"} . ";"; }
+    if (length($ty->{"align_str"}) > 0) { $s = $s . "text-align:" . $ty->{"align_str"} . ";"; }
+    return $s;
+}
+
+func _parse_ymd(str $raw) scalar {
+    if ($raw =~ /^(\d{4})-(\d{1,2})-(\d{1,2})/) {
+        return { "ok" => 1, "y" => int($1), "m" => int($2), "d" => int($3) };
+    }
+    return { "ok" => 0, "y" => 2026, "m" => 1, "d" => 1 };
+}
+
+func _parse_hm(str $raw) scalar {
+    if ($raw =~ /^(\d{1,2}):(\d{1,2})/) {
+        return { "ok" => 1, "h" => int($1), "m" => int($2) };
+    }
+    return { "ok" => 0, "h" => 9, "m" => 30 };
 }
 
 func _gtk_accel(str $sc) str {
@@ -315,9 +457,9 @@ func _emit_libui_widget(scalar $w, int $idx, str $pkg, scalar $all_widgets) scal
             $out = $out . "        libui::msg_box(\$win, \"" . FormCodeGen::esc_str($text) . "\", \"Clicked! (count: \" . \$state{\"clicks\"} . \")\");\n";
         }
         $out = $out . "    });\n";
-    } elsif ($wtype eq "entry" || $wtype eq "password") {
+    } elsif ($wtype eq "entry" || $wtype eq "password" || $wtype eq "search") {
         my str $lbl = FormCodeGen::_hget_str($w, "label", "");
-        my str $ctor = $wtype eq "password" ? "new_password_entry" : "new_entry";
+        my str $ctor = $wtype eq "password" ? "new_password_entry" : ($wtype eq "search" ? "new_search_entry" : "new_entry");
         if (length($lbl) > 0) {
             $out = $out . "    my int \$row_" . $wid . " = libui::new_horizontal_box();\n";
             $out = $out . "    libui::box_set_padded(\$row_" . $wid . ", 1);\n";
@@ -336,6 +478,74 @@ func _emit_libui_widget(scalar $w, int $idx, str $pkg, scalar $all_widgets) scal
             $out = $out . "    libui::box_append(\$row_" . $wid . ", " . $v . ", 1);\n";
             $target_var = "\$row_" . $wid;
         }
+    } elsif ($wtype eq "calendar" || $wtype eq "timepicker") {
+        my str $lbl = FormCodeGen::_hget_str($w, "label", "");
+        my str $ctor = $wtype eq "calendar" ? "new_date_picker" : "new_time_picker";
+        if (length($lbl) > 0) {
+            $out = $out . "    my int \$row_" . $wid . " = libui::new_horizontal_box();\n";
+            $out = $out . "    libui::box_set_padded(\$row_" . $wid . ", 1);\n";
+            $out = $out . "    libui::box_append(\$row_" . $wid . ", libui::new_label(\"" . FormCodeGen::esc_str($lbl) . "\"), 0);\n";
+        }
+        $out = $out . "    my int " . $v . " = libui::" . $ctor . "();\n";
+        if ($wtype eq "calendar") {
+            my scalar $ymd = FormCodeGen::_parse_ymd($val);
+            if ($ymd->{"ok"} == 1) {
+                $out = $out . "    libui::date_time_picker_set_time(" . $v . ", { \"year\" => " . $ymd->{"y"} . ", \"mon\" => " . $ymd->{"m"} . ", \"mday\" => " . $ymd->{"d"} . ", \"hour\" => 12, \"min\" => 0, \"sec\" => 0 });\n";
+            }
+        } else {
+            my scalar $hm = FormCodeGen::_parse_hm($val);
+            if ($hm->{"ok"} == 1) {
+                $out = $out . "    libui::date_time_picker_set_time(" . $v . ", { \"year\" => 2026, \"mon\" => 1, \"mday\" => 1, \"hour\" => " . $hm->{"h"} . ", \"min\" => " . $hm->{"m"} . ", \"sec\" => 0 });\n";
+            }
+        }
+        if (exists($evs, "onChange")) {
+            my str $ctx = FormCodeGen::_libui_ctx("\$win", $wid, "onChange");
+            $out = $out . "    libui::date_time_picker_on_changed(" . $v . ", func (int \$d) void {\n" .
+                   FormCodeGen::_emit_action("        ", $evs->{"onChange"}, $pkg, $ctx) . "    });\n";
+        }
+        if (length($lbl) > 0) {
+            $out = $out . "    libui::box_append(\$row_" . $wid . ", " . $v . ", 1);\n";
+            $target_var = "\$row_" . $wid;
+        }
+    } elsif ($wtype eq "colorpicker") {
+        my str $lbl = FormCodeGen::_hget_str($w, "label", "");
+        my scalar $rgb = FormCodeGen::_hex_to_rgb($val);
+        if (length($lbl) > 0) {
+            $out = $out . "    my int \$row_" . $wid . " = libui::new_horizontal_box();\n";
+            $out = $out . "    libui::box_set_padded(\$row_" . $wid . ", 1);\n";
+            $out = $out . "    libui::box_append(\$row_" . $wid . ", libui::new_label(\"" . FormCodeGen::esc_str($lbl) . "\"), 0);\n";
+        }
+        $out = $out . "    my int " . $v . " = libui::new_color_button();\n";
+        if ($rgb->{"ok"} == 1) {
+            $out = $out . "    libui::color_button_set_color(" . $v . ", " . $rgb->{"r"} . ", " . $rgb->{"g"} . ", " . $rgb->{"b"} . ", 1.0);\n";
+        }
+        if (exists($evs, "onChange")) {
+            my str $ctx = FormCodeGen::_libui_ctx("\$win", $wid, "onChange");
+            $out = $out . "    libui::color_button_on_changed(" . $v . ", func (int \$c) void {\n" .
+                   FormCodeGen::_emit_action("        ", $evs->{"onChange"}, $pkg, $ctx) . "    });\n";
+        }
+        if (length($lbl) > 0) {
+            $out = $out . "    libui::box_append(\$row_" . $wid . ", " . $v . ", 1);\n";
+            $target_var = "\$row_" . $wid;
+        }
+    } elsif ($wtype eq "link") {
+        my str $url = FormCodeGen::_hget_str($w, "url", "https://strada-lang.github.io");
+        my str $handler = exists($evs, "onClick") ? $evs->{"onClick"} : "";
+        my str $ctx = FormCodeGen::_libui_ctx("\$win", $wid, "onClick");
+        $out = $out . "    my int " . $v . " = libui::new_button(\"" . FormCodeGen::esc_str($text) . "\");\n";
+        $out = $out . "    libui::control_set_text_style(" . $v . ", \"\", 0.0, 0, 0, 0.23, 0.51, 0.96, 1, 0);\n";
+        $out = $out . "    libui::button_on_clicked(" . $v . ", func (int \$b) void {\n";
+        if (length(trim($handler)) > 0) {
+            $out = $out . FormCodeGen::_emit_action("        ", $handler, $pkg, $ctx);
+        } else {
+            $out = $out . "        core::system(\"open \" . \"" . FormCodeGen::esc_str($url) . "\");\n";
+        }
+        $out = $out . "    });\n";
+    } elsif ($wtype eq "group") {
+        my str $gbody = FormCodeGen::_hget_str($w, "content", "Group panel");
+        $out = $out . "    my int " . $v . " = libui::new_group(\"" . FormCodeGen::esc_str($text) . "\");\n";
+        $out = $out . "    libui::group_set_margined(" . $v . ", 1);\n";
+        $out = $out . "    libui::group_set_child(" . $v . ", libui::new_label(\"" . FormCodeGen::esc_str($gbody) . "\"));\n";
     } elsif ($wtype eq "textarea") {
         $out = $out . "    my int " . $v . " = libui::new_multiline_entry();\n";
         if (length($val) > 0) {
@@ -509,6 +719,12 @@ func _emit_libui_widget(scalar $w, int $idx, str $pkg, scalar $all_widgets) scal
 
     $out = $out . "    \$widgets{\"" . $wid . "\"} = " . $v . ";\n";
     $out = $out . "    \$wtypes{\"" . $wid . "\"} = \"" . $wtype . "\";\n";
+    my scalar $ty = FormCodeGen::_typography_info($w);
+    if ($ty->{"has_any"} == 1 && ($wtype eq "label" || $wtype eq "button" || $wtype eq "entry" || $wtype eq "password" || $wtype eq "search" || $wtype eq "textarea" || $wtype eq "checkbox" || $wtype eq "switch" || $wtype eq "link")) {
+        $out = $out . "    libui::control_set_text_style(" . $v . ", \"" . FormCodeGen::esc_str($ty->{"family"}) . "\", " .
+               $ty->{"size"} . ", " . $ty->{"bold"} . ", " . $ty->{"italic"} . ", " .
+               $ty->{"r"} . ", " . $ty->{"g"} . ", " . $ty->{"b"} . ", " . $ty->{"use_color"} . ", " . $ty->{"align_int"} . ");\n";
+    }
     return { "code" => $out, "target_var" => $target_var, "expand" => $expand, "wid" => $wid, "wtype" => $wtype };
 }
 
@@ -535,6 +751,9 @@ func generate_libui(scalar $form, str $strada_ui_dir) str {
         $out = $out . "use " . $pkg . ";\n";
     }
     $out = $out . "use libui;\n\n";
+    if ($use_cb == 1) {
+        $out = $out . FormCodeGen::_emit_form_context_pkg("main");
+    }
     $out = $out . "func main() int {\n";
     $out = $out . "    libui::init_or_die();\n";
     $out = $out . "    my hash \%state = (\"clicks\" => 0, \"window\" => 0);\n";
@@ -546,8 +765,8 @@ func generate_libui(scalar $form, str $strada_ui_dir) str {
         $out = $out . "        my int \$hw = \$widgets{\$id};\n";
         $out = $out . "        my str \$tp = \"\" . (\$wtypes{\$id} // \"\");\n";
         $out = $out . "        if (\$tp eq \"label\") { return libui::label_text(\$hw); }\n";
-        $out = $out . "        if (\$tp eq \"button\") { return libui::button_text(\$hw); }\n";
-        $out = $out . "        if (\$tp eq \"entry\" || \$tp eq \"password\") { return libui::entry_text(\$hw); }\n";
+        $out = $out . "        if (\$tp eq \"button\" || \$tp eq \"link\") { return libui::button_text(\$hw); }\n";
+        $out = $out . "        if (\$tp eq \"entry\" || \$tp eq \"password\" || \$tp eq \"search\") { return libui::entry_text(\$hw); }\n";
         $out = $out . "        if (\$tp eq \"textarea\") { return libui::multiline_entry_text(\$hw); }\n";
         $out = $out . "        return \"\";\n";
         $out = $out . "    };\n";
@@ -556,9 +775,43 @@ func generate_libui(scalar $form, str $strada_ui_dir) str {
         $out = $out . "        my int \$hw = \$widgets{\$id};\n";
         $out = $out . "        my str \$tp = \"\" . (\$wtypes{\$id} // \"\");\n";
         $out = $out . "        if (\$tp eq \"label\") { libui::label_set_text(\$hw, \$txt); }\n";
-        $out = $out . "        elsif (\$tp eq \"button\") { libui::button_set_text(\$hw, \$txt); }\n";
-        $out = $out . "        elsif (\$tp eq \"entry\" || \$tp eq \"password\") { libui::entry_set_text(\$hw, \$txt); }\n";
+        $out = $out . "        elsif (\$tp eq \"button\" || \$tp eq \"link\") { libui::button_set_text(\$hw, \$txt); }\n";
+        $out = $out . "        elsif (\$tp eq \"entry\" || \$tp eq \"password\" || \$tp eq \"search\") { libui::entry_set_text(\$hw, \$txt); }\n";
         $out = $out . "        elsif (\$tp eq \"textarea\") { libui::multiline_entry_set_text(\$hw, \$txt); }\n";
+        $out = $out . "    };\n";
+        $out = $out . "    my scalar \$fn_get_checked = func (str \$id) int {\n";
+        $out = $out . "        if (!exists(\\%widgets, \$id)) { return 0; }\n";
+        $out = $out . "        return libui::checkbox_checked(\$widgets{\$id});\n";
+        $out = $out . "    };\n";
+        $out = $out . "    my scalar \$fn_set_checked = func (str \$id, int \$val) void {\n";
+        $out = $out . "        if (!exists(\\%widgets, \$id)) { return; }\n";
+        $out = $out . "        libui::checkbox_set_checked(\$widgets{\$id}, \$val ? 1 : 0);\n";
+        $out = $out . "    };\n";
+        $out = $out . "    my scalar \$fn_get_value = func (str \$id) str {\n";
+        $out = $out . "        if (!exists(\\%widgets, \$id)) { return \"\"; }\n";
+        $out = $out . "        my int \$hw = \$widgets{\$id};\n";
+        $out = $out . "        my str \$tp = \"\" . (\$wtypes{\$id} // \"\");\n";
+        $out = $out . "        if (\$tp eq \"slider\") { return \"\" . libui::slider_value(\$hw); }\n";
+        $out = $out . "        if (\$tp eq \"spinbox\") { return \"\" . libui::spinbox_value(\$hw); }\n";
+        $out = $out . "        if (\$tp eq \"progress\") { return \"\" . libui::progress_bar_value(\$hw); }\n";
+        $out = $out . "        if (\$tp eq \"calendar\") {\n";
+        $out = $out . "            my scalar \$tm = libui::date_time_picker_time(\$hw);\n";
+        $out = $out . "            return defined(\$tm) ? sprintf(\"%04d-%02d-%02d\", int(\$tm->{\"year\"} // 2026), int(\$tm->{\"mon\"} // 1), int(\$tm->{\"mday\"} // 1)) : \"\";\n";
+        $out = $out . "        }\n";
+        $out = $out . "        if (\$tp eq \"colorpicker\") {\n";
+        $out = $out . "            my scalar \$col = libui::color_button_color(\$hw);\n";
+        $out = $out . "            return defined(\$col) ? sprintf(\"#%02x%02x%02x\", int(\$col->{\"r\"} * 255.0 + 0.5), int(\$col->{\"g\"} * 255.0 + 0.5), int(\$col->{\"b\"} * 255.0 + 0.5)) : \"#000000\";\n";
+        $out = $out . "        }\n";
+        $out = $out . "        return \$fn_get_text->(\$id);\n";
+        $out = $out . "    };\n";
+        $out = $out . "    my scalar \$fn_set_value = func (str \$id, str \$val) void {\n";
+        $out = $out . "        if (!exists(\\%widgets, \$id)) { return; }\n";
+        $out = $out . "        my int \$hw = \$widgets{\$id};\n";
+        $out = $out . "        my str \$tp = \"\" . (\$wtypes{\$id} // \"\");\n";
+        $out = $out . "        if (\$tp eq \"slider\") { libui::slider_set_value(\$hw, int(\$val)); }\n";
+        $out = $out . "        elsif (\$tp eq \"spinbox\") { libui::spinbox_set_value(\$hw, int(\$val)); }\n";
+        $out = $out . "        elsif (\$tp eq \"progress\") { libui::progress_bar_set_value(\$hw, int(\$val)); }\n";
+        $out = $out . "        else { \$fn_set_text->(\$id, \$val); }\n";
         $out = $out . "    };\n";
         $out = $out . "    my scalar \$fn_alert = func (str \$t, str \$m) void {\n";
         $out = $out . "        libui::msg_box(\$state{\"window\"}, \$t, \$m);\n";
@@ -747,7 +1000,7 @@ func _emit_gtk4_widget(scalar $w, int $idx, str $pkg, scalar $all_widgets) scala
             $out = $out . "            gtk4::alert_dialog_show(\$win, \"" . FormCodeGen::esc_str($text) . "\", \"Clicked! (count: \" . \$state{\"clicks\"} . \")\", [\"OK\"], undef);\n";
         }
         $out = $out . "        });\n";
-    } elsif ($wtype eq "entry" || $wtype eq "password") {
+    } elsif ($wtype eq "entry" || $wtype eq "password" || $wtype eq "search") {
         my str $lbl = FormCodeGen::_hget_str($w, "label", "");
         my str $wrap = "\$box_" . $wid;
         if (length($lbl) > 0) {
@@ -759,12 +1012,61 @@ func _emit_gtk4_widget(scalar $w, int $idx, str $pkg, scalar $all_widgets) scala
         if ($wtype eq "password") {
             $out = $out . "        my int " . $v . " = gtk4::password_entry_new();\n";
             $out = $out . "        gtk4::password_entry_set_show_peek_icon(" . $v . ", 1);\n";
+        } elsif ($wtype eq "search") {
+            $out = $out . "        my int " . $v . " = gtk4::search_entry_new();\n";
         } else {
             $out = $out . "        my int " . $v . " = gtk4::entry_new();\n";
             if (length($ph) > 0) {
                 $out = $out . "        gtk4::entry_set_placeholder_text(" . $v . ", \"" . FormCodeGen::esc_str($ph) . "\");\n";
             }
         }
+        if (length($val) > 0) {
+            $out = $out . "        gtk4::editable_set_text(" . $v . ", \"" . FormCodeGen::esc_str($val) . "\");\n";
+        }
+        if (exists($evs, "onChange")) {
+            my str $ctx = FormCodeGen::_gtk4_ctx($wid, "onChange");
+            my str $sigfn = $wtype eq "search" ? "search_entry_on_search_changed" : "entry_on_changed";
+            $out = $out . "        gtk4::" . $sigfn . "(" . $v . ", func (int \$e) void {\n" .
+                   FormCodeGen::_emit_action("            ", $evs->{"onChange"}, $pkg, $ctx) . "        });\n";
+        }
+        if (length($lbl) > 0) {
+            $out = $out . "        gtk4::box_append(" . $wrap . ", " . $v . ");\n";
+            $pack_var = $wrap;
+        }
+    } elsif ($wtype eq "calendar") {
+        my str $lbl = FormCodeGen::_hget_str($w, "label", "");
+        my str $wrap = "\$box_" . $wid;
+        my scalar $ymd = FormCodeGen::_parse_ymd($val);
+        if (length($lbl) > 0) {
+            $out = $out . "        my int " . $wrap . " = gtk4::box_new(gtk4::ORIENTATION_VERTICAL(), 4);\n";
+            $out = $out . "        my int \$lbl_" . $wid . " = gtk4::label_new(\"" . FormCodeGen::esc_str($lbl) . "\");\n";
+            $out = $out . "        gtk4::label_set_xalign(\$lbl_" . $wid . ", 0.0);\n";
+            $out = $out . "        gtk4::box_append(" . $wrap . ", \$lbl_" . $wid . ");\n";
+        }
+        $out = $out . "        my int " . $v . " = gtk4::calendar_new();\n";
+        if ($ymd->{"ok"} == 1) {
+            $out = $out . "        gtk4::calendar_select_date(" . $v . ", " . $ymd->{"y"} . ", " . $ymd->{"m"} . ", " . $ymd->{"d"} . ");\n";
+        }
+        if (exists($evs, "onChange")) {
+            my str $ctx = FormCodeGen::_gtk4_ctx($wid, "onChange");
+            $out = $out . "        gtk4::calendar_on_day_selected(" . $v . ", func (int \$c) void {\n" .
+                   FormCodeGen::_emit_action("            ", $evs->{"onChange"}, $pkg, $ctx) . "        });\n";
+        }
+        if (length($lbl) > 0) {
+            $out = $out . "        gtk4::box_append(" . $wrap . ", " . $v . ");\n";
+            $pack_var = $wrap;
+        }
+    } elsif ($wtype eq "timepicker") {
+        my str $lbl = FormCodeGen::_hget_str($w, "label", "");
+        my str $wrap = "\$box_" . $wid;
+        if (length($lbl) > 0) {
+            $out = $out . "        my int " . $wrap . " = gtk4::box_new(gtk4::ORIENTATION_VERTICAL(), 4);\n";
+            $out = $out . "        my int \$lbl_" . $wid . " = gtk4::label_new(\"" . FormCodeGen::esc_str($lbl) . "\");\n";
+            $out = $out . "        gtk4::label_set_xalign(\$lbl_" . $wid . ", 0.0);\n";
+            $out = $out . "        gtk4::box_append(" . $wrap . ", \$lbl_" . $wid . ");\n";
+        }
+        $out = $out . "        my int " . $v . " = gtk4::entry_new();\n";
+        $out = $out . "        gtk4::entry_set_placeholder_text(" . $v . ", \"" . FormCodeGen::esc_str(length($ph) > 0 ? $ph : "HH:MM") . "\");\n";
         if (length($val) > 0) {
             $out = $out . "        gtk4::editable_set_text(" . $v . ", \"" . FormCodeGen::esc_str($val) . "\");\n";
         }
@@ -777,6 +1079,38 @@ func _emit_gtk4_widget(scalar $w, int $idx, str $pkg, scalar $all_widgets) scala
             $out = $out . "        gtk4::box_append(" . $wrap . ", " . $v . ");\n";
             $pack_var = $wrap;
         }
+    } elsif ($wtype eq "colorpicker") {
+        my str $lbl = FormCodeGen::_hget_str($w, "label", "");
+        my scalar $rgb = FormCodeGen::_hex_to_rgb($val);
+        my str $wrap = "\$row_" . $wid;
+        if (length($lbl) > 0) {
+            $out = $out . "        my int " . $wrap . " = gtk4::box_new(gtk4::ORIENTATION_HORIZONTAL(), 8);\n";
+            $out = $out . "        my int \$lbl_" . $wid . " = gtk4::label_new(\"" . FormCodeGen::esc_str($lbl) . "\");\n";
+            $out = $out . "        gtk4::label_set_xalign(\$lbl_" . $wid . ", 0.0);\n";
+            $out = $out . "        gtk4::box_append(" . $wrap . ", \$lbl_" . $wid . ");\n";
+        }
+        $out = $out . "        my int " . $v . " = gtk4::color_button_new();\n";
+        if ($rgb->{"ok"} == 1) {
+            $out = $out . "        gtk4::color_button_set_rgb(" . $v . ", " . $rgb->{"r"} . ", " . $rgb->{"g"} . ", " . $rgb->{"b"} . ");\n";
+        }
+        if (exists($evs, "onChange")) {
+            my str $ctx = FormCodeGen::_gtk4_ctx($wid, "onChange");
+            $out = $out . "        gtk4::color_button_on_changed(" . $v . ", func (int \$c) void {\n" .
+                   FormCodeGen::_emit_action("            ", $evs->{"onChange"}, $pkg, $ctx) . "        });\n";
+        }
+        if (length($lbl) > 0) {
+            $out = $out . "        gtk4::box_append(" . $wrap . ", " . $v . ");\n";
+            $pack_var = $wrap;
+        }
+    } elsif ($wtype eq "link") {
+        my str $url = FormCodeGen::_hget_str($w, "url", "https://strada-lang.github.io");
+        $out = $out . "        my int " . $v . " = gtk4::link_button_new(\"" . FormCodeGen::esc_str($url) . "\", \"" . FormCodeGen::esc_str($text) . "\");\n";
+    } elsif ($wtype eq "group") {
+        my str $gbody = FormCodeGen::_hget_str($w, "content", "Group panel");
+        $out = $out . "        my int " . $v . " = gtk4::frame_new(\"" . FormCodeGen::esc_str($text) . "\");\n";
+        $out = $out . "        my int \$gb_" . $wid . " = gtk4::label_new(\"" . FormCodeGen::esc_str($gbody) . "\");\n";
+        $out = $out . "        gtk4::widget_set_margins(\$gb_" . $wid . ", 8);\n";
+        $out = $out . "        gtk4::frame_set_child(" . $v . ", \$gb_" . $wid . ");\n";
     } elsif ($wtype eq "textarea") {
         $out = $out . "        my int " . $v . " = gtk4::text_view_new();\n";
         $out = $out . "        gtk4::text_view_set_wrap_mode(" . $v . ", gtk4::WRAP_WORD());\n";
@@ -976,6 +1310,18 @@ func _emit_gtk4_widget(scalar $w, int $idx, str $pkg, scalar $all_widgets) scala
 
     $out = $out . "        \$widgets{\"" . $wid . "\"} = " . $v . ";\n";
     $out = $out . "        \$wtypes{\"" . $wid . "\"} = \"" . $wtype . "\";\n";
+    my scalar $ty = FormCodeGen::_typography_info($w);
+    if ($ty->{"has_any"} == 1) {
+        my str $ty_css = FormCodeGen::_css_style_rules($ty);
+        if (length($ty_css) > 0) {
+            $out = $out . "        gtk4::css_load_global(\".w-ty-" . $wid . " { " . FormCodeGen::esc_str($ty_css) . " }\");\n";
+            $out = $out . "        gtk4::widget_add_css_class(" . $v . ", \"w-ty-" . $wid . "\");\n";
+        }
+        if ($wtype eq "label" && $ty->{"align_int"} >= 0) {
+            my num $xa = $ty->{"align_int"} == 1 ? 0.5 : ($ty->{"align_int"} == 2 ? 1.0 : 0.0);
+            $out = $out . "        gtk4::label_set_xalign(" . $v . ", " . $xa . ");\n";
+        }
+    }
     if ($expand != 0) {
         $out = $out . "        gtk4::widget_set_hexpand(" . $pack_var . ", 1);\n";
     }
@@ -1043,6 +1389,9 @@ func generate_gtk4(scalar $form, str $strada_ui_dir) str {
         $out = $out . "use " . $pkg . ";\n";
     }
     $out = $out . "use gtk4;\n\n";
+    if ($use_cb == 1) {
+        $out = $out . FormCodeGen::_emit_form_context_pkg("main");
+    }
     $out = $out . "func main() int {\n";
     $out = $out . "    my int \$app = gtk4::application_new(\"org.strada." . lc($name) . "\", gtk4::APP_FLAGS_NON_UNIQUE());\n\n";
     $out = $out . "    gtk4::application_on_activate(\$app, func (int \$a) void {\n";
@@ -1060,7 +1409,7 @@ func generate_gtk4(scalar $form, str $strada_ui_dir) str {
         $out = $out . "            my str \$tp = \"\" . (\$wtypes{\$id} // \"\");\n";
         $out = $out . "            if (\$tp eq \"label\") { return gtk4::label_get_text(\$hw); }\n";
         $out = $out . "            if (\$tp eq \"button\") { return gtk4::button_get_label(\$hw); }\n";
-        $out = $out . "            if (\$tp eq \"entry\" || \$tp eq \"password\") { return gtk4::editable_get_text(\$hw); }\n";
+        $out = $out . "            if (\$tp eq \"entry\" || \$tp eq \"password\" || \$tp eq \"search\" || \$tp eq \"timepicker\") { return gtk4::editable_get_text(\$hw); }\n";
         $out = $out . "            if (\$tp eq \"textarea\") { return gtk4::text_view_get_text(\$hw); }\n";
         $out = $out . "            return \"\";\n";
         $out = $out . "        };\n";
@@ -1070,8 +1419,42 @@ func generate_gtk4(scalar $form, str $strada_ui_dir) str {
         $out = $out . "            my str \$tp = \"\" . (\$wtypes{\$id} // \"\");\n";
         $out = $out . "            if (\$tp eq \"label\") { gtk4::label_set_text(\$hw, \$txt); }\n";
         $out = $out . "            elsif (\$tp eq \"button\") { gtk4::button_set_label(\$hw, \$txt); }\n";
-        $out = $out . "            elsif (\$tp eq \"entry\" || \$tp eq \"password\") { gtk4::editable_set_text(\$hw, \$txt); }\n";
+        $out = $out . "            elsif (\$tp eq \"entry\" || \$tp eq \"password\" || \$tp eq \"search\" || \$tp eq \"timepicker\") { gtk4::editable_set_text(\$hw, \$txt); }\n";
         $out = $out . "            elsif (\$tp eq \"textarea\") { gtk4::text_view_set_text(\$hw, \$txt); }\n";
+        $out = $out . "        };\n";
+        $out = $out . "        my scalar \$fn_get_checked = func (str \$id) int {\n";
+        $out = $out . "            if (!exists(\\%widgets, \$id)) { return 0; }\n";
+        $out = $out . "            my int \$hw = \$widgets{\$id};\n";
+        $out = $out . "            my str \$tp = \"\" . (\$wtypes{\$id} // \"\");\n";
+        $out = $out . "            if (\$tp eq \"switch\") { return gtk4::switch_get_active(\$hw); }\n";
+        $out = $out . "            return gtk4::check_button_get_active(\$hw);\n";
+        $out = $out . "        };\n";
+        $out = $out . "        my scalar \$fn_set_checked = func (str \$id, int \$val) void {\n";
+        $out = $out . "            if (!exists(\\%widgets, \$id)) { return; }\n";
+        $out = $out . "            my int \$hw = \$widgets{\$id};\n";
+        $out = $out . "            my str \$tp = \"\" . (\$wtypes{\$id} // \"\");\n";
+        $out = $out . "            if (\$tp eq \"switch\") { gtk4::switch_set_active(\$hw, \$val ? 1 : 0); }\n";
+        $out = $out . "            else { gtk4::check_button_set_active(\$hw, \$val ? 1 : 0); }\n";
+        $out = $out . "        };\n";
+        $out = $out . "        my scalar \$fn_get_value = func (str \$id) str {\n";
+        $out = $out . "            if (!exists(\\%widgets, \$id)) { return \"\"; }\n";
+        $out = $out . "            my int \$hw = \$widgets{\$id};\n";
+        $out = $out . "            my str \$tp = \"\" . (\$wtypes{\$id} // \"\");\n";
+        $out = $out . "            if (\$tp eq \"slider\") { return \"\" . gtk4::scale_get_value(\$hw); }\n";
+        $out = $out . "            if (\$tp eq \"spinbox\") { return \"\" . gtk4::spin_button_get_value_as_int(\$hw); }\n";
+        $out = $out . "            if (\$tp eq \"progress\") { return \"\" . int(gtk4::progress_bar_get_fraction(\$hw) * 100.0 + 0.5); }\n";
+        $out = $out . "            if (\$tp eq \"calendar\") { return gtk4::calendar_get_date(\$hw); }\n";
+        $out = $out . "            if (\$tp eq \"colorpicker\") { return gtk4::color_button_get_hex(\$hw); }\n";
+        $out = $out . "            return \$fn_get_text->(\$id);\n";
+        $out = $out . "        };\n";
+        $out = $out . "        my scalar \$fn_set_value = func (str \$id, str \$val) void {\n";
+        $out = $out . "            if (!exists(\\%widgets, \$id)) { return; }\n";
+        $out = $out . "            my int \$hw = \$widgets{\$id};\n";
+        $out = $out . "            my str \$tp = \"\" . (\$wtypes{\$id} // \"\");\n";
+        $out = $out . "            if (\$tp eq \"slider\") { gtk4::scale_set_value(\$hw, 0.0 + \$val); }\n";
+        $out = $out . "            elsif (\$tp eq \"spinbox\") { gtk4::spin_button_set_value(\$hw, 0.0 + \$val); }\n";
+        $out = $out . "            elsif (\$tp eq \"progress\") { gtk4::progress_bar_set_fraction(\$hw, (0.0 + \$val) / 100.0); }\n";
+        $out = $out . "            else { \$fn_set_text->(\$id, \$val); }\n";
         $out = $out . "        };\n";
         $out = $out . "        my scalar \$fn_alert = func (str \$t, str \$m) void {\n";
         $out = $out . "            gtk4::alert_dialog_show(\$win, \$t, \$m, [\"OK\"], undef);\n";
@@ -1243,27 +1626,41 @@ func _emit_html_widget(scalar $w, int $idx, scalar $all_widgets) str {
     my str $style = FormCodeGen::_hget_str($w, "style", "default");
     my scalar $evs = FormCodeGen::_widget_events($w);
     my str $ea = FormCodeGen::_dom_event_attrs($wid, $evs, $wtype eq "button" ? 1 : 0);
+    my scalar $ty = FormCodeGen::_typography_info($w);
+    my str $sty = FormCodeGen::_css_style_rules($ty);
+    my str $sty_attr = length($sty) > 0 ? (" style='" . FormCodeGen::esc_html($sty) . "'") : "";
     my str $html = "";
 
     if ($wtype eq "label") {
         if ($style eq "heading") {
-            $html = $html . "  <h2 class='heading' id='" . $wid . "'" . $ea . ">" . $text . "</h2>\n";
+            $html = $html . "  <h2 class='heading' id='" . $wid . "'" . $sty_attr . $ea . ">" . $text . "</h2>\n";
         } else {
-            $html = $html . "  <p class='lbl' id='" . $wid . "'" . $ea . ">" . $text . "</p>\n";
+            $html = $html . "  <p class='lbl' id='" . $wid . "'" . $sty_attr . $ea . ">" . $text . "</p>\n";
         }
     } elsif ($wtype eq "button") {
         my str $cls = ($style eq "primary" || $style eq "destructive") ? " class='" . $style . "'" : "";
-        $html = $html . "  <button id='" . $wid . "'" . $cls . $ea . ">" . $text . "</button>\n";
-    } elsif ($wtype eq "entry" || $wtype eq "password") {
-        my str $itype = $wtype eq "password" ? "password" : "text";
+        $html = $html . "  <button id='" . $wid . "'" . $cls . $sty_attr . $ea . ">" . $text . "</button>\n";
+    } elsif ($wtype eq "entry" || $wtype eq "password" || $wtype eq "search") {
+        my str $itype = $wtype eq "password" ? "password" : ($wtype eq "search" ? "search" : "text");
         $html = $html . "  <label class='field'>" . (length($lbl) > 0 ? $lbl : $wid) .
-                "<input id='" . $wid . "' type='" . $itype . "' placeholder='" . $ph . "' value='" . $val . "'" . $ea . "></label>\n";
+                "<input id='" . $wid . "' type='" . $itype . "' placeholder='" . $ph . "' value='" . $val . "'" . $sty_attr . $ea . "></label>\n";
+    } elsif ($wtype eq "calendar" || $wtype eq "timepicker" || $wtype eq "colorpicker") {
+        my str $itype = $wtype eq "calendar" ? "date" : ($wtype eq "timepicker" ? "time" : "color");
+        my str $dval = length($val) > 0 ? $val : ($wtype eq "colorpicker" ? "#3b82f6" : ($wtype eq "calendar" ? "2026-01-01" : "09:30"));
+        $html = $html . "  <label class='field'>" . (length($lbl) > 0 ? $lbl : $wid) .
+                "<input id='" . $wid . "' type='" . $itype . "' value='" . $dval . "'" . $sty_attr . $ea . "></label>\n";
+    } elsif ($wtype eq "link") {
+        my str $url = FormCodeGen::esc_html(FormCodeGen::_hget_str($w, "url", "https://strada-lang.github.io"));
+        $html = $html . "  <a class='strada-link' id='" . $wid . "' href='" . $url . "' target='_blank'" . $sty_attr . $ea . ">" . $text . "</a>\n";
+    } elsif ($wtype eq "group") {
+        my str $gbody = FormCodeGen::esc_html(FormCodeGen::_hget_str($w, "content", "Group panel"));
+        $html = $html . "  <fieldset class='strada-group' id='" . $wid . "'" . $sty_attr . "><legend>" . $text . "</legend>" . $gbody . "</fieldset>\n";
     } elsif ($wtype eq "textarea") {
         $html = $html . "  <label class='field'>" . (length($lbl) > 0 ? $lbl : "") .
-                "<textarea id='" . $wid . "' rows='3' placeholder='" . $ph . "'" . $ea . ">" . $val . "</textarea></label>\n";
+                "<textarea id='" . $wid . "' rows='3' placeholder='" . $ph . "'" . $sty_attr . $ea . ">" . $val . "</textarea></label>\n";
     } elsif ($wtype eq "checkbox" || $wtype eq "switch") {
         my int $chk = FormCodeGen::_hget_int($w, "checked", 0);
-        $html = $html . "  <label class='chk-row'><input id='" . $wid . "' type='checkbox'" . ($chk ? " checked" : "") . $ea . "> <span>" . $text . "</span></label>\n";
+        $html = $html . "  <label class='chk-row'" . $sty_attr . "><input id='" . $wid . "' type='checkbox'" . ($chk ? " checked" : "") . $ea . "> <span>" . $text . "</span></label>\n";
     } elsif ($wtype eq "slider") {
         my int $min = FormCodeGen::_hget_int($w, "min", 0);
         my int $max = FormCodeGen::_hget_int($w, "max", 100);
@@ -1390,7 +1787,11 @@ func _build_html_form(scalar $form, int $is_mobile) str {
     $html = $html . "  h2.heading { margin: 0; font-size: 20px; }\n";
     $html = $html . "  p.lbl { margin: 0; font-size: 14px; color: #cbd5e1; }\n";
     $html = $html . "  label.field { display: grid; gap: 6px; font-size: 13px; color: #94a3b8; }\n";
-    $html = $html . "  input[type=text], input[type=password], input[type=number], textarea, select { width: 100%; padding: 10px 12px; border-radius: 8px; border: 1px solid #334155; background: #0f172a; color: #f8fafc; font-size: 14px; }\n";
+    $html = $html . "  input[type=text], input[type=password], input[type=search], input[type=number], input[type=date], input[type=time], textarea, select { width: 100%; padding: 10px 12px; border-radius: 8px; border: 1px solid #334155; background: #0f172a; color: #f8fafc; font-size: 14px; }\n";
+    $html = $html . "  input[type=color] { width: 64px; height: 34px; padding: 2px; border-radius: 6px; border: 1px solid #334155; background: #0f172a; cursor: pointer; }\n";
+    $html = $html . "  .strada-link { color: #60a5fa; text-decoration: underline; font-size: 14px; display: inline-block; }\n";
+    $html = $html . "  .strada-group { border: 1px solid #334155; border-radius: 8px; padding: 10px 12px; color: #cbd5e1; font-size: 13px; margin: 0; }\n";
+    $html = $html . "  .strada-group legend { padding: 0 6px; font-weight: 600; color: #f8fafc; }\n";
     $html = $html . "  .chk-row { display: flex; align-items: center; gap: 8px; font-size: 14px; }\n";
     $html = $html . "  button { padding: 10px 16px; border: 0; border-radius: 8px; font-size: 14px; font-weight: 600; cursor: pointer; background: #334155; color: #f8fafc; }\n";
     $html = $html . "  button.primary { background: #3b82f6; color: #fff; }\n";
@@ -1545,6 +1946,9 @@ func generate_webview(scalar $form, str $strada_ui_dir) str {
     }
     $out = $out . "use WebView;\n";
     $out = $out . "use JSON;\n\n";
+    if ($use_cb == 1) {
+        $out = $out . FormCodeGen::_emit_form_context_pkg("main");
+    }
     $out = $out . "func main() int {\n";
     $out = $out . "    my int \$w = WebView::create(0);\n";
     $out = $out . "    WebView::set_title(\$w, \"" . FormCodeGen::esc_str($title) . "\");\n";
@@ -1574,10 +1978,14 @@ func generate_webview(scalar $form, str $strada_ui_dir) str {
             $out = $out . "        my scalar \$args = JSON::decode(\$req_json);\n";
             $out = $out . "        my scalar \$fields = (defined(\$args) && size(\$args) > 0) ? \$args->[0] : {};\n";
             $out = $out . "        \$state{\"clicks\"} = \$state{\"clicks\"} + 1;\n";
-            $out = $out . "        my scalar \$ctx = { \"webview\" => \$w, \"fields\" => \$fields, \"state\" => \\\%state, \"widget\" => \"" . $wid . "\", \"event\" => \"" . $ev . "\", \"message\" => \"\" };\n";
+            $out = $out . "        my scalar \$ctx = bless({ \"webview\" => \$w, \"fields\" => \$fields, \"state\" => \\\%state, \"widget\" => \"" . $wid . "\", \"event\" => \"" . $ev . "\", \"message\" => \"\" }, \"FormContext\");\n";
             if ($use_cb == 1) {
                 $out = $out . "        \$ctx->{\"get_text\"} = func (str \$id) str { return exists(\$fields, \$id) && defined(\$fields->{\$id}) ? (\"\" . \$fields->{\$id}) : \"\"; };\n";
                 $out = $out . "        \$ctx->{\"set_text\"} = func (str \$id, str \$txt) void { my str \$jid = JSON::encode(\$id); my str \$jv = JSON::encode(\$txt); WebView::eval(\$w, \"var _el=document.getElementById(\" . \$jid . \");if(_el){if('value' in _el && _el.tagName!=='BUTTON' && _el.tagName!=='PROGRESS')_el.value=\" . \$jv . \";else _el.textContent=\" . \$jv . \";}\"); };\n";
+                $out = $out . "        \$ctx->{\"get_checked\"} = func (str \$id) int { return exists(\$fields, \$id) && defined(\$fields->{\$id}) ? int(\$fields->{\$id}) : 0; };\n";
+                $out = $out . "        \$ctx->{\"set_checked\"} = func (str \$id, int \$val) void { my str \$jid = JSON::encode(\$id); WebView::eval(\$w, \"var _el=document.getElementById(\" . \$jid . \");if(_el){_el.checked=\" . (\$val ? \"true\" : \"false\") . \";}\"); };\n";
+                $out = $out . "        \$ctx->{\"get_value\"} = \$ctx->{\"get_text\"};\n";
+                $out = $out . "        \$ctx->{\"set_value\"} = \$ctx->{\"set_text\"};\n";
                 $out = $out . "        \$ctx->{\"alert\"} = func (str \$t, str \$m) void { \$ctx->{\"message\"} = \$t . \": \" . \$m; };\n";
             }
             if (length(trim($handler)) > 0) {
@@ -1626,10 +2034,14 @@ func generate_webview(scalar $form, str $strada_ui_dir) str {
         }
         $out = $out . "    );\n";
         $out = $out . "    WebView::set_menu(\$w, \"" . FormCodeGen::esc_str($title) . "\", \\\@app_menus, func (str \$act) void {\n";
-        $out = $out . "        my scalar \$ctx = { \"webview\" => \$w, \"state\" => \\\%state, \"widget\" => \"menu\", \"event\" => \$act, \"message\" => \"\" };\n";
+        $out = $out . "        my scalar \$ctx = bless({ \"webview\" => \$w, \"state\" => \\\%state, \"widget\" => \"menu\", \"event\" => \$act, \"message\" => \"\" }, \"FormContext\");\n";
         if ($use_cb == 1) {
             $out = $out . "        \$ctx->{\"get_text\"} = func (str \$id) str { return \"\"; };\n";
             $out = $out . "        \$ctx->{\"set_text\"} = func (str \$id, str \$txt) void { my str \$jid = JSON::encode(\$id); my str \$jv = JSON::encode(\$txt); WebView::eval(\$w, \"var _el=document.getElementById(\" . \$jid . \");if(_el){if('value' in _el && _el.tagName!=='BUTTON' && _el.tagName!=='PROGRESS')_el.value=\" . \$jv . \";else _el.textContent=\" . \$jv . \";}\"); };\n";
+            $out = $out . "        \$ctx->{\"get_checked\"} = func (str \$id) int { return 0; };\n";
+            $out = $out . "        \$ctx->{\"set_checked\"} = func (str \$id, int \$val) void { my str \$jid = JSON::encode(\$id); WebView::eval(\$w, \"var _el=document.getElementById(\" . \$jid . \");if(_el){_el.checked=\" . (\$val ? \"true\" : \"false\") . \";}\"); };\n";
+            $out = $out . "        \$ctx->{\"get_value\"} = \$ctx->{\"get_text\"};\n";
+            $out = $out . "        \$ctx->{\"set_value\"} = \$ctx->{\"set_text\"};\n";
             $out = $out . "        \$ctx->{\"alert\"} = func (str \$t, str \$m) void { \$ctx->{\"message\"} = \$t . \": \" . \$m; };\n";
         }
         if (length($dispatch) > 0) {
@@ -1664,6 +2076,9 @@ func generate_mobile(scalar $form, str $strada_ui_dir) str {
     }
     $out = $out . "use MobileBridge;\n";
     $out = $out . "use JSON;\n\n";
+    if ($use_cb == 1) {
+        $out = $out . FormCodeGen::_emit_form_context_pkg("");
+    }
     $out = $out . "package MobileApp;\n\n";
     $out = $out . "our hash \%state = (\"clicks\" => 0);\n\n";
     $out = $out . "func setup() void {\n";
@@ -1686,10 +2101,14 @@ func generate_mobile(scalar $form, str $strada_ui_dir) str {
             $out = $out . "    MobileBridge::register(\"" . $rpc . "\", func (scalar \$args) scalar {\n";
             $out = $out . "        my scalar \$fields = (defined(\$args) && size(\$args) > 0) ? \$args->[0] : {};\n";
             $out = $out . "        \$state{\"clicks\"} = \$state{\"clicks\"} + 1;\n";
-            $out = $out . "        my scalar \$ctx = { \"fields\" => \$fields, \"state\" => \\\%state, \"widget\" => \"" . $wid . "\", \"event\" => \"" . $ev . "\", \"message\" => \"\" };\n";
+            $out = $out . "        my scalar \$ctx = bless({ \"fields\" => \$fields, \"state\" => \\\%state, \"widget\" => \"" . $wid . "\", \"event\" => \"" . $ev . "\", \"message\" => \"\" }, \"FormContext\");\n";
             if ($use_cb == 1) {
                 $out = $out . "        \$ctx->{\"get_text\"} = func (str \$id) str { return exists(\$fields, \$id) && defined(\$fields->{\$id}) ? (\"\" . \$fields->{\$id}) : \"\"; };\n";
                 $out = $out . "        \$ctx->{\"set_text\"} = func (str \$id, str \$txt) void { \$ctx->{\"message\"} = \$txt; };\n";
+                $out = $out . "        \$ctx->{\"get_checked\"} = func (str \$id) int { return exists(\$fields, \$id) && defined(\$fields->{\$id}) ? int(\$fields->{\$id}) : 0; };\n";
+                $out = $out . "        \$ctx->{\"set_checked\"} = func (str \$id, int \$val) void { \$ctx->{\"message\"} = \$val ? \"1\" : \"0\"; };\n";
+                $out = $out . "        \$ctx->{\"get_value\"} = \$ctx->{\"get_text\"};\n";
+                $out = $out . "        \$ctx->{\"set_value\"} = \$ctx->{\"set_text\"};\n";
                 $out = $out . "        \$ctx->{\"alert\"} = func (str \$t, str \$m) void { \$ctx->{\"message\"} = \$t . \": \" . \$m; };\n";
             }
             if (length(trim($handler)) > 0) {
@@ -1714,10 +2133,14 @@ func generate_mobile(scalar $form, str $strada_ui_dir) str {
                 my str $act = FormCodeGen::sanitize_ident(FormCodeGen::_hget_str($it, "action", "act_" . $mi . "_" . $ii), "act_" . $mi . "_" . $ii);
                 my str $handler = FormCodeGen::_hget_str($it, "onClick", "");
                 $out = $out . "    MobileBridge::register(\"menu_" . $act . "\", func (scalar \$args) scalar {\n";
-                $out = $out . "        my scalar \$ctx = { \"state\" => \\\%state, \"widget\" => \"menu\", \"event\" => \"" . FormCodeGen::esc_str($act) . "\", \"message\" => \"\" };\n";
+                $out = $out . "        my scalar \$ctx = bless({ \"state\" => \\\%state, \"widget\" => \"menu\", \"event\" => \"" . FormCodeGen::esc_str($act) . "\", \"message\" => \"\" }, \"FormContext\");\n";
                 if ($use_cb == 1) {
                     $out = $out . "        \$ctx->{\"get_text\"} = func (str \$id) str { return \"\"; };\n";
                     $out = $out . "        \$ctx->{\"set_text\"} = func (str \$id, str \$txt) void { \$ctx->{\"message\"} = \$txt; };\n";
+                    $out = $out . "        \$ctx->{\"get_checked\"} = func (str \$id) int { return 0; };\n";
+                    $out = $out . "        \$ctx->{\"set_checked\"} = func (str \$id, int \$val) void { \$ctx->{\"message\"} = \$val ? \"1\" : \"0\"; };\n";
+                    $out = $out . "        \$ctx->{\"get_value\"} = \$ctx->{\"get_text\"};\n";
+                    $out = $out . "        \$ctx->{\"set_value\"} = \$ctx->{\"set_text\"};\n";
                     $out = $out . "        \$ctx->{\"alert\"} = func (str \$t, str \$m) void { \$ctx->{\"message\"} = \$t . \": \" . \$m; };\n";
                 }
                 if (length(trim($handler)) > 0) {
@@ -1764,9 +2187,9 @@ func _emit_stradagui_widget(scalar $w, int $idx, str $pkg, scalar $all_widgets) 
             $out = $out . "            StradaGUI::alert(\$win, \"" . FormCodeGen::esc_str($text) . "\", \"Clicked! (count: \" . \$state{\"clicks\"} . \")\");\n";
         }
         $out = $out . "        });\n";
-    } elsif ($wtype eq "entry" || $wtype eq "password") {
+    } elsif ($wtype eq "entry" || $wtype eq "password" || $wtype eq "search") {
         my str $lbl = FormCodeGen::_hget_str($w, "label", "");
-        my str $ctor = $wtype eq "password" ? "new_password_entry" : "new_entry";
+        my str $ctor = $wtype eq "password" ? "new_password_entry" : ($wtype eq "search" ? "new_search_entry" : "new_entry");
         if (length($lbl) > 0) {
             $out = $out . "        my int \$row_" . $wid . " = StradaGUI::new_hbox(8);\n";
             $out = $out . "        StradaGUI::box_append(\$row_" . $wid . ", StradaGUI::new_label(\"" . FormCodeGen::esc_str($lbl) . "\"), 0);\n";
@@ -1784,6 +2207,69 @@ func _emit_stradagui_widget(scalar $w, int $idx, str $pkg, scalar $all_widgets) 
             $out = $out . "        StradaGUI::box_append(\$row_" . $wid . ", " . $v . ", 1);\n";
             $target_var = "\$row_" . $wid;
         }
+    } elsif ($wtype eq "calendar") {
+        my str $lbl = FormCodeGen::_hget_str($w, "label", "");
+        my scalar $ymd = FormCodeGen::_parse_ymd($val);
+        if (length($lbl) > 0) {
+            $out = $out . "        my int \$row_" . $wid . " = StradaGUI::new_hbox(8);\n";
+            $out = $out . "        StradaGUI::box_append(\$row_" . $wid . ", StradaGUI::new_label(\"" . FormCodeGen::esc_str($lbl) . "\"), 0);\n";
+        }
+        $out = $out . "        my int " . $v . " = StradaGUI::new_calendar();\n";
+        if ($ymd->{"ok"} == 1) {
+            $out = $out . "        StradaGUI::calendar_set_date(" . $v . ", " . $ymd->{"y"} . ", " . $ymd->{"m"} . ", " . $ymd->{"d"} . ");\n";
+        }
+        if (exists($evs, "onChange")) {
+            my str $ctx = FormCodeGen::_libui_ctx("\$win", $wid, "onChange");
+            $out = $out . "        StradaGUI::calendar_on_changed(" . $v . ", func (int \$c) void {\n" .
+                   FormCodeGen::_emit_action("            ", $evs->{"onChange"}, $pkg, $ctx) . "        });\n";
+        }
+        if (length($lbl) > 0) {
+            $out = $out . "        StradaGUI::box_append(\$row_" . $wid . ", " . $v . ", 1);\n";
+            $target_var = "\$row_" . $wid;
+        }
+    } elsif ($wtype eq "timepicker") {
+        my str $lbl = FormCodeGen::_hget_str($w, "label", "");
+        if (length($lbl) > 0) {
+            $out = $out . "        my int \$row_" . $wid . " = StradaGUI::new_hbox(8);\n";
+            $out = $out . "        StradaGUI::box_append(\$row_" . $wid . ", StradaGUI::new_label(\"" . FormCodeGen::esc_str($lbl) . "\"), 0);\n";
+        }
+        $out = $out . "        my int " . $v . " = StradaGUI::new_time_picker();\n";
+        if (exists($evs, "onChange")) {
+            my str $ctx = FormCodeGen::_libui_ctx("\$win", $wid, "onChange");
+            $out = $out . "        StradaGUI::time_picker_on_changed(" . $v . ", func (int \$t) void {\n" .
+                   FormCodeGen::_emit_action("            ", $evs->{"onChange"}, $pkg, $ctx) . "        });\n";
+        }
+        if (length($lbl) > 0) {
+            $out = $out . "        StradaGUI::box_append(\$row_" . $wid . ", " . $v . ", 1);\n";
+            $target_var = "\$row_" . $wid;
+        }
+    } elsif ($wtype eq "colorpicker") {
+        my str $lbl = FormCodeGen::_hget_str($w, "label", "");
+        my scalar $rgb = FormCodeGen::_hex_to_rgb($val);
+        if (length($lbl) > 0) {
+            $out = $out . "        my int \$row_" . $wid . " = StradaGUI::new_hbox(8);\n";
+            $out = $out . "        StradaGUI::box_append(\$row_" . $wid . ", StradaGUI::new_label(\"" . FormCodeGen::esc_str($lbl) . "\"), 0);\n";
+        }
+        $out = $out . "        my int " . $v . " = StradaGUI::new_color_picker();\n";
+        if ($rgb->{"ok"} == 1) {
+            $out = $out . "        StradaGUI::color_picker_set_rgb(" . $v . ", " . $rgb->{"r"} . ", " . $rgb->{"g"} . ", " . $rgb->{"b"} . ");\n";
+        }
+        if (exists($evs, "onChange")) {
+            my str $ctx = FormCodeGen::_libui_ctx("\$win", $wid, "onChange");
+            $out = $out . "        StradaGUI::color_picker_on_changed(" . $v . ", func (int \$c) void {\n" .
+                   FormCodeGen::_emit_action("            ", $evs->{"onChange"}, $pkg, $ctx) . "        });\n";
+        }
+        if (length($lbl) > 0) {
+            $out = $out . "        StradaGUI::box_append(\$row_" . $wid . ", " . $v . ", 1);\n";
+            $target_var = "\$row_" . $wid;
+        }
+    } elsif ($wtype eq "link") {
+        my str $url = FormCodeGen::_hget_str($w, "url", "https://strada-lang.github.io");
+        $out = $out . "        my int " . $v . " = StradaGUI::new_link(\"" . FormCodeGen::esc_str($url) . "\", \"" . FormCodeGen::esc_str($text) . "\");\n";
+    } elsif ($wtype eq "group") {
+        my str $gbody = FormCodeGen::_hget_str($w, "content", "Group panel");
+        $out = $out . "        my int " . $v . " = StradaGUI::new_group(\"" . FormCodeGen::esc_str($text) . "\");\n";
+        $out = $out . "        StradaGUI::group_set_child(" . $v . ", StradaGUI::new_label(\"" . FormCodeGen::esc_str($gbody) . "\"));\n";
     } elsif ($wtype eq "textarea") {
         $out = $out . "        my int " . $v . " = StradaGUI::new_textarea();\n";
         if (length($val) > 0) {
@@ -1912,6 +2398,12 @@ func _emit_stradagui_widget(scalar $w, int $idx, str $pkg, scalar $all_widgets) 
 
     $out = $out . "        \$widgets{\"" . $wid . "\"} = " . $v . ";\n";
     $out = $out . "        \$wtypes{\"" . $wid . "\"} = \"" . $wtype . "\";\n";
+    my scalar $ty = FormCodeGen::_typography_info($w);
+    if ($ty->{"has_any"} == 1 && ($wtype eq "label" || $wtype eq "button" || $wtype eq "entry" || $wtype eq "password" || $wtype eq "search" || $wtype eq "textarea" || $wtype eq "checkbox" || $wtype eq "switch" || $wtype eq "link")) {
+        $out = $out . "        StradaGUI::widget_set_text_style(" . $v . ", \"" . FormCodeGen::esc_str($ty->{"family"}) . "\", " .
+               $ty->{"size"} . ", " . $ty->{"bold"} . ", " . $ty->{"italic"} . ", " .
+               $ty->{"r"} . ", " . $ty->{"g"} . ", " . $ty->{"b"} . ", " . $ty->{"use_color"} . ", " . $ty->{"align_int"} . ");\n";
+    }
     return { "code" => $out, "target_var" => $target_var, "expand" => $expand };
 }
 
@@ -1940,6 +2432,9 @@ func generate_stradagui(scalar $form, str $strada_ui_dir, str $backend) str {
         $out = $out . "use " . $pkg . ";\n";
     }
     $out = $out . "use StradaGUI;\n\n";
+    if ($use_cb == 1) {
+        $out = $out . FormCodeGen::_emit_form_context_pkg("main");
+    }
     $out = $out . "func main() int {\n";
     $out = $out . "    return StradaGUI::run_app(\"org.strada." . $name . "\", \"" . FormCodeGen::esc_str($title) . "\", " .
            $width . ", " . $height . ", func (int \$win) void {\n";
@@ -1952,8 +2447,8 @@ func generate_stradagui(scalar $form, str $strada_ui_dir, str $backend) str {
         $out = $out . "            my int \$hw = \$widgets{\$id};\n";
         $out = $out . "            my str \$tp = \"\" . (\$wtypes{\$id} // \"\");\n";
         $out = $out . "            if (\$tp eq \"label\") { return StradaGUI::label_get_text(\$hw); }\n";
-        $out = $out . "            if (\$tp eq \"button\") { return StradaGUI::button_get_text(\$hw); }\n";
-        $out = $out . "            if (\$tp eq \"entry\" || \$tp eq \"password\") { return StradaGUI::entry_get_text(\$hw); }\n";
+        $out = $out . "            if (\$tp eq \"button\" || \$tp eq \"link\") { return StradaGUI::button_get_text(\$hw); }\n";
+        $out = $out . "            if (\$tp eq \"entry\" || \$tp eq \"password\" || \$tp eq \"search\") { return StradaGUI::entry_get_text(\$hw); }\n";
         $out = $out . "            if (\$tp eq \"textarea\") { return StradaGUI::textarea_get_text(\$hw); }\n";
         $out = $out . "            return \"\";\n";
         $out = $out . "        };\n";
@@ -1962,9 +2457,37 @@ func generate_stradagui(scalar $form, str $strada_ui_dir, str $backend) str {
         $out = $out . "            my int \$hw = \$widgets{\$id};\n";
         $out = $out . "            my str \$tp = \"\" . (\$wtypes{\$id} // \"\");\n";
         $out = $out . "            if (\$tp eq \"label\") { StradaGUI::label_set_text(\$hw, \$txt); }\n";
-        $out = $out . "            elsif (\$tp eq \"button\") { StradaGUI::button_set_text(\$hw, \$txt); }\n";
-        $out = $out . "            elsif (\$tp eq \"entry\" || \$tp eq \"password\") { StradaGUI::entry_set_text(\$hw, \$txt); }\n";
+        $out = $out . "            elsif (\$tp eq \"button\" || \$tp eq \"link\") { StradaGUI::button_set_text(\$hw, \$txt); }\n";
+        $out = $out . "            elsif (\$tp eq \"entry\" || \$tp eq \"password\" || \$tp eq \"search\") { StradaGUI::entry_set_text(\$hw, \$txt); }\n";
         $out = $out . "            elsif (\$tp eq \"textarea\") { StradaGUI::textarea_set_text(\$hw, \$txt); }\n";
+        $out = $out . "        };\n";
+        $out = $out . "        my scalar \$fn_get_checked = func (str \$id) int {\n";
+        $out = $out . "            if (!exists(\\%widgets, \$id)) { return 0; }\n";
+        $out = $out . "            return StradaGUI::checkbox_get_checked(\$widgets{\$id});\n";
+        $out = $out . "        };\n";
+        $out = $out . "        my scalar \$fn_set_checked = func (str \$id, int \$val) void {\n";
+        $out = $out . "            if (!exists(\\%widgets, \$id)) { return; }\n";
+        $out = $out . "            StradaGUI::checkbox_set_checked(\$widgets{\$id}, \$val ? 1 : 0);\n";
+        $out = $out . "        };\n";
+        $out = $out . "        my scalar \$fn_get_value = func (str \$id) str {\n";
+        $out = $out . "            if (!exists(\\%widgets, \$id)) { return \"\"; }\n";
+        $out = $out . "            my int \$hw = \$widgets{\$id};\n";
+        $out = $out . "            my str \$tp = \"\" . (\$wtypes{\$id} // \"\");\n";
+        $out = $out . "            if (\$tp eq \"slider\") { return \"\" . StradaGUI::slider_get_value(\$hw); }\n";
+        $out = $out . "            if (\$tp eq \"spinbox\") { return \"\" . StradaGUI::spinbox_get_value(\$hw); }\n";
+        $out = $out . "            if (\$tp eq \"progress\") { return \"\" . StradaGUI::progress_get_value(\$hw); }\n";
+        $out = $out . "            if (\$tp eq \"calendar\") { return StradaGUI::calendar_get_date(\$hw); }\n";
+        $out = $out . "            if (\$tp eq \"colorpicker\") { return StradaGUI::color_picker_get_hex(\$hw); }\n";
+        $out = $out . "            return \$fn_get_text->(\$id);\n";
+        $out = $out . "        };\n";
+        $out = $out . "        my scalar \$fn_set_value = func (str \$id, str \$val) void {\n";
+        $out = $out . "            if (!exists(\\%widgets, \$id)) { return; }\n";
+        $out = $out . "            my int \$hw = \$widgets{\$id};\n";
+        $out = $out . "            my str \$tp = \"\" . (\$wtypes{\$id} // \"\");\n";
+        $out = $out . "            if (\$tp eq \"slider\") { StradaGUI::slider_set_value(\$hw, int(\$val)); }\n";
+        $out = $out . "            elsif (\$tp eq \"spinbox\") { StradaGUI::spinbox_set_value(\$hw, int(\$val)); }\n";
+        $out = $out . "            elsif (\$tp eq \"progress\") { StradaGUI::progress_set_value(\$hw, int(\$val)); }\n";
+        $out = $out . "            else { \$fn_set_text->(\$id, \$val); }\n";
         $out = $out . "        };\n";
         $out = $out . "        my scalar \$fn_alert = func (str \$t, str \$m) void {\n";
         $out = $out . "            StradaGUI::alert(\$win, \$t, \$m);\n";

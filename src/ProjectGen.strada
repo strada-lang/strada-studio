@@ -34,12 +34,10 @@ func _starter_form(str $name, str $engine) scalar {
 func _starter_handlers(str $pkg) str {
     return FormHandlers::default_content($pkg) . "\n" .
         "func on_btn_submit_onClick(scalar \$ctx) void {\n" .
-        "    my scalar \$get = \$ctx->{\"get_text\"};\n" .
-        "    my scalar \$set = \$ctx->{\"set_text\"};\n" .
-        "    my str \$name = \$get->(\"ent_name\");\n" .
+        "    my str \$name = \$ctx->get_text(\"ent_name\");\n" .
         "    if (length(\$name) == 0) { \$name = \"Strada\"; }\n" .
-        "    \$set->(\"lbl_title\", \"Hello, \" . \$name . \"!\");\n" .
-        "    \$ctx->{\"alert\"}->(\"Submitted\", \"Welcome, \" . \$name . \"!\");\n" .
+        "    \$ctx->set_text(\"lbl_title\", \"Hello, \" . \$name . \"!\");\n" .
+        "    \$ctx->alert(\"Submitted\", \"Welcome, \" . \$name . \"!\");\n" .
         "    say(\"Run Action clicked: \" . \$name);\n" .
         "}\n";
 }

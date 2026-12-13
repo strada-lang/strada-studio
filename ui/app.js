@@ -1605,11 +1605,19 @@
       }
       return;
     }
-    const info = await window.code_hover(sym);
+    let lookupSym = sym;
+    let arrowStart = pos;
+    while (arrowStart > 0 && /[A-Za-z0-9_:]/.test(ta.value[arrowStart - 1])) arrowStart--;
+    const preArrow = ta.value.slice(0, arrowStart).match(/(\$[A-Za-z_][A-Za-z0-9_]*)->$/);
+    if (preArrow && !sym.includes("::")) {
+      const infCls = inferVarClass(ta.value, preArrow[1], tab);
+      if (infCls) lookupSym = infCls + "::" + sym;
+    }
+    const info = await window.code_hover(lookupSym);
     if (info && info.found) {
       $("hint-banner").textContent = info.label + (info.signature ? "  " + info.signature : "") + (info.doc ? " — " + info.doc : "");
     } else {
-      const wsMatch = (state.wsSymbols || []).find((s) => s.fqname === sym || s.name === sym);
+      const wsMatch = (state.wsSymbols || []).find((s) => s.fqname === lookupSym || s.fqname === sym || s.name === sym);
       if (wsMatch) {
         $("hint-banner").textContent = (wsMatch.signature || wsMatch.fqname) + " — " + (wsMatch.rel || "") + ":" + wsMatch.line;
       } else {
@@ -1680,6 +1688,84 @@
     return out;
   }
 
+  function inferVarClass(text, varName, tab) {
+    if (!varName) return "";
+    if (varName === "$ctx") return "FormContext";
+    const escVar = varName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const declRe = new RegExp("\\b(?:my|our|has(?:\\s+(?:ro|rw))?)\\s+([A-Z][A-Za-z0-9_:]*)\\s+" + escVar + "\\b");
+    const dm = String(text || "").match(declRe);
+    if (dm && dm[1]) return dm[1];
+    const newRe = new RegExp(escVar + "\\s*=\\s*([A-Z][A-Za-z0-9_:]*)::new\\b");
+    const nm = String(text || "").match(newRe);
+    if (nm && nm[1]) return nm[1];
+    const blessRe = new RegExp(escVar + "\\s*=\\s*bless\\s*\\([^,]+,\\s*\"([A-Z][A-Za-z0-9_:]*)\"");
+    const bm = String(text || "").match(blessRe);
+    if (bm && bm[1]) return bm[1];
+    if (tab && tab.path && tab.path.endsWith("Handlers.strada")) {
+      const hRe = new RegExp("func\\s+on_[A-Za-z0-9_]+\\s*\\(\\s*scalar\\s+" + escVar + "\\b");
+      if (hRe.test(String(text || ""))) return "FormContext";
+    }
+    return "";
+  }
+
+  function collectClassMethods(clsName, text) {
+    if (!clsName) return [];
+    const prefix = clsName + "::";
+    const out = [];
+    const seen = new Set();
+
+    (state.info.completions || []).forEach((c) => {
+      if (!c || !c.label || !c.label.startsWith(prefix)) return;
+      const mname = c.label.slice(prefix.length);
+      if (seen.has(mname)) return;
+      seen.add(mname);
+      const isZero = c.insert && c.insert.endsWith("()");
+      out.push({
+        label: mname,
+        kind: c.kind || "method",
+        detail: c.detail || (clsName + "::" + mname + "()"),
+        doc: c.doc || "",
+        insert: c.insert && !c.insert.startsWith(prefix) ? c.insert : (mname + (isZero ? "()" : "("))
+      });
+    });
+
+    (state.wsSymbols || []).forEach((s) => {
+      const fq = s.fqname || "";
+      if (!fq.startsWith(prefix) || s.kind !== "func") return;
+      const mname = fq.slice(prefix.length);
+      if (seen.has(mname)) return;
+      seen.add(mname);
+      out.push({
+        label: mname,
+        kind: "method",
+        detail: s.signature || (fq + "()"),
+        doc: (s.rel || "") + ":" + (s.line || 1),
+        insert: mname + "("
+      });
+    });
+
+    const lines = String(text || "").split("\n");
+    let curPkg = "";
+    for (let i = 0; i < lines.length; i++) {
+      const ln = lines[i];
+      const pm = ln.match(/^\s*package\s+([A-Za-z_][A-Za-z0-9_:]*)\s*;/);
+      if (pm) { curPkg = pm[1]; continue; }
+      if (curPkg !== clsName) continue;
+      const fm = ln.match(/^\s*(?:async\s+|extern\s+|private\s+)?(?:func|fn)\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(([^)]*)\)\s*([A-Za-z0-9_<>:]*)/);
+      if (fm && !seen.has(fm[1])) {
+        seen.add(fm[1]);
+        out.push({
+          label: fm[1],
+          kind: "method",
+          detail: clsName + "::" + fm[1] + "(" + fm[2].trim() + ") " + (fm[3] || "void"),
+          doc: "Defined on line " + (i + 1),
+          insert: fm[1] + "("
+        });
+      }
+    }
+    return out;
+  }
+
   function getWordPrefixBeforeCursor() {
     const ta = $("code-input");
     const pos = ta.selectionStart || 0;
@@ -1702,6 +1788,81 @@
       closeAutocomplete();
       return;
     }
+    const ta = $("code-input");
+    const pos = ta.selectionStart || 0;
+    const beforeCursor = ta.value.slice(0, pos);
+
+    // 1. Widget-ID autocomplete inside $ctx->get_text("..."), set_text(", get_checked(", set_checked(", get_value(", set_value(", handle("
+    const widM = beforeCursor.match(/(\$[A-Za-z_][A-Za-z0-9_]*)->(get_text|set_text|get_checked|set_checked|get_value|set_value|handle)\(\s*"([A-Za-z0-9_]*)$/);
+    if (widM && state.vbContext && state.vbContext.formObj && Array.isArray(state.vbContext.formObj.widgets)) {
+      const partial = widM[3] || "";
+      const qWid = partial.toLowerCase();
+      const widStart = pos - partial.length;
+      const widMatches = [];
+      state.vbContext.formObj.widgets.forEach((w) => {
+        if (!w || !w.id) return;
+        const idStr = String(w.id);
+        const lcId = idStr.toLowerCase();
+        if (qWid && !lcId.includes(qWid)) return;
+        const caption = w.text || w.label || w.placeholder || "";
+        widMatches.push({
+          rank: !qWid ? 0 : (lcId.startsWith(qWid) ? 0 : 1),
+          item: {
+            label: idStr,
+            kind: "widget",
+            detail: String(w.type || "widget") + (caption ? (" — " + String(caption)) : ""),
+            doc: "Form widget in " + (state.vbContext.formObj.name || "MainForm"),
+            insert: idStr
+          }
+        });
+      });
+      widMatches.sort((a, b) => a.rank - b.rank || a.item.label.localeCompare(b.item.label));
+      if (widMatches.length > 0) {
+        state.ac = { open: true, items: widMatches.slice(0, 14).map((m) => m.item), sel: 0, start: widStart, end: pos };
+        renderAutocomplete();
+        return;
+      }
+    }
+
+    // 2. Smart OOP method completion after $obj->
+    const arrowM = beforeCursor.match(/(\$[A-Za-z_][A-Za-z0-9_]*)->([A-Za-z0-9_]*)$/);
+    if (arrowM) {
+      const varName = arrowM[1];
+      const partial = arrowM[2] || "";
+      const qMeth = partial.toLowerCase();
+      const mStart = pos - partial.length;
+      const clsName = inferVarClass(ta.value, varName, tab);
+      let candidates = clsName ? collectClassMethods(clsName, ta.value) : [];
+      if (candidates.length === 0 && !clsName) {
+        if (tab.path.endsWith("Handlers.strada")) {
+          candidates = collectClassMethods("FormContext", ta.value);
+        } else {
+          candidates = (state.info.completions || []).filter((c) => c.kind === "method").map((c) => {
+            const parts = String(c.label || "").split("::");
+            const m = parts[parts.length - 1];
+            return { label: m, kind: "method", detail: c.detail || c.label, doc: c.doc || "", insert: c.insert || (m + "(") };
+          });
+        }
+      }
+      const scoredMethods = [];
+      candidates.forEach((m) => {
+        const lcM = String(m.label || "").toLowerCase();
+        let rank = -1;
+        if (!qMeth) rank = 0;
+        else if (lcM.startsWith(qMeth)) rank = 0;
+        else if (lcM.includes(qMeth)) rank = 1;
+        if (rank >= 0) scoredMethods.push({ rank, item: m });
+      });
+      scoredMethods.sort((a, b) => a.rank - b.rank || a.item.label.localeCompare(b.item.label));
+      if (scoredMethods.length > 0) {
+        state.ac = { open: true, items: scoredMethods.slice(0, 14).map((s) => s.item), sel: 0, start: mStart, end: pos };
+        renderAutocomplete();
+        return;
+      }
+      closeAutocomplete();
+      return;
+    }
+
     const { prefix, start, end } = getWordPrefixBeforeCursor();
     const isSigilStart = /^[\$@%]/.test(prefix);
     if (!force && prefix.length < 2 && !prefix.endsWith("::") && !isSigilStart) {
@@ -1709,7 +1870,7 @@
       return;
     }
     const q = prefix.toLowerCase();
-    const locals = extractLocalSymbols($("code-input").value);
+    const locals = extractLocalSymbols(ta.value);
     const wsItems = (state.wsSymbols || []).map((s) => ({
       label: s.fqname || s.name,
       kind: "ws-" + (s.kind || "sym"),
@@ -1830,11 +1991,22 @@
     const fnName = text.slice(startFn, endFn);
     if (!fnName) { closeSignatureHelp(); return; }
 
-    const locals = extractLocalSymbols(text);
-    const wsMatch = (state.wsSymbols || []).find((s) => (s.fqname === fnName || s.name === fnName) && s.kind === "func");
-    const match = locals.find((c) => c.label === fnName && c.kind === "local-fn") ||
-                  (wsMatch ? { label: wsMatch.fqname, detail: wsMatch.signature, doc: (wsMatch.rel || "") + ":" + (wsMatch.line || 1) } : null) ||
-                  (state.info.completions || []).find((c) => c.label === fnName);
+    let match = null;
+    const arrowBeforeParen = text.slice(0, startFn).match(/(\$[A-Za-z_][A-Za-z0-9_]*)->$/);
+    if (arrowBeforeParen) {
+      const clsName = inferVarClass(text, arrowBeforeParen[1], tab);
+      if (clsName) {
+        const clsMeths = collectClassMethods(clsName, text);
+        match = clsMeths.find((m) => m.label === fnName) || null;
+      }
+    }
+    if (!match) {
+      const locals = extractLocalSymbols(text);
+      const wsMatch = (state.wsSymbols || []).find((s) => (s.fqname === fnName || s.name === fnName) && s.kind === "func");
+      match = locals.find((c) => c.label === fnName && c.kind === "local-fn") ||
+              (wsMatch ? { label: wsMatch.fqname, detail: wsMatch.signature, doc: (wsMatch.rel || "") + ":" + (wsMatch.line || 1) } : null) ||
+              (state.info.completions || []).find((c) => c.label === fnName);
+    }
     if (!match || !match.detail || match.detail.indexOf("(") < 0) {
       closeSignatureHelp();
       return;
@@ -4790,6 +4962,7 @@
           const caret = pos + 1 + sel.length;
           ta.setSelectionRange(caret, caret);
           handleCodeChanged("programmatic");
+          maybeOpenAutocomplete(false);
           updateSignatureHelp();
         }
       }

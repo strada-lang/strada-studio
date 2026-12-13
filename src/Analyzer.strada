@@ -121,6 +121,12 @@ func completions() scalar {
     push(@c, Analyzer::_entry("libui::new_checkbox", "ui", "libui::new_checkbox(str $text) int", "Create a checkbox control.", "libui::new_checkbox("));
     push(@c, Analyzer::_entry("libui::new_slider", "ui", "libui::new_slider(int $min, int $max) int", "Create an integer slider.", "libui::new_slider(0, 100)"));
     push(@c, Analyzer::_entry("libui::new_combobox", "ui", "libui::new_combobox() int", "Create a dropdown selector.", "libui::new_combobox()"));
+    push(@c, Analyzer::_entry("libui::new_date_picker", "ui", "libui::new_date_picker() int", "Create a native calendar / date picker control.", "libui::new_date_picker()"));
+    push(@c, Analyzer::_entry("libui::new_time_picker", "ui", "libui::new_time_picker() int", "Create a native time picker control.", "libui::new_time_picker()"));
+    push(@c, Analyzer::_entry("libui::new_color_button", "ui", "libui::new_color_button() int", "Create a native color swatch / picker button.", "libui::new_color_button()"));
+    push(@c, Analyzer::_entry("libui::new_search_entry", "ui", "libui::new_search_entry() int", "Create a search field with native search icon.", "libui::new_search_entry()"));
+    push(@c, Analyzer::_entry("libui::new_group", "ui", "libui::new_group(str $title) int", "Create a titled group box container.", "libui::new_group(\"Options\")"));
+    push(@c, Analyzer::_entry("libui::control_set_text_style", "ui", "libui::control_set_text_style(int $c, str $family, num $size, int $bold, int $italic, num $r, num $g, num $b, int $use_color, int $align) void", "Apply font family/size/bold/italic, RGB color, and alignment on macOS Cocoa.", "libui::control_set_text_style("));
     push(@c, Analyzer::_entry("libui::new_tab", "ui", "libui::new_tab() int", "Create a native tabbed notebook container.", "libui::new_tab()"));
     push(@c, Analyzer::_entry("libui::tab_append", "ui", "libui::tab_append(int $tab, str $title, int $child) void", "Append a page to a libui tab container.", "libui::tab_append("));
     push(@c, Analyzer::_entry("libui::new_grid", "ui", "libui::new_grid() int", "Create a 2D native layout grid.", "libui::new_grid()"));
@@ -178,6 +184,14 @@ func completions() scalar {
     push(@c, Analyzer::_entry("gtk4::table_set_cell", "ui", "gtk4::table_set_cell(int $t, int $row, int $col, str $val) void", "Update a cell in a gtk4 table.", "gtk4::table_set_cell("));
     push(@c, Analyzer::_entry("gtk4::table_get_cell", "ui", "gtk4::table_get_cell(int $t, int $row, int $col) str", "Read a cell value from a gtk4 table.", "gtk4::table_get_cell("));
     push(@c, Analyzer::_entry("gtk4::table_on_row_selected", "ui", "gtk4::table_on_row_selected(int $t, scalar $cb) int", "Handle row selection: func (int $t, int $row) void", "gtk4::table_on_row_selected("));
+    push(@c, Analyzer::_entry("gtk4::calendar_new", "ui", "gtk4::calendar_new() int", "Create a native GtkCalendar date selector.", "gtk4::calendar_new()"));
+    push(@c, Analyzer::_entry("gtk4::calendar_get_date", "ui", "gtk4::calendar_get_date(int $cal) str", "Return selected calendar date formatted as YYYY-MM-DD.", "gtk4::calendar_get_date("));
+    push(@c, Analyzer::_entry("gtk4::calendar_select_date", "ui", "gtk4::calendar_select_date(int $cal, int $y, int $m, int $d) void", "Select year/month/day on a GtkCalendar.", "gtk4::calendar_select_date("));
+    push(@c, Analyzer::_entry("gtk4::color_button_new", "ui", "gtk4::color_button_new() int", "Create a GTK 4 color dialog button.", "gtk4::color_button_new()"));
+    push(@c, Analyzer::_entry("gtk4::color_button_get_hex", "ui", "gtk4::color_button_get_hex(int $btn) str", "Read chosen color as #rrggbb hex.", "gtk4::color_button_get_hex("));
+    push(@c, Analyzer::_entry("gtk4::search_entry_new", "ui", "gtk4::search_entry_new() int", "Create a GTK 4 GtkSearchEntry.", "gtk4::search_entry_new()"));
+    push(@c, Analyzer::_entry("gtk4::link_button_new", "ui", "gtk4::link_button_new(str $uri, str $label) int", "Create a clickable hyperlink button.", "gtk4::link_button_new("));
+    push(@c, Analyzer::_entry("gtk4::frame_new", "ui", "gtk4::frame_new(str $label) int", "Create a bordered titled GtkFrame group box.", "gtk4::frame_new("));
 
     # StradaGUI (swappable backend UI)
     push(@c, Analyzer::_entry("StradaGUI::backend", "ui", "StradaGUI::backend() str", "Return the active backend name (\"libui\" or \"gtk4\").", "StradaGUI::backend()"));
@@ -197,8 +211,29 @@ func completions() scalar {
     push(@c, Analyzer::_entry("StradaGUI::new_button", "ui", "StradaGUI::new_button(str $text) int", "Create a portable push button.", "StradaGUI::new_button("));
     push(@c, Analyzer::_entry("StradaGUI::button_on_click", "ui", "StradaGUI::button_on_click(int $b, scalar $cb) void", "Handle button click event.", "StradaGUI::button_on_click("));
     push(@c, Analyzer::_entry("StradaGUI::new_entry", "ui", "StradaGUI::new_entry() int", "Create a portable single-line text entry.", "StradaGUI::new_entry()"));
+    push(@c, Analyzer::_entry("StradaGUI::new_calendar", "ui", "StradaGUI::new_calendar() int", "Create a portable calendar / date picker.", "StradaGUI::new_calendar()"));
+    push(@c, Analyzer::_entry("StradaGUI::new_time_picker", "ui", "StradaGUI::new_time_picker() int", "Create a portable time picker.", "StradaGUI::new_time_picker()"));
+    push(@c, Analyzer::_entry("StradaGUI::new_color_picker", "ui", "StradaGUI::new_color_picker() int", "Create a portable color picker button.", "StradaGUI::new_color_picker()"));
+    push(@c, Analyzer::_entry("StradaGUI::new_search_entry", "ui", "StradaGUI::new_search_entry() int", "Create a portable search input.", "StradaGUI::new_search_entry()"));
+    push(@c, Analyzer::_entry("StradaGUI::new_link", "ui", "StradaGUI::new_link(str $uri, str $label) int", "Create a portable clickable link.", "StradaGUI::new_link("));
+    push(@c, Analyzer::_entry("StradaGUI::new_group", "ui", "StradaGUI::new_group(str $title) int", "Create a portable titled group box.", "StradaGUI::new_group("));
+    push(@c, Analyzer::_entry("StradaGUI::widget_set_text_style", "ui", "StradaGUI::widget_set_text_style(int $w, str $family, num $size, int $bold, int $italic, num $r, num $g, num $b, int $use_color, int $align) void", "Apply font style, color, and alignment across backends.", "StradaGUI::widget_set_text_style("));
     push(@c, Analyzer::_entry("StradaGUI::alert", "ui", "StradaGUI::alert(int $win, str $title, str $msg) void", "Display a native alert dialog.", "StradaGUI::alert("));
     push(@c, Analyzer::_entry("StradaGUI::quit", "ui", "StradaGUI::quit() void", "Exit the StradaGUI event loop cleanly.", "StradaGUI::quit();"));
+
+    # FormContext ($ctx->...) OOP methods for form event handlers
+    push(@c, Analyzer::_entry("FormContext::get_text", "method", "FormContext::get_text(str $id) str", "Read text from a label, button, entry, search, or textarea by widget ID.", "get_text("));
+    push(@c, Analyzer::_entry("FormContext::set_text", "method", "FormContext::set_text(str $id, str $text) void", "Update text on a label, button, entry, search, or textarea by widget ID.", "set_text("));
+    push(@c, Analyzer::_entry("FormContext::get_checked", "method", "FormContext::get_checked(str $id) int", "Read checkbox or switch checked state (1 or 0) by widget ID.", "get_checked("));
+    push(@c, Analyzer::_entry("FormContext::set_checked", "method", "FormContext::set_checked(str $id, int $val) void", "Set checkbox or switch checked state (1 or 0) by widget ID.", "set_checked("));
+    push(@c, Analyzer::_entry("FormContext::get_value", "method", "FormContext::get_value(str $id) str", "Read value from slider, spinbox, progress, calendar (YYYY-MM-DD), colorpicker (#rrggbb), or text widget.", "get_value("));
+    push(@c, Analyzer::_entry("FormContext::set_value", "method", "FormContext::set_value(str $id, str $val) void", "Set numeric/string value on slider, spinbox, progress, or text widget.", "set_value("));
+    push(@c, Analyzer::_entry("FormContext::alert", "method", "FormContext::alert(str $title, str $msg) void", "Show a native modal alert dialog (or toast message in WebView/Mobile).", "alert("));
+    push(@c, Analyzer::_entry("FormContext::state_get", "method", "FormContext::state_get(str $key) scalar", "Read a persistent value from the form shared %state hash.", "state_get("));
+    push(@c, Analyzer::_entry("FormContext::state_set", "method", "FormContext::state_set(str $key, scalar $val) void", "Store a persistent value into the form shared %state hash.", "state_set("));
+    push(@c, Analyzer::_entry("FormContext::widget", "method", "FormContext::widget() str", "Return the widget ID that triggered this handler event.", "widget()"));
+    push(@c, Analyzer::_entry("FormContext::event", "method", "FormContext::event() str", "Return the event name (e.g. onClick, onChange) that triggered this handler.", "event()"));
+    push(@c, Analyzer::_entry("FormContext::handle", "method", "FormContext::handle(str $id) int", "Return the underlying native toolkit handle (uiControl*/GtkWidget*) for widget ID.", "handle("));
 
     # WebView
     push(@c, Analyzer::_entry("WebView::create", "ui", "WebView::create(int $debug) int", "Create a native WebView window (debug=1 enables DevTools).", "WebView::create(1)"));

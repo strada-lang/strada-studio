@@ -264,7 +264,7 @@ func main(int $argc, array @argv) int {
             my scalar $hread = Workspace::read_file($pr->{"handlers_file"});
             my str $hsrc = "" . ($hread->{"content"} // "");
             ok(index($hsrc, "func on_btn_submit_onClick(scalar \$ctx) void") >= 0 &&
-               index($hsrc, "\$ctx->{\"alert\"}->(") >= 0,
+               index($hsrc, "\$ctx->alert(") >= 0,
                "ProjectGen " . $tpl . " wires active Run Action handler");
             ok(index($hsrc, "on_btn_go_onClick") < 0,
                "ProjectGen " . $tpl . " omits dead on_btn_go_onClick handler");
@@ -598,6 +598,108 @@ func main(int $argc, array @argv) int {
             say("# NestForm check failure (" . $ne . "): " . $nchk->{"raw"});
         }
         ok($nchk->{"ok"} == 1 && index($nc, "btn_save_tab") >= 0, "Nested tab child widgets (" . $ne . ") compile & pass strada --check");
+    }
+
+    /* 15. OOP FormContext Dispatch, New Widgets (calendar/timepicker/colorpicker/search/link/group) & Typography */
+    my str $rich_dir = $tmp_ws . "/rich_ws";
+    Workspace::create_dir($rich_dir);
+    my scalar $rich_form = {
+        "name" => "RichForm", "title" => "Rich Widgets & Typography", "engine" => "libui", "layout" => "vertical",
+        "widgets" => [
+            { "id" => "lbl_hdr", "type" => "label", "text" => "Styled Title", "fontSize" => 20, "fontFamily" => "serif", "fontWeight" => "bold", "fontItalic" => 1, "textColor" => "#ff5500", "textAlign" => "center" },
+            { "id" => "srch_q", "type" => "search", "label" => "Search", "placeholder" => "Find...", "value" => "strada" },
+            { "id" => "cal_d", "type" => "calendar", "label" => "Date", "value" => "2026-06-15" },
+            { "id" => "tm_p", "type" => "timepicker", "label" => "Time", "value" => "14:30" },
+            { "id" => "col_p", "type" => "colorpicker", "label" => "Accent", "value" => "#3b82f6" },
+            { "id" => "lnk_doc", "type" => "link", "text" => "Strada Docs", "url" => "https://strada-lang.github.io" },
+            { "id" => "grp_box", "type" => "group", "text" => "Details", "content" => "Inside group" },
+            { "id" => "chk_flag", "type" => "checkbox", "text" => "Enabled", "checked" => 1 },
+            { "id" => "sld_val", "type" => "slider", "label" => "Level", "min" => 0, "max" => 100, "value" => 40 },
+            { "id" => "btn_run", "type" => "button", "text" => "Apply", "fontSize" => 15, "fontWeight" => "bold", "events" => { "onClick" => "on_btn_run_onClick" } }
+        ]
+    };
+    my str $rich_fjson = $rich_dir . "/RichForm.sform.json";
+    my str $rich_hcode = FormHandlers::default_content("RichFormHandlers") . "\n" .
+        "func on_btn_run_onClick(scalar \$ctx) void {\n" .
+        "    my str \$q = \$ctx->get_text(\"srch_q\");\n" .
+        "    my int \$chk = \$ctx->get_checked(\"chk_flag\");\n" .
+        "    my str \$dt = \$ctx->get_value(\"cal_d\");\n" .
+        "    my str \$wid = \$ctx->widget();\n" .
+        "    my str \$evn = \$ctx->event();\n" .
+        "    my int \$h = \$ctx->handle(\"lbl_hdr\");\n" .
+        "    \$ctx->state_set(\"last_q\", \$q);\n" .
+        "    my scalar \$sq = \$ctx->state_get(\"last_q\");\n" .
+        "    \$ctx->set_checked(\"chk_flag\", \$chk ? 0 : 1);\n" .
+        "    \$ctx->set_value(\"sld_val\", \"75\");\n" .
+        "    \$ctx->set_text(\"lbl_hdr\", \$dt . \":\" . \$wid . \":\" . \$evn . \":\" . \$h);\n" .
+        "    \$ctx->alert(\"Done\", \"\" . (\$sq // \"\"));\n" .
+        "}\n";
+    my scalar $rich_sync = FormHandlers::sync_form_files($rich_fjson, $rich_form, $rich_hcode, $ui_dir);
+    ok($rich_sync->{"ok"} == 1, "FormHandlers::sync_form_files writes OOP RichFormHandlers");
+
+    my array @rich_engs = ("libui", "gtk4", "webview", "stradagui", "stradagui-gtk4", "mobile");
+    for (my int $ri = 0; $ri < size(@rich_engs); $ri = $ri + 1) {
+        my str $re = $rich_engs[$ri];
+        $rich_form->{"engine"} = $re;
+        my str $rc_code = FormCodeGen::generate($rich_form, "", $ui_dir);
+        my scalar $rchk = Compiler::check_code($rich_dir . "/Rich_" . $re . ".strada", $rc_code, $ui_dir);
+        if ($rchk->{"ok"} != 1) {
+            say("# RichForm check failure (" . $re . "): " . $rchk->{"raw"});
+        }
+        ok($rchk->{"ok"} == 1, "Rich widgets + typography + FormContext (" . $re . ") passes strada --check");
+        ok(index($rc_code, "package FormContext;") >= 0 && index($rc_code, "bless(") >= 0,
+           "Generated " . $re . " embeds FormContext OOP class & bless");
+    }
+
+    # Runtime execution test for generated FormContext OOP + legacy closure backwards compatibility
+    my str $rt_ctx_src = $rich_dir . "/rt_ctx.strada";
+    my str $rt_ctx_code = FormCodeGen::_emit_form_context_pkg("main") .
+        "func main() int {\n" .
+        "    my hash \%st = (\"clicks\" => 0);\n" .
+        "    my hash \%ws = (\"lbl\" => 101, \"ent\" => 102);\n" .
+        "    my hash \%texts = (\"ent\" => \"Ada\", \"lbl\" => \"Init\");\n" .
+        "    my hash \%chks = (\"chk\" => 1);\n" .
+        "    my hash \%vals = (\"sld\" => \"25\");\n" .
+        "    my str \$last_alert = \"\";\n" .
+        "    my scalar \$ctx = bless({\n" .
+        "        \"state\" => \\\%st, \"widgets\" => \\\%ws, \"widget\" => \"btn_go\", \"event\" => \"onClick\",\n" .
+        "        \"get_text\" => func (str \$id) str { return \"\" . (\$texts{\$id} // \"\"); },\n" .
+        "        \"set_text\" => func (str \$id, str \$v) void { \$texts{\$id} = \$v; },\n" .
+        "        \"get_checked\" => func (str \$id) int { return int(\$chks{\$id} // 0); },\n" .
+        "        \"set_checked\" => func (str \$id, int \$v) void { \$chks{\$id} = \$v; },\n" .
+        "        \"get_value\" => func (str \$id) str { return \"\" . (\$vals{\$id} // \"\"); },\n" .
+        "        \"set_value\" => func (str \$id, str \$v) void { \$vals{\$id} = \$v; },\n" .
+        "        \"alert\" => func (str \$t, str \$m) void { \$last_alert = \$t . \":\" . \$m; }\n" .
+        "    }, \"FormContext\");\n" .
+        "    my str \$n1 = \$ctx->get_text(\"ent\");\n" .
+        "    my str \$n2 = \"\" . \$ctx->{\"get_text\"}->(\"ent\");\n" .
+        "    \$ctx->set_text(\"lbl\", \"Hi \" . \$n1);\n" .
+        "    \$ctx->set_checked(\"chk\", 0);\n" .
+        "    \$ctx->set_value(\"sld\", \"88\");\n" .
+        "    \$ctx->state_set(\"k\", \"ok\");\n" .
+        "    \$ctx->alert(\"T\", \$texts{\"lbl\"});\n" .
+        "    if (\$n1 eq \"Ada\" && \$n2 eq \"Ada\" && \$ctx->get_checked(\"chk\") == 0 && \$ctx->get_value(\"sld\") eq \"88\" && \$ctx->state_get(\"k\") eq \"ok\" && \$ctx->widget() eq \"btn_go\" && \$ctx->event() eq \"onClick\" && \$ctx->handle(\"lbl\") == 101 && \$last_alert eq \"T:Hi Ada\") {\n" .
+        "        say(\"CTX_RUNTIME_OK\");\n" .
+        "        return 0;\n" .
+        "    }\n" .
+        "    return 1;\n" .
+        "}\n";
+    Workspace::write_file($rt_ctx_src, $rt_ctx_code);
+    my scalar $rt_bld = Compiler::build_file($rt_ctx_src, "cli", $ui_dir);
+    my str $rt_out = "";
+    if ($rt_bld->{"ok"} == 1) {
+        $rt_out = core::qx(Compiler::shell_quote($rt_bld->{"binary"}) . " 2>&1");
+    } else {
+        say("# rt_ctx build failure: " . $rt_bld->{"output"});
+    }
+    ok($rt_bld->{"ok"} == 1 && index($rt_out, "CTX_RUNTIME_OK") >= 0, "FormContext runtime executes OOP methods & legacy closure calls");
+
+    # Analyzer completions & hover lookups for FormContext OOP methods and new widgets
+    my array @new_syms = ("FormContext::alert", "FormContext::get_text", "FormContext::set_value", "StradaGUI::new_calendar", "StradaGUI::widget_set_text_style", "libui::control_set_text_style", "gtk4::calendar_new", "gtk4::color_button_new");
+    for (my int $si = 0; $si < size(@new_syms); $si = $si + 1) {
+        my str $sy = $new_syms[$si];
+        my scalar $hi = Analyzer::hover_info($sy);
+        ok($hi->{"found"} == 1, "Analyzer::hover_info finds " . $sy);
     }
 
     core::system("rm -rf " . Compiler::shell_quote($tmp_ws));
