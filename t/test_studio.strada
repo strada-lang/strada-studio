@@ -911,6 +911,10 @@ func main(int $argc, array @argv) int {
        $v4_pub_mob->{"ok"} == 1 && size($v4_pub_mob->{"checks"}) >= 4,
        "ProjectMeta::publish_release builds release .tar.gz with SHA-256 & mobile checks");
 
+    # GTK 4 shortcut parser (must split on escaped '\+', not invalid '+' regex)
+    ok(FormCodeGen::_gtk_accel("Cmd+C") eq "<Primary>c" && FormCodeGen::_gtk_accel("Shift+Cmd+Z") eq "<Shift><Primary>z",
+       "FormCodeGen::_gtk_accel parses + delimited shortcuts accurately");
+
     core::system("rm -rf " . Compiler::shell_quote($tmp_ws));
     say("1.." . $g_tests);
     if ($g_fails > 0) {

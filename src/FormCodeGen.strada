@@ -408,7 +408,7 @@ func _parse_hm(str $raw) scalar {
 func _gtk_accel(str $sc) str {
     my str $raw = trim($sc);
     if (length($raw) == 0) { return ""; }
-    my array @parts = split("+", $raw);
+    my array @parts = split("\\+", $raw);
     my int $n = size(@parts);
     my str $mods = "";
     my str $key = "";
