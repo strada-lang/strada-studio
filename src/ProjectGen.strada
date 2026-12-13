@@ -31,6 +31,19 @@ func _starter_form(str $name, str $engine) scalar {
     };
 }
 
+func _starter_handlers(str $pkg) str {
+    return FormHandlers::default_content($pkg) . "\n" .
+        "func on_btn_submit_onClick(scalar \$ctx) void {\n" .
+        "    my scalar \$get = \$ctx->{\"get_text\"};\n" .
+        "    my scalar \$set = \$ctx->{\"set_text\"};\n" .
+        "    my str \$name = \$get->(\"ent_name\");\n" .
+        "    if (length(\$name) == 0) { \$name = \"Strada\"; }\n" .
+        "    \$set->(\"lbl_title\", \"Hello, \" . \$name . \"!\");\n" .
+        "    \$ctx->{\"alert\"}->(\"Submitted\", \"Welcome, \" . \$name . \"!\");\n" .
+        "    say(\"Run Action clicked: \" . \$name);\n" .
+        "}\n";
+}
+
 func create_project(str $parent_dir, str $raw_name, str $template, str $strada_ui_dir) scalar {
     my str $name = FormCodeGen::sanitize_ident(trim($raw_name), "MyStradaApp");
     if (core::is_dir($parent_dir) != 1) {
@@ -62,8 +75,8 @@ func create_project(str $parent_dir, str $raw_name, str $template, str $strada_u
         my scalar $form = ProjectGen::_starter_form($name, "libui");
         $form_file = $proj_dir . "/MainForm.sform.json";
         core::spew($form_file, JSON::encode($form));
-        FormHandlers::ensure_handler($form_file, $form, "on_btn_submit_onClick", "btn_submit", "onClick");
-        my scalar $syn = FormHandlers::sync_form_files($form_file, $form, "", $strada_ui_dir);
+        my str $handlers_src = ProjectGen::_starter_handlers("MainFormHandlers");
+        my scalar $syn = FormHandlers::sync_form_files($form_file, $form, $handlers_src, $strada_ui_dir);
         $main_file = "" . $syn->{"ui_path"};
         $handlers_file = "" . $syn->{"handlers_path"};
         my str $mk = "STRADA ?= strada\nSTRADA_UI ?= " . $strada_ui_dir . "\nLIBUI_DIR = \$(STRADA_UI)/libui/vendor/libui-ng\n" .
@@ -80,8 +93,8 @@ func create_project(str $parent_dir, str $raw_name, str $template, str $strada_u
         my scalar $form = ProjectGen::_starter_form($name, "gtk4");
         $form_file = $proj_dir . "/MainForm.sform.json";
         core::spew($form_file, JSON::encode($form));
-        FormHandlers::ensure_handler($form_file, $form, "on_btn_submit_onClick", "btn_submit", "onClick");
-        my scalar $syn = FormHandlers::sync_form_files($form_file, $form, "", $strada_ui_dir);
+        my str $handlers_src = ProjectGen::_starter_handlers("MainFormHandlers");
+        my scalar $syn = FormHandlers::sync_form_files($form_file, $form, $handlers_src, $strada_ui_dir);
         $main_file = "" . $syn->{"ui_path"};
         $handlers_file = "" . $syn->{"handlers_path"};
         my str $mk = "STRADA ?= strada\n" .
@@ -95,8 +108,8 @@ func create_project(str $parent_dir, str $raw_name, str $template, str $strada_u
         my scalar $form = ProjectGen::_starter_form($name, "webview");
         $form_file = $proj_dir . "/MainForm.sform.json";
         core::spew($form_file, JSON::encode($form));
-        FormHandlers::ensure_handler($form_file, $form, "on_btn_submit_onClick", "btn_submit", "onClick");
-        my scalar $syn = FormHandlers::sync_form_files($form_file, $form, "", $strada_ui_dir);
+        my str $handlers_src = ProjectGen::_starter_handlers("MainFormHandlers");
+        my scalar $syn = FormHandlers::sync_form_files($form_file, $form, $handlers_src, $strada_ui_dir);
         $main_file = "" . $syn->{"ui_path"};
         $handlers_file = "" . $syn->{"handlers_path"};
         my str $mk = "STRADA ?= strada\nSTRADA_UI ?= " . $strada_ui_dir . "\nWV_INC = \$(STRADA_UI)/webview/vendor/webview/core/include\nWV_A = \$(STRADA_UI)/webview/build/libwebview.a\n" .
@@ -114,8 +127,8 @@ func create_project(str $parent_dir, str $raw_name, str $template, str $strada_u
         $form_file = $proj_dir . "/MainForm.sform.json";
         $main_file = $proj_dir . "/app.strada";
         core::spew($form_file, JSON::encode($form));
-        my scalar $hf = FormHandlers::ensure_handler($form_file, $form, "on_btn_submit_onClick", "btn_submit", "onClick");
-        $handlers_file = "" . $hf->{"path"};
+        $handlers_file = FormHandlers::handlers_path($form_file, $form);
+        core::spew($handlers_file, ProjectGen::_starter_handlers("MainFormHandlers"));
         core::spew($main_file, FormCodeGen::generate_mobile($form, $strada_ui_dir));
         my str $mk = "STRADA_UI ?= " . $strada_ui_dir . "\nSTRADA_SRC ?= \$(STRADA_UI)/../strada-lang\n\n" .
                      "all: transpile\n\n" .

@@ -259,6 +259,15 @@ func main(int $argc, array @argv) int {
             say("# Project check failure for " . $tpl . ": " . $mchk->{"raw"});
         }
         ok($mchk->{"ok"} == 1, "ProjectGen " . $tpl . " starter passes strada --check");
+        if ($tpl ne "cli") {
+            my scalar $hread = Workspace::read_file($pr->{"handlers_file"});
+            my str $hsrc = "" . ($hread->{"content"} // "");
+            ok(index($hsrc, "func on_btn_submit_onClick(scalar \$ctx) void") >= 0 &&
+               index($hsrc, "\$ctx->{\"alert\"}->(") >= 0,
+               "ProjectGen " . $tpl . " wires active Run Action handler");
+            ok(index($hsrc, "on_btn_go_onClick") < 0,
+               "ProjectGen " . $tpl . " omits dead on_btn_go_onClick handler");
+        }
     }
 
     /* 9. Compiler::prepare_build & Compiler::spawn_detached (double-fork non-blocking launch) */

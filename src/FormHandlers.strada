@@ -36,15 +36,54 @@ func default_content(str $pkg) str {
         "#   \$ctx->{\"alert\"}->(\"Title\", \"Message\")      Show alert / status dialog\n" .
         "#   \$ctx->{\"state\"}                             Shared hash across handlers\n\n" .
         "package " . $pkg . ";\n" .
-        "version \"1.0.0\";\n\n" .
-        "func on_btn_go_onClick(scalar \$ctx) void {\n" .
-        "    my scalar \$get = \$ctx->{\"get_text\"};\n" .
-        "    my scalar \$set = \$ctx->{\"set_text\"};\n" .
-        "    my str \$name = \$get->(\"ent_name\");\n" .
-        "    if (length(\$name) == 0) { \$name = \"Strada\"; }\n" .
-        "    \$set->(\"lbl_title\", \"Hello, \" . \$name . \"!\");\n" .
-        "    \$ctx->{\"alert\"}->(\"Submitted\", \"Welcome, \" . \$name . \"!\");\n" .
-        "}\n";
+        "version \"1.0.0\";\n";
+}
+
+func _form_has_handler(scalar $form, str $fn_name) int {
+    if (!defined($form) || ref($form) ne "HASH") {
+        return 0;
+    }
+    if (exists($form, "widgets") && ref($form->{"widgets"}) eq "ARRAY") {
+        my scalar $widgets = $form->{"widgets"};
+        my int $wn = size($widgets);
+        for (my int $i = 0; $i < $wn; $i = $i + 1) {
+            my scalar $w = $widgets->[$i];
+            if (!defined($w) || ref($w) ne "HASH") { next; }
+            if (exists($w, "onClick") && defined($w->{"onClick"}) && ("" . $w->{"onClick"}) eq $fn_name) {
+                return 1;
+            }
+            if (exists($w, "events") && ref($w->{"events"}) eq "HASH") {
+                my scalar $evs = $w->{"events"};
+                my array @keys = keys(%{$evs});
+                for (my int $k = 0; $k < size(@keys); $k = $k + 1) {
+                    my str $ek = $keys[$k];
+                    if (defined($evs->{$ek}) && ("" . $evs->{$ek}) eq $fn_name) {
+                        return 1;
+                    }
+                }
+            }
+        }
+    }
+    if (exists($form, "menubar") && ref($form->{"menubar"}) eq "ARRAY") {
+        my scalar $menus = $form->{"menubar"};
+        my int $mn = size($menus);
+        for (my int $m = 0; $m < $mn; $m = $m + 1) {
+            my scalar $menu = $menus->[$m];
+            if (!defined($menu) || ref($menu) ne "HASH") { next; }
+            if (exists($menu, "items") && ref($menu->{"items"}) eq "ARRAY") {
+                my scalar $items = $menu->{"items"};
+                my int $in = size($items);
+                for (my int $j = 0; $j < $in; $j = $j + 1) {
+                    my scalar $it = $items->[$j];
+                    if (!defined($it) || ref($it) ne "HASH") { next; }
+                    if (exists($it, "onClick") && defined($it->{"onClick"}) && ("" . $it->{"onClick"}) eq $fn_name) {
+                        return 1;
+                    }
+                }
+            }
+        }
+    }
+    return 0;
 }
 
 func ensure_file(str $form_path, scalar $form) scalar {
@@ -55,6 +94,25 @@ func ensure_file(str $form_path, scalar $form) scalar {
         $content = "" . (core::slurp($hpath) // "");
     } else {
         $content = FormHandlers::default_content($pkg);
+        if (FormHandlers::_form_has_handler($form, "on_btn_go_onClick") == 1) {
+            $content = $content . "\n" .
+                "func on_btn_go_onClick(scalar \$ctx) void {\n" .
+                "    my scalar \$get = \$ctx->{\"get_text\"};\n" .
+                "    my scalar \$set = \$ctx->{\"set_text\"};\n" .
+                "    my str \$name = \$get->(\"ent_name\");\n" .
+                "    if (length(\$name) == 0) { \$name = \"Strada\"; }\n" .
+                "    \$set->(\"lbl_title\", \"Hello, \" . \$name . \"!\");\n" .
+                "    \$ctx->{\"alert\"}->(\"Submitted\", \"Welcome, \" . \$name . \"!\");\n" .
+                "    say(\"Submit clicked: \" . \$name);\n" .
+                "}\n";
+        }
+        if (FormHandlers::_form_has_handler($form, "on_menu_file_new") == 1) {
+            $content = $content . "\n" .
+                "func on_menu_file_new(scalar \$ctx) void {\n" .
+                "    \$ctx->{\"set_text\"}->(\"lbl_title\", \"New Document\");\n" .
+                "    say(\"Menu File -> New\");\n" .
+                "}\n";
+        }
         Workspace::write_file($hpath, $content);
     }
     return {
