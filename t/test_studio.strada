@@ -6,6 +6,8 @@ use Compiler;
 use Analyzer;
 use FormCodeGen;
 use ProjectGen;
+use Solution;
+use DataExplorer;
 use Settings;
 use ProjectMeta;
 use FormHandlers;
@@ -819,6 +821,95 @@ func main(int $argc, array @argv) int {
     my scalar $sload = Settings::load_session_from($sess_file);
     ok($ssave->{"ok"} == 1 && $sload->{"ok"} == 1 && $sload->{"found"} == 1 && "" . $sload->{"session"}->{"activePath"} eq $vs3_cli && int($sload->{"session"}->{"cursorLine"}) == 3,
        "Settings::save_session_to & load_session_from round-trip workspace session");
+
+    /* 18. Visual Studio Parity Pass IV (Solution Explorer, Snippets, Symbol Info/Peek/Class Hierarchy, SQLite Data Explorer, Publish Studio) */
+    my str $v4_ws = $tmp_ws . "/vs4_sln";
+    Workspace::create_dir($v4_ws);
+    my scalar $v4_lib = ProjectGen::create_project($v4_ws, "CoreLib", "cli", $ui_dir);
+    my scalar $v4_app = ProjectGen::create_project($v4_ws, "AppClient", "cli", $ui_dir);
+    ok($v4_lib->{"ok"} == 1 && $v4_app->{"ok"} == 1, "Pass IV creates CoreLib and AppClient projects");
+
+    my scalar $v4_sln = Solution::create_from_workspace($v4_ws, "SuiteSln");
+    ok($v4_sln->{"ok"} == 1 && $v4_sln->{"has_solution"} == 1 && size($v4_sln->{"projects"}) == 2,
+       "Solution::create_from_workspace discovers & saves both projects");
+
+    Solution::set_deps($v4_ws, "AppClient", ["CoreLib"]);
+    my scalar $v4_st = Solution::set_startup($v4_ws, "AppClient");
+    ok($v4_st->{"ok"} == 1 && "" . $v4_st->{"startup"} eq "AppClient",
+       "Solution::set_startup sets AppClient as startup project");
+
+    my scalar $v4_bo = Solution::build_order($v4_ws);
+    my scalar $v4_ord = $v4_bo->{"order"};
+    ok($v4_bo->{"ok"} == 1 && size($v4_ord) == 2 && "" . $v4_ord->[0]->{"name"} eq "CoreLib" && "" . $v4_ord->[1]->{"name"} eq "AppClient",
+       "Solution::build_order orders dependency CoreLib before AppClient");
+
+    my scalar $v4_dinc = Solution::dep_include_dirs_for_file($v4_ws, "" . $v4_app->{"main_file"});
+    ok(size($v4_dinc) >= 1, "Solution::dep_include_dirs_for_file resolves CoreLib paths");
+
+    my scalar $v4_cfg = Compiler::prepare_build_cfg("" . $v4_app->{"main_file"}, "cli", $ui_dir, "debug");
+    ok($v4_cfg->{"ok"} == 1 && index("" . $v4_cfg->{"cmd"}, "CoreLib") >= 0,
+       "Compiler::prepare_build_cfg auto-injects -L paths from strada-solution.json");
+
+    # Snippets defaults + custom JSON round-trip
+    my str $v4_snip_p = $v4_ws . "/snippets.json";
+    my scalar $v4_def_snips = Settings::load_snippets_from($v4_snip_p);
+    ok(size($v4_def_snips) >= 10, "Settings::load_snippets_from provides built-in Strada snippets");
+    push($v4_def_snips, { "prefix" => "v4custom", "name" => "Custom Test", "description" => "desc", "body" => "say(\"\${1:ok}\");", "builtin" => 0 });
+    my scalar $v4_sn_sv = Settings::save_snippets_to($v4_snip_p, $v4_def_snips);
+    my scalar $v4_sn_rd = Settings::load_snippets_from($v4_snip_p);
+    my int $v4_found_snip = 0;
+    for (my int $si4 = 0; $si4 < size($v4_sn_rd); $si4 = $si4 + 1) {
+        if ("" . $v4_sn_rd->[$si4]->{"prefix"} eq "v4custom") { $v4_found_snip = 1; last; }
+    }
+    ok($v4_sn_sv->{"ok"} == 1 && $v4_found_snip == 1, "Settings::save_snippets_to & load_snippets_from round-trip custom snippet");
+
+    # Symbol Info (doc comments + builtin), Peek Definition & Class Hierarchy
+    my str $v4_cls_src = "package BaseWidget;\nfunc render(scalar \$self) void {\n    say(\"base\");\n}\n";
+    my str $v4_sub_src = "package ChildWidget;\nextends BaseWidget;\nuse JSON;\nhas rw str \$label = \"ok\";\n\n# Computes double value\n# Used by Pass IV hover test\nfunc double_it(int \$x) int {\n    return \$x * 2;\n}\n";
+    Workspace::write_file($v4_app->{"path"} . "/src/BaseWidget.strada", $v4_cls_src);
+    Workspace::write_file($v4_app->{"path"} . "/src/ChildWidget.strada", $v4_sub_src);
+
+    my scalar $v4_si_builtin = Analyzer::symbol_info($v4_ws, "", "libui::new_window");
+    my scalar $v4_si_doc = Analyzer::symbol_info($v4_ws, "", "double_it");
+    ok($v4_si_builtin->{"found"} == 1 && $v4_si_doc->{"found"} == 1 && index("" . $v4_si_doc->{"doc"}, "Computes double value") >= 0,
+       "Analyzer::symbol_info extracts built-in docs and preceding # comments");
+
+    my scalar $v4_pk = Analyzer::peek_definition($v4_ws, "double_it");
+    ok($v4_pk->{"ok"} == 1 && size($v4_pk->{"items"}) >= 1 && index("" . $v4_pk->{"items"}->[0]->{"snippet"}, "double_it") >= 0,
+       "Analyzer::peek_definition returns source snippet window");
+
+    my scalar $v4_ch = Analyzer::class_hierarchy($v4_ws);
+    my int $v4_found_child = 0;
+    my scalar $v4_classes = $v4_ch->{"classes"};
+    for (my int $ci4 = 0; $ci4 < size($v4_classes); $ci4 = $ci4 + 1) {
+        if ("" . $v4_classes->[$ci4]->{"name"} eq "ChildWidget" && "" . $v4_classes->[$ci4]->{"extends"} eq "BaseWidget" && size($v4_classes->[$ci4]->{"methods"}) >= 1) {
+            $v4_found_child = 1;
+            last;
+        }
+    }
+    ok($v4_ch->{"ok"} == 1 && $v4_found_child == 1 && size($v4_ch->{"edges"}) >= 1,
+       "Analyzer::class_hierarchy extracts packages, extends, methods, & edges");
+
+    # Built-in SQLite Data Explorer
+    my str $v4_db_path = $v4_ws . "/app_data.db";
+    my scalar $v4_dbc = DataExplorer::create_sample_db($v4_db_path);
+    my scalar $v4_dbd = DataExplorer::discover_dbs($v4_ws);
+    my scalar $v4_dbt = DataExplorer::list_tables($v4_db_path);
+    my scalar $v4_dbp = DataExplorer::preview_table($v4_db_path, "items", 10);
+    my scalar $v4_dbq1 = DataExplorer::run_query($v4_db_path, "INSERT INTO items (name, category) VALUES ('PassIV', 'Test');");
+    my scalar $v4_dbq2 = DataExplorer::run_query($v4_db_path, "SELECT name FROM items WHERE category = 'Test';");
+    ok($v4_dbc->{"ok"} == 1 && size($v4_dbd->{"databases"}) == 1 && size($v4_dbt->{"tables"}) >= 1 &&
+       size($v4_dbp->{"rows"}) == 3 && $v4_dbq1->{"ok"} == 1 && size($v4_dbq2->{"rows"}) == 1 &&
+       "" . $v4_dbq2->{"rows"}->[0]->{"name"} eq "PassIV",
+       "DataExplorer creates, discovers, inspects tables, previews & queries SQLite DB");
+
+    # Publish & Release Studio
+    my scalar $v4_pub_tgz = ProjectMeta::publish_release($v4_app->{"path"}, $ui_dir, "tarball", 0);
+    my scalar $v4_pub_mob = ProjectMeta::publish_release($v4_app->{"path"}, $ui_dir, "check_mobile", 0);
+    ok($v4_pub_tgz->{"ok"} == 1 && core::is_file("" . $v4_pub_tgz->{"archive_path"}) == 1 &&
+       int($v4_pub_tgz->{"size_bytes"}) > 0 && length("" . $v4_pub_tgz->{"sha256"}) == 64 &&
+       $v4_pub_mob->{"ok"} == 1 && size($v4_pub_mob->{"checks"}) >= 4,
+       "ProjectMeta::publish_release builds release .tar.gz with SHA-256 & mobile checks");
 
     core::system("rm -rf " . Compiler::shell_quote($tmp_ws));
     say("1.." . $g_tests);

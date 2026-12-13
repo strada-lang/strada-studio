@@ -1,0 +1,293 @@
+package DataExplorer;
+version "1.0.0";
+
+use JSON;
+use Workspace;
+use Compiler;
+
+__C__ {
+#include <sys/time.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+static long long de_now_ms_c(void) {
+    struct timeval tv;
+    gettimeofday(&tv, NULL);
+    return (long long)tv.tv_sec * 1000LL + (long long)(tv.tv_usec / 1000LL);
+}
+
+static long long de_file_size_c(const char *p) {
+    struct stat st;
+    if (!p || stat(p, &st) != 0) return 0;
+    return (long long)st.st_size;
+}
+}
+
+our int $g_sql_seq = 0;
+
+func _now_ms() int {
+    my int $ms = 0;
+    __C__ {
+        strada_decref(ms);
+        ms = strada_new_int(de_now_ms_c());
+    }
+    return $ms;
+}
+
+func _file_size(str $path) int {
+    my int $sz = 0;
+    __C__ {
+        char *cp = strada_to_str(path);
+        long long s = de_file_size_c(cp);
+        free(cp);
+        strada_decref(sz);
+        sz = strada_new_int(s);
+    }
+    return $sz;
+}
+
+func _pid_int() int {
+    my int $pid = 0;
+    __C__ {
+        strada_decref(pid);
+        pid = strada_new_int((long long)getpid());
+    }
+    return $pid;
+}
+
+func _is_db_ext(str $ext) int {
+    if ($ext eq "db" || $ext eq "sqlite" || $ext eq "sqlite3") { return 1; }
+    return 0;
+}
+
+func _scan_dbs(str $root, str $cur, int $depth, scalar $out) void {
+    if ($depth > 4 || size($out) >= 100) { return; }
+    my scalar $raw = core::readdir($cur);
+    if (!defined($raw)) { return; }
+    my int $rlen = length($root);
+    my array @entries = sort($raw);
+    foreach my str $name (@entries) {
+        if (Workspace::should_skip_name($name)) { next; }
+        if (substr($name, 0, 1) eq "." || $name eq "Strada Studio.app") { next; }
+        my str $full = Workspace::join_path($cur, $name);
+        my str $rel = ($rlen > 0 && index($full, $root . "/") == 0)
+            ? substr($full, $rlen + 1, length($full) - $rlen - 1) : $full;
+        if (core::is_dir($full) == 1) {
+            DataExplorer::_scan_dbs($root, $full, $depth + 1, $out);
+        } elsif (DataExplorer::_is_db_ext(Workspace::path_ext($name)) == 1) {
+            push($out, {
+                "path" => $full,
+                "rel"  => $rel,
+                "name" => $name,
+                "size" => DataExplorer::_file_size($full)
+            });
+        }
+    }
+}
+
+func discover_dbs(str $workspace) scalar {
+    my str $clean = Workspace::clean_path($workspace);
+    if (length($clean) == 0 || core::is_dir($clean) != 1) {
+        return { "ok" => 0, "error" => "Workspace not found", "databases" => [] };
+    }
+    my scalar $real = core::realpath($clean);
+    if (defined($real) && length("" . $real) > 0) {
+        $clean = Workspace::clean_path("" . $real);
+    }
+    my array @dbs = ();
+    DataExplorer::_scan_dbs($clean, $clean, 0, \@dbs);
+    return { "ok" => 1, "databases" => \@dbs };
+}
+
+func _parse_tsv_rows(str $raw) scalar {
+    my array @cols = ();
+    my array @rows = ();
+    my str $s = replace_all(trim($raw), "\r\n", "\n");
+    if (length($s) == 0) { return { "columns" => \@cols, "rows" => \@rows }; }
+    my array @lines = split("\n", $s);
+    if (size(@lines) == 0) { return { "columns" => \@cols, "rows" => \@rows }; }
+    @cols = split("\t", $lines[0]);
+    for (my int $i = 1; $i < size(@lines); $i = $i + 1) {
+        my array @vals = split("\t", $lines[$i]);
+        my hash %row = ();
+        for (my int $c = 0; $c < size(@cols); $c = $c + 1) {
+            my str $k = "" . $cols[$c];
+            $row{$k} = ($c < size(@vals)) ? $vals[$c] : "";
+        }
+        push(@rows, \%row);
+    }
+    return { "columns" => \@cols, "rows" => \@rows };
+}
+
+func _rows_from_json_array(scalar $arr) scalar {
+    my array @cols = ();
+    my hash %cseen = ();
+    my int $n = size($arr);
+    for (my int $i = 0; $i < $n; $i = $i + 1) {
+        my scalar $row = $arr->[$i];
+        if (!defined($row) || ref($row) ne "HASH") { next; }
+        my array @ks = sort(keys(%{$row}));
+        for (my int $j = 0; $j < size(@ks); $j = $j + 1) {
+            my str $k = "" . $ks[$j];
+            if (!exists(\%cseen, $k)) {
+                $cseen{$k} = 1;
+                push(@cols, $k);
+            }
+        }
+    }
+    return { "columns" => \@cols, "rows" => $arr };
+}
+
+func _exec_sqlite_sql(str $db_path, str $sql) scalar {
+    if (length(trim($db_path)) == 0) {
+        return { "ok" => 0, "columns" => [], "rows" => [], "raw" => "", "error" => "No database path specified", "duration_ms" => 0 };
+    }
+    if (length(trim($sql)) == 0) {
+        return { "ok" => 0, "columns" => [], "rows" => [], "raw" => "", "error" => "SQL query is empty", "duration_ms" => 0 };
+    }
+    $g_sql_seq = $g_sql_seq + 1;
+    my str $tmp = "/tmp/strada-studio-sql-" . DataExplorer::_pid_int() . "-" . $g_sql_seq . ".sql";
+    core::spew($tmp, $sql . "\n");
+
+    my int $t0 = DataExplorer::_now_ms();
+    my str $cmd = "sqlite3 -json " . Compiler::shell_quote($db_path) . " < " . Compiler::shell_quote($tmp) . " 2>&1";
+    my scalar $res = Compiler::run_cmd_capture($cmd);
+    my int $code = int($res->{"code"});
+    my str $out = "" . ($res->{"output"} // "");
+
+    # Fallback if sqlite3 version lacks -json
+    if ($code != 0 && index(lc($out), "unknown option") >= 0 && index(lc($out), "json") >= 0) {
+        my str $fb_cmd = "sqlite3 -header -separator '\t' " . Compiler::shell_quote($db_path) . " < " . Compiler::shell_quote($tmp) . " 2>&1";
+        my scalar $fb = Compiler::run_cmd_capture($fb_cmd);
+        my int $dur = DataExplorer::_now_ms() - $t0;
+        core::unlink($tmp);
+        my str $fb_out = "" . ($fb->{"output"} // "");
+        if (int($fb->{"code"}) != 0) {
+            return { "ok" => 0, "columns" => [], "rows" => [], "raw" => $fb_out, "error" => trim($fb_out), "duration_ms" => $dur };
+        }
+        my scalar $tsv = DataExplorer::_parse_tsv_rows($fb_out);
+        return {
+            "ok"          => 1,
+            "columns"     => $tsv->{"columns"},
+            "rows"        => $tsv->{"rows"},
+            "raw"         => $fb_out,
+            "error"       => "",
+            "duration_ms" => $dur
+        };
+    }
+
+    my int $dur = DataExplorer::_now_ms() - $t0;
+    core::unlink($tmp);
+    if ($code != 0) {
+        return {
+            "ok"          => 0,
+            "columns"     => [],
+            "rows"        => [],
+            "raw"         => $out,
+            "error"       => trim($out),
+            "duration_ms" => $dur
+        };
+    }
+    my str $trimmed = trim($out);
+    if (length($trimmed) == 0) {
+        return { "ok" => 1, "columns" => [], "rows" => [], "raw" => "", "error" => "", "duration_ms" => $dur };
+    }
+    if (substr($trimmed, 0, 1) eq "[") {
+        my scalar $parsed = JSON::decode($trimmed);
+        if (defined($parsed) && ref($parsed) eq "ARRAY") {
+            my scalar $tbl = DataExplorer::_rows_from_json_array($parsed);
+            return {
+                "ok"          => 1,
+                "columns"     => $tbl->{"columns"},
+                "rows"        => $tbl->{"rows"},
+                "raw"         => $out,
+                "error"       => "",
+                "duration_ms" => $dur
+            };
+        }
+    }
+    return { "ok" => 1, "columns" => [], "rows" => [], "raw" => $out, "error" => "", "duration_ms" => $dur };
+}
+
+func list_tables(str $db_path) scalar {
+    if (core::is_file($db_path) != 1) {
+        return { "ok" => 0, "error" => "Database file not found: " . $db_path, "tables" => [] };
+    }
+    my scalar $res = DataExplorer::_exec_sqlite_sql(
+        $db_path,
+        "SELECT name, type, sql FROM sqlite_master WHERE type IN ('table','view') AND name NOT LIKE 'sqlite_%' ORDER BY name;"
+    );
+    if ($res->{"ok"} != 1) {
+        return { "ok" => 0, "error" => $res->{"error"}, "tables" => [] };
+    }
+    my array @tables = ();
+    my scalar $rows = $res->{"rows"};
+    for (my int $i = 0; $i < size($rows); $i = $i + 1) {
+        my scalar $r = $rows->[$i];
+        my str $tname = "" . ($r->{"name"} // "");
+        my str $ttype = "" . ($r->{"type"} // "table");
+        my str $tsql = "" . ($r->{"sql"} // "");
+        my int $rcount = -1;
+        if ($tname =~ /^[A-Za-z_][A-Za-z0-9_]*$/) {
+            my scalar $cnt_res = DataExplorer::_exec_sqlite_sql($db_path, "SELECT COUNT(*) AS cnt FROM \"" . $tname . "\";");
+            if ($cnt_res->{"ok"} == 1 && size($cnt_res->{"rows"}) > 0) {
+                $rcount = int($cnt_res->{"rows"}->[0]->{"cnt"} // 0);
+            }
+        }
+        push(@tables, {
+            "name"  => $tname,
+            "type"  => $ttype,
+            "sql"   => $tsql,
+            "count" => $rcount
+        });
+    }
+    return { "ok" => 1, "db_path" => $db_path, "tables" => \@tables };
+}
+
+func preview_table(str $db_path, str $table, int $limit) scalar {
+    if (core::is_file($db_path) != 1) {
+        return { "ok" => 0, "columns" => [], "rows" => [], "error" => "Database file not found: " . $db_path };
+    }
+    my str $t = trim($table);
+    if (!($t =~ /^[A-Za-z_][A-Za-z0-9_]*$/)) {
+        return { "ok" => 0, "columns" => [], "rows" => [], "error" => "Invalid table identifier: " . $table };
+    }
+    my int $lim = $limit > 0 ? $limit : 100;
+    if ($lim > 1000) { $lim = 1000; }
+    return DataExplorer::_exec_sqlite_sql($db_path, "SELECT * FROM \"" . $t . "\" LIMIT " . $lim . ";");
+}
+
+func run_query(str $db_path, str $sql) scalar {
+    if (core::is_file($db_path) != 1) {
+        return { "ok" => 0, "columns" => [], "rows" => [], "error" => "Database file not found: " . $db_path };
+    }
+    return DataExplorer::_exec_sqlite_sql($db_path, $sql);
+}
+
+func create_sample_db(str $db_path) scalar {
+    my str $p = trim($db_path);
+    if (length($p) == 0) {
+        return { "ok" => 0, "error" => "Database path is empty" };
+    }
+    if (core::is_file($p) == 1) {
+        return { "ok" => 0, "error" => "Database already exists: " . $p };
+    }
+    my str $dir = "" . (core::dirname($p) // ".");
+    if (core::is_dir($dir) != 1) {
+        core::system("mkdir -p " . Compiler::shell_quote($dir));
+    }
+    my str $sql = "CREATE TABLE items (\n" .
+        "    id INTEGER PRIMARY KEY AUTOINCREMENT,\n" .
+        "    name TEXT NOT NULL,\n" .
+        "    category TEXT NOT NULL,\n" .
+        "    created_at TEXT NOT NULL DEFAULT (datetime('now'))\n" .
+        ");\n" .
+        "INSERT INTO items (name, category) VALUES ('Strada Studio', 'IDE');\n" .
+        "INSERT INTO items (name, category) VALUES ('libui-ng', 'Toolkit');\n" .
+        "INSERT INTO items (name, category) VALUES ('StradaGUI', 'Framework');\n";
+    my scalar $res = DataExplorer::_exec_sqlite_sql($p, $sql);
+    if ($res->{"ok"} != 1) {
+        return { "ok" => 0, "error" => $res->{"error"} };
+    }
+    return { "ok" => 1, "path" => $p, "name" => "" . core::basename($p) };
+}

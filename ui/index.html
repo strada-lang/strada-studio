@@ -105,6 +105,18 @@
             </div>
           </div>
 
+          <div id="sln-sec" class="explorer-sec">
+            <div id="sln-hdr" class="explorer-sec-hdr">
+              <span id="sln-title">▾ SOLUTION</span>
+              <div style="display:flex;gap:3px;">
+                <button id="sln-build-btn" class="icon-btn hidden" type="button" title="Build All Solution Projects (Shift+Cmd+B)" style="font-size:10.5px;">⚒ Build</button>
+                <button id="sln-add-btn" class="icon-btn hidden" type="button" title="Add Project Folder to Solution" style="font-size:10.5px;">+ Proj</button>
+                <button id="sln-init-btn" class="icon-btn" type="button" title="Create strada-solution.json from Workspace" style="font-size:10.5px;">+ Solution</button>
+              </div>
+            </div>
+            <div id="sln-body"></div>
+          </div>
+
           <div id="open-editors-sec" class="explorer-sec hidden">
             <div id="open-editors-hdr" class="explorer-sec-hdr">
               <span>▾ OPEN EDITORS</span>
@@ -224,7 +236,14 @@
         </div>
 
         <div id="side-outline" class="sidebar-body hidden">
+          <div class="outline-tabs">
+            <button type="button" class="outline-tab active" data-otab="outline">Outline</button>
+            <button type="button" class="outline-tab" data-otab="classes">Classes</button>
+            <button type="button" class="outline-tab" data-otab="deps">Deps</button>
+          </div>
           <div id="outline-list"></div>
+          <div id="class-tree-list" class="hidden"></div>
+          <div id="deps-graph-box" class="hidden"></div>
         </div>
 
         <div id="side-syntax" class="sidebar-body hidden">
@@ -417,12 +436,34 @@
           <!-- Find & Replace Overlay -->
           <div id="find-bar" class="find-bar hidden">
             <input id="find-input" type="text" placeholder="Find..." />
+            <button id="find-case" class="srch-flag" type="button" title="Match Case">Aa</button>
+            <button id="find-word" class="srch-flag" type="button" title="Whole Word">\b</button>
+            <button id="find-regex" class="srch-flag" type="button" title="Regular Expression">.*</button>
+            <span id="find-count" class="find-count">0/0</span>
             <input id="replace-input" type="text" placeholder="Replace..." />
             <button id="find-prev" class="tb-btn">↑</button>
             <button id="find-next" class="tb-btn">↓</button>
             <button id="rep-one" class="tb-btn">Replace</button>
             <button id="rep-all" class="tb-btn">All</button>
             <button id="find-close" class="icon-btn">✕</button>
+          </div>
+
+          <!-- Floating Hover Quick Info Card -->
+          <div id="hover-popup" class="hover-popup hidden"></div>
+
+          <!-- Inline Peek Definition Drawer -->
+          <div id="peek-panel" class="peek-panel hidden">
+            <div class="peek-hdr">
+              <span id="peek-title" class="peek-title">Peek Definition</span>
+              <div style="display:flex;gap:6px;align-items:center;">
+                <button id="peek-open-btn" class="tb-btn" type="button" style="padding:2px 8px;font-size:11px;">Open File</button>
+                <button id="peek-close-btn" class="icon-btn" type="button" title="Close Peek (Esc)">✕</button>
+              </div>
+            </div>
+            <div class="peek-body">
+              <div id="peek-matches" class="peek-matches"></div>
+              <pre id="peek-code" class="peek-code"></pre>
+            </div>
           </div>
 
           <!-- Settings Page Stage -->
@@ -495,6 +536,7 @@
                 <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;">
                   <button id="pm-save-btn" class="tb-btn primary" type="button">Save strada-project.json</button>
                   <button id="pm-bundle-btn" class="tb-btn run" type="button">Build macOS .app Bundle</button>
+                  <button id="pm-publish-btn" class="tb-btn" type="button" style="border-color:var(--teal);color:var(--teal);">🚀 Publish...</button>
                 </div>
               </div>
 
@@ -559,6 +601,7 @@
               <button class="panel-tab" data-panel="output">Build &amp; App Output</button>
               <button class="panel-tab" data-panel="profiler">Profiler</button>
               <button class="panel-tab" data-panel="metrics">Metrics</button>
+              <button class="panel-tab" data-panel="data">Data Explorer</button>
               <button class="panel-tab" data-panel="immediate">Immediate</button>
               <button class="panel-tab" data-panel="terminal">Terminal</button>
               <button class="panel-tab" data-panel="docs">Strada Docs</button>
@@ -576,6 +619,28 @@
             <pre id="pane-output" class="log-pre hidden"><code id="panel-output-pre"></code></pre>
             <div id="pane-profiler" class="hidden"></div>
             <div id="pane-metrics" class="hidden"></div>
+            <div id="pane-data" class="data-wrap hidden">
+              <div class="data-left">
+                <div class="data-hdr">
+                  <span>SQLite Databases</span>
+                  <div style="display:flex;gap:3px;">
+                    <button id="db-new-btn" class="icon-btn" type="button" title="Create Sample SQLite DB">+</button>
+                    <button id="db-refresh-btn" class="icon-btn" type="button" title="Rescan Databases">↻</button>
+                  </div>
+                </div>
+                <div id="db-list" class="db-list"></div>
+                <div class="data-hdr" style="border-top:1px solid var(--border);"><span>Tables &amp; Views</span></div>
+                <div id="db-tables" class="db-list"></div>
+              </div>
+              <div class="data-right">
+                <div class="data-sql-bar">
+                  <input id="db-sql-in" type="text" placeholder="SELECT * FROM items LIMIT 50;  (Enter to run)" />
+                  <button id="db-run-btn" class="tb-btn primary" type="button" style="padding:3px 10px;font-size:11px;">▶ Run SQL</button>
+                </div>
+                <div id="db-status" class="db-status">Select a SQLite database (.db/.sqlite/.sqlite3) or click + to create sample.db.</div>
+                <div id="db-grid-wrap" class="db-grid-wrap"></div>
+              </div>
+            </div>
             <div id="pane-immediate" class="term-wrap hidden">
               <pre id="imm-out" class="term-out"></pre>
               <div class="term-in-row">
@@ -613,6 +678,7 @@
         <span id="st-mode" class="mode-pill">IDE</span>
         <span id="st-git" class="status-pill hidden" title="Source Control (Git)">⎇ main</span>
         <span id="st-cfg" class="status-pill" title="Active Build Configuration">Debug</span>
+        <span id="st-multi" class="status-pill hidden" style="color:var(--teal);border-color:var(--teal);" title="Active Multi-Occurrence Edit (Esc to exit)"></span>
         <span id="st-proc" class="status-pill hidden" title="Click to Stop Running Process">● PID 0</span>
         <span id="st-vim-msg" style="font-family:var(--font-mono);"></span>
         <span id="st-msg">Ready</span>
@@ -789,6 +855,59 @@
 
   <!-- Refactor & Code Actions Popover -->
   <div id="refactor-menu" class="tab-ctx-menu hidden"></div>
+
+  <!-- Code Snippets Manager Modal -->
+  <div id="snippets-modal" class="modal-bg hidden">
+    <div class="modal" style="width:740px;max-height:86vh;">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <h3 style="margin:0;">✂ Strada Code Snippets</h3>
+        <button id="snip-close-btn" class="icon-btn" type="button">✕</button>
+      </div>
+      <input id="snip-filter" type="text" placeholder="Filter snippets by prefix or description..." style="padding:6px 10px;border-radius:6px;border:1px solid var(--border);background:var(--bg);font-size:12px;outline:none;" />
+      <div class="snip-grid">
+        <div id="snip-list" class="snip-list"></div>
+        <div class="snip-editor">
+          <div class="prop-row"><label>Prefix (Tab trigger)</label><input id="snip-prefix" type="text" placeholder="e.g. myloop" /></div>
+          <div class="prop-row"><label>Title</label><input id="snip-name" type="text" placeholder="Snippet name" /></div>
+          <div class="prop-row"><label>Description</label><input id="snip-desc" type="text" placeholder="Short description" /></div>
+          <div class="prop-row"><label>Body (supports ${1:placeholder} tab stops)</label><textarea id="snip-body" rows="7" style="font-family:var(--font-mono);font-size:12px;padding:6px 8px;border-radius:6px;border:1px solid var(--border);background:var(--bg);color:var(--text);resize:vertical;"></textarea></div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px;">
+            <button id="snip-insert-btn" class="tb-btn run" type="button">Insert in Editor</button>
+            <button id="snip-save-btn" class="tb-btn primary" type="button">Save / Add Snippet</button>
+            <button id="snip-del-btn" class="tb-btn" type="button" style="color:var(--red);">Delete</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Publish & Release Studio Modal -->
+  <div id="publish-modal" class="modal-bg hidden">
+    <div class="modal" style="width:600px;max-height:86vh;">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <h3 style="margin:0;">🚀 Publish &amp; Release Studio</h3>
+        <button id="pub-close-btn" class="icon-btn" type="button">✕</button>
+      </div>
+      <div class="prop-row">
+        <label>Release Target</label>
+        <select id="pub-target">
+          <option value="macos_app">macOS .app Bundle + Signed .zip (Release -O2)</option>
+          <option value="tarball">Portable Binary Release .tar.gz (Release -O2)</option>
+          <option value="check_mobile">Mobile Readiness Check (iOS Xcode / Android Gradle)</option>
+        </select>
+      </div>
+      <label style="display:flex;align-items:center;gap:8px;font-size:12px;cursor:pointer;">
+        <input id="pub-codesign" type="checkbox" checked />
+        <span>Ad-hoc sign macOS bundle (<code>codesign --force --deep --sign -</code>)</span>
+      </label>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <button id="pub-run-btn" class="tb-btn primary" type="button">🚀 Publish Artifact</button>
+        <button id="pub-reveal-btn" class="tb-btn hidden" type="button">Reveal in Finder</button>
+      </div>
+      <div id="pub-result" class="pub-result hidden"></div>
+      <pre id="pub-log" class="log-pre hidden" style="max-height:200px;border:1px solid var(--border);border-radius:6px;padding:8px;"></pre>
+    </div>
+  </div>
 
   <!-- Tab Context Menu -->
   <div id="tab-ctx-menu" class="tab-ctx-menu hidden"></div>

@@ -857,3 +857,309 @@ func list_packages(str $strada_ui_dir) scalar {
     }
     return { "ok" => 1, "lib_dir" => $lib_dir, "packages" => \@pkgs };
 }
+
+func _preceding_doc(scalar $lines, int $line_idx0) str {
+    my array @docs = ();
+    my int $j = $line_idx0 - 1;
+    my int $cnt = 0;
+    while ($j >= 0 && $cnt < 4) {
+        my str $t = trim("" . $lines->[$j]);
+        if (length($t) > 0 && substr($t, 0, 1) eq "#") {
+            my str $dt = trim(substr($t, 1, length($t) - 1));
+            push(@docs, $dt);
+            $cnt = $cnt + 1;
+            $j = $j - 1;
+        } else {
+            last;
+        }
+    }
+    if (size(@docs) == 0) { return ""; }
+    my str $res = "";
+    for (my int $k = size(@docs) - 1; $k >= 0; $k = $k - 1) {
+        if (length($res) > 0) { $res = $res . "\n"; }
+        $res = $res . $docs[$k];
+    }
+    return $res;
+}
+
+func _scan_text_for_symbol(str $text, str $q, str $bare) scalar {
+    my array @lines = split("\n", $text);
+    for (my int $i = 0; $i < size(@lines); $i = $i + 1) {
+        my str $t = trim($lines[$i]);
+        if ($t =~ /^(?:(?:(async|extern|private)\s+))?(?:func|fn)\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(([^)]*)\)\s*([A-Za-z0-9_<>:]*)/) {
+            if ($2 eq $bare || $2 eq $q) {
+                my str $mod = defined($1) && length($1) > 0 ? ($1 . " ") : "";
+                my str $ret = defined($4) && length($4) > 0 ? $4 : "void";
+                return {
+                    "found"     => 1,
+                    "label"     => $2,
+                    "kind"      => "func",
+                    "signature" => $mod . "func " . $2 . "(" . $3 . ") " . $ret,
+                    "doc"       => Analyzer::_preceding_doc(\@lines, $i),
+                    "line"      => $i + 1
+                };
+            }
+        } elsif ($t =~ /^package\s+([A-Za-z_][A-Za-z0-9_:]*)\s*;/) {
+            if ($1 eq $bare || $1 eq $q) {
+                return {
+                    "found"     => 1,
+                    "label"     => $1,
+                    "kind"      => "package",
+                    "signature" => "package " . $1 . ";",
+                    "doc"       => Analyzer::_preceding_doc(\@lines, $i),
+                    "line"      => $i + 1
+                };
+            }
+        } elsif ($t =~ /^has\s+(?:(ro|rw)\s+)?([A-Za-z0-9_<>]+)\s+([\$\@\%][A-Za-z_][A-Za-z0-9_]*)/) {
+            my str $vn = substr($3, 1, length($3) - 1);
+            if ($vn eq $bare || $3 eq $q) {
+                return {
+                    "found"     => 1,
+                    "label"     => $3,
+                    "kind"      => "field",
+                    "signature" => $t,
+                    "doc"       => Analyzer::_preceding_doc(\@lines, $i),
+                    "line"      => $i + 1
+                };
+            }
+        } elsif ($t =~ /^our\s+([A-Za-z0-9_<>]+)\s+([\$\@\%][A-Za-z_][A-Za-z0-9_]*)/) {
+            my str $vn = substr($2, 1, length($2) - 1);
+            if ($vn eq $bare || $2 eq $q) {
+                return {
+                    "found"     => 1,
+                    "label"     => $2,
+                    "kind"      => "var",
+                    "signature" => $t,
+                    "doc"       => Analyzer::_preceding_doc(\@lines, $i),
+                    "line"      => $i + 1
+                };
+            }
+        } elsif ($t =~ /^enum\s+([A-Za-z_][A-Za-z0-9_]*)/) {
+            if ($1 eq $bare || $1 eq $q) {
+                return {
+                    "found"     => 1,
+                    "label"     => $1,
+                    "kind"      => "enum",
+                    "signature" => $t,
+                    "doc"       => Analyzer::_preceding_doc(\@lines, $i),
+                    "line"      => $i + 1
+                };
+            }
+        }
+    }
+    return { "found" => 0 };
+}
+
+func symbol_info(str $root, str $content, str $symbol) scalar {
+    my str $q = trim($symbol);
+    if (length($q) == 0) { return { "found" => 0 }; }
+    my scalar $hi = Analyzer::hover_info($q);
+    if ($hi->{"found"} == 1) {
+        return {
+            "found"     => 1,
+            "label"     => $hi->{"label"},
+            "kind"      => $hi->{"kind"},
+            "signature" => $hi->{"signature"},
+            "doc"       => $hi->{"doc"},
+            "file"      => "",
+            "rel"       => "",
+            "line"      => 0
+        };
+    }
+    my str $bare = $q;
+    my int $sep = rindex($q, "::");
+    if ($sep >= 0) {
+        $bare = substr($q, $sep + 2, length($q) - $sep - 2);
+    }
+    if (substr($bare, 0, 1) eq "\$" || substr($bare, 0, 1) eq "@" || substr($bare, 0, 1) eq "%") {
+        $bare = substr($bare, 1, length($bare) - 1);
+    }
+    if (length($content) > 0) {
+        my scalar $loc = Analyzer::_scan_text_for_symbol($content, $q, $bare);
+        if ($loc->{"found"} == 1) {
+            $loc->{"file"} = "";
+            $loc->{"rel"} = "(active buffer)";
+            return $loc;
+        }
+    }
+    my scalar $def = Analyzer::find_definition($root, $q);
+    if ($def->{"found"} == 1) {
+        my str $fp = "" . ($def->{"path"} // "");
+        my scalar $raw = core::slurp($fp);
+        if (defined($raw)) {
+            my scalar $ws_hit = Analyzer::_scan_text_for_symbol("" . $raw, $q, $bare);
+            if ($ws_hit->{"found"} == 1) {
+                $ws_hit->{"file"} = $fp;
+                $ws_hit->{"rel"} = "" . ($def->{"rel"} // $fp);
+                return $ws_hit;
+            }
+        }
+        return {
+            "found"     => 1,
+            "label"     => $q,
+            "kind"      => "symbol",
+            "signature" => "" . ($def->{"text"} // $q),
+            "doc"       => "",
+            "file"      => $fp,
+            "rel"       => "" . ($def->{"rel"} // $fp),
+            "line"      => int($def->{"line"} // 1)
+        };
+    }
+    return { "found" => 0 };
+}
+
+func _build_peek_item(str $fp, str $rel, int $line, str $text) scalar {
+    my scalar $raw = core::slurp($fp);
+    if (!defined($raw)) { return undef; }
+    my array @lines = split("\n", "" . $raw);
+    my int $total = size(@lines);
+    if ($total == 0) { return undef; }
+    my int $start_l = $line - 3;
+    if ($start_l < 1) { $start_l = 1; }
+    my int $end_l = $line + 22;
+    if ($end_l > $total) { $end_l = $total; }
+    my str $snip = "";
+    for (my int $i = $start_l; $i <= $end_l; $i = $i + 1) {
+        if ($i > $start_l) { $snip = $snip . "\n"; }
+        $snip = $snip . $lines[$i - 1];
+    }
+    return {
+        "path"       => $fp,
+        "rel"        => $rel,
+        "line"       => $line,
+        "start_line" => $start_l,
+        "end_line"   => $end_l,
+        "snippet"    => $snip,
+        "text"       => $text
+    };
+}
+
+func peek_definition(str $root, str $symbol) scalar {
+    my str $q = trim($symbol);
+    if (length($q) == 0) { return { "ok" => 1, "symbol" => "", "items" => [] }; }
+    my array @items = ();
+    my hash %seen = ();
+    my scalar $primary = Analyzer::find_definition($root, $q);
+    if ($primary->{"found"} == 1) {
+        my str $pk = "" . $primary->{"path"} . ":" . int($primary->{"line"});
+        $seen{$pk} = 1;
+        my scalar $pi = Analyzer::_build_peek_item("" . $primary->{"path"}, "" . $primary->{"rel"}, int($primary->{"line"}), "" . $primary->{"text"});
+        if (defined($pi)) { push(@items, $pi); }
+    }
+    my str $bare = $q;
+    my int $sep = rindex($q, "::");
+    if ($sep >= 0) { $bare = substr($q, $sep + 2, length($q) - $sep - 2); }
+    if (substr($bare, 0, 1) eq "\$" || substr($bare, 0, 1) eq "@" || substr($bare, 0, 1) eq "%") {
+        $bare = substr($bare, 1, length($bare) - 1);
+    }
+    my str $clean_root = Workspace::clean_path($root);
+    my int $rlen = length($clean_root);
+    my array @files = ();
+    Analyzer::_scan_strada_files($clean_root, $clean_root, \@files, 0);
+    for (my int $fi = 0; $fi < size(@files); $fi = $fi + 1) {
+        if (size(@items) >= 5) { last; }
+        my str $fp = $files[$fi];
+        my scalar $raw = core::slurp($fp);
+        if (!defined($raw)) { next; }
+        my str $rel = ($rlen > 0 && index($fp, $clean_root . "/") == 0)
+            ? substr($fp, $rlen + 1, length($fp) - $rlen - 1) : $fp;
+        my array @lines = split("\n", "" . $raw);
+        for (my int $li = 0; $li < size(@lines); $li = $li + 1) {
+            if (size(@items) >= 5) { last; }
+            my str $t = trim($lines[$li]);
+            my int $hit = 0;
+            if ($t =~ /^(?:(?:async|extern|private)\s+)?(?:func|fn)\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(/ && $1 eq $bare) {
+                $hit = 1;
+            } elsif ($t =~ /^package\s+([A-Za-z_][A-Za-z0-9_:]*)\s*;/ && ($1 eq $bare || $1 eq $q)) {
+                $hit = 1;
+            } elsif ($t =~ /^enum\s+([A-Za-z_][A-Za-z0-9_]*)/ && $1 eq $bare) {
+                $hit = 1;
+            } elsif ($t =~ /^has\s+(?:(?:ro|rw)\s+)?[A-Za-z0-9_<>]+\s+[\$\@\%]([A-Za-z_][A-Za-z0-9_]*)/ && $1 eq $bare) {
+                $hit = 1;
+            }
+            if ($hit == 1) {
+                my int $ln = $li + 1;
+                my str $k = $fp . ":" . $ln;
+                if (!exists(\%seen, $k)) {
+                    $seen{$k} = 1;
+                    my scalar $pi = Analyzer::_build_peek_item($fp, $rel, $ln, $t);
+                    if (defined($pi)) { push(@items, $pi); }
+                }
+            }
+        }
+    }
+    return { "ok" => 1, "symbol" => $q, "items" => \@items };
+}
+
+func class_hierarchy(str $root) scalar {
+    my str $clean_root = Workspace::clean_path($root);
+    if (length($clean_root) == 0 || core::is_dir($clean_root) != 1) {
+        return { "ok" => 0, "classes" => [], "edges" => [] };
+    }
+    my scalar $real = core::realpath($clean_root);
+    if (defined($real) && length("" . $real) > 0) { $clean_root = Workspace::clean_path("" . $real); }
+    my int $rlen = length($clean_root);
+    my array @files = ();
+    Analyzer::_scan_strada_files($clean_root, $clean_root, \@files, 0);
+
+    my array @classes = ();
+    my array @edges = ();
+    for (my int $fi = 0; $fi < size(@files); $fi = $fi + 1) {
+        my str $fp = $files[$fi];
+        my scalar $raw = core::slurp($fp);
+        if (!defined($raw)) { next; }
+        my str $rel = ($rlen > 0 && index($fp, $clean_root . "/") == 0)
+            ? substr($fp, $rlen + 1, length($fp) - $rlen - 1) : $fp;
+        my array @lines = split("\n", "" . $raw);
+        my str $cls_name = "" . core::basename($fp);
+        if ($cls_name =~ /^(.+)\.strada$/) { $cls_name = $1; }
+        my int $cls_line = 1;
+        my str $extends = "";
+        my array @uses = ();
+        my array @fields = ();
+        my array @methods = ();
+        my int $found_pkg = 0;
+
+        for (my int $li = 0; $li < size(@lines); $li = $li + 1) {
+            my str $t = trim($lines[$li]);
+            my int $ln = $li + 1;
+            if ($t =~ /^package\s+([A-Za-z_][A-Za-z0-9_:]*)\s*;/) {
+                $cls_name = $1;
+                $cls_line = $ln;
+                $found_pkg = 1;
+            } elsif ($t =~ /^extends\s+([A-Za-z_][A-Za-z0-9_:]*)\s*;/) {
+                $extends = $1;
+            } elsif ($t =~ /^use\s+([A-Za-z_][A-Za-z0-9_:]*)\s*;/) {
+                my str $um = $1;
+                if ($um ne "strict" && $um ne "warnings") {
+                    push(@uses, $um);
+                }
+            } elsif ($t =~ /^has\s+(?:(ro|rw)\s+)?([A-Za-z0-9_<>]+)\s+([\$\@\%][A-Za-z_][A-Za-z0-9_]*)/) {
+                my str $acc = defined($1) && length($1) > 0 ? ($1 . " ") : "";
+                push(@fields, { "name" => $3, "type" => $acc . $2, "line" => $ln });
+            } elsif ($t =~ /^(?:(?:(async|extern|private)\s+))?(?:func|fn)\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(([^)]*)\)\s*([A-Za-z0-9_<>:]*)/) {
+                my str $ret = defined($4) && length($4) > 0 ? $4 : "void";
+                push(@methods, { "name" => $2, "params" => $3, "ret" => $ret, "line" => $ln });
+            }
+        }
+        if ($found_pkg == 1 || size(@methods) > 0 || size(@fields) > 0) {
+            push(@classes, {
+                "name"    => $cls_name,
+                "file"    => $fp,
+                "rel"     => $rel,
+                "line"    => $cls_line,
+                "extends" => $extends,
+                "uses"    => \@uses,
+                "fields"  => \@fields,
+                "methods" => \@methods
+            });
+            if (length($extends) > 0) {
+                push(@edges, { "from" => $cls_name, "to" => $extends, "kind" => "extends" });
+            }
+            for (my int $ui = 0; $ui < size(@uses); $ui = $ui + 1) {
+                push(@edges, { "from" => $cls_name, "to" => $uses[$ui], "kind" => "use" });
+            }
+        }
+    }
+    return { "ok" => 1, "classes" => \@classes, "edges" => \@edges };
+}

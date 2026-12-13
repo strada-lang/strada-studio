@@ -213,7 +213,71 @@
     return out;
   }
 
-  function highlightStrada(text, activeLine, diagMap, debugLine, highlightWord) {
+  function applyLineMarks(lineHtml, ranges) {
+    if (!ranges || !ranges.length) return lineHtml;
+    const sorted = ranges
+      .filter((r) => r && r.ec > r.sc)
+      .slice()
+      .sort((a, b) => a.sc - b.sc);
+    if (!sorted.length) return lineHtml;
+
+    const s = String(lineHtml || "");
+    const n = s.length;
+    let i = 0;
+    let col = 0;
+    let ri = 0;
+    let openCls = null;
+    let out = "";
+
+    const targetClsAt = (c) => {
+      while (ri < sorted.length && c >= sorted[ri].ec) ri++;
+      if (ri < sorted.length && c >= sorted[ri].sc && c < sorted[ri].ec) {
+        return sorted[ri].cls || "find-hit";
+      }
+      return null;
+    };
+
+    while (i < n) {
+      if (s[i] === "<") {
+        const gt = s.indexOf(">", i);
+        if (gt >= 0) {
+          if (openCls) {
+            out += "</mark>";
+            out += s.slice(i, gt + 1);
+            out += '<mark class="' + openCls + '">';
+          } else {
+            out += s.slice(i, gt + 1);
+          }
+          i = gt + 1;
+          continue;
+        }
+      }
+
+      let atom = s[i];
+      let step = 1;
+      if (s[i] === "&") {
+        const em = s.slice(i, i + 12).match(/^&[A-Za-z0-9#]+;/);
+        if (em) {
+          atom = em[0];
+          step = em[0].length;
+        }
+      }
+
+      const want = targetClsAt(col);
+      if (want !== openCls) {
+        if (openCls) out += "</mark>";
+        if (want) out += '<mark class="' + want + '">';
+        openCls = want;
+      }
+      out += atom;
+      i += step;
+      col += 1;
+    }
+    if (openCls) out += "</mark>";
+    return out;
+  }
+
+  function highlightStrada(text, activeLine, diagMap, debugLine, highlightWord, marksByLine) {
     const lines = text.split("\n");
     const state = { inComment: false, inPod: false };
     const html = new Array(lines.length);
@@ -229,20 +293,27 @@
       if (debugLine && ln === debugLine) cls += " debug-line";
       if (sev === "error") cls += " diag-err";
       else if (sev === "warning") cls += " diag-warn";
-      const rendered = highlightLine(lines[idx], state, highlightWord);
+      let rendered = highlightLine(lines[idx], state, highlightWord);
+      if (marksByLine && marksByLine[ln] && marksByLine[ln].length) {
+        rendered = applyLineMarks(rendered, marksByLine[ln]);
+      }
       html[idx] = '<span class="' + cls + '">' + (rendered || " ") + "</span>";
     }
     return html.join("");
   }
 
-  function highlightPlain(text, activeLine, debugLine) {
+  function highlightPlain(text, activeLine, debugLine, marksByLine) {
     const lines = text.split("\n");
     return lines.map((l, idx) => {
       const ln = idx + 1;
       let cls = "code-line";
       if (ln === activeLine) cls += " active-line";
       if (debugLine && ln === debugLine) cls += " debug-line";
-      return '<span class="' + cls + '">' + (escHtml(l) || " ") + "</span>";
+      let rendered = escHtml(l);
+      if (marksByLine && marksByLine[ln] && marksByLine[ln].length) {
+        rendered = applyLineMarks(rendered, marksByLine[ln]);
+      }
+      return '<span class="' + cls + '">' + (rendered || " ") + "</span>";
     }).join("");
   }
 
@@ -382,6 +453,7 @@
   global.StradaLang = {
     highlightStrada,
     highlightPlain,
+    applyLineMarks,
     formatStrada,
     findMatchingBracket,
     suggestQuickFixes,

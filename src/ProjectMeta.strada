@@ -168,30 +168,11 @@ func save_icon_base64(str $workspace, str $b64_png, str $rel_png) scalar {
     };
 }
 
-func build_macos_bundle(str $workspace, str $strada_ui_dir) scalar {
-    if (Compiler::is_macos() != 1) {
-        return { "ok" => 0, "output" => "macOS .app bundling requires macOS.", "app_path" => "" };
-    }
-    my scalar $meta = ProjectMeta::load($workspace);
+func _bundle_macos_app_into(str $workspace, scalar $meta, str $bin_src, str $app_dir) void {
     my str $app_name = ProjectMeta::_hstr($meta, "name", "StradaApp");
     my str $bundle_id = ProjectMeta::_hstr($meta, "bundle_id", "org.strada.app");
     my str $ver = ProjectMeta::_hstr($meta, "version", "1.0.0");
-    my str $engine = ProjectMeta::_hstr($meta, "engine", "");
-    my str $main_rel = ProjectMeta::_hstr($meta, "main_file", "src/main.strada");
-    my str $main_abs = substr($main_rel, 0, 1) eq "/"
-                       ? $main_rel
-                       : Workspace::join_path($workspace, $main_rel);
-    if (core::is_file($main_abs) != 1) {
-        return { "ok" => 0, "output" => "Main source file not found: " . $main_abs, "app_path" => "" };
-    }
-
-    my scalar $bres = Compiler::build_file($main_abs, $engine, $strada_ui_dir);
-    if ($bres->{"ok"} != 1) {
-        return { "ok" => 0, "output" => "Build failed:\n" . $bres->{"output"}, "app_path" => "" };
-    }
-    my str $bin_src = "" . $bres->{"binary"};
     my str $bin_name = FormCodeGen::sanitize_ident($app_name, "StradaApp");
-    my str $app_dir = Workspace::join_path($workspace, $app_name . ".app");
     my str $macos_dir = $app_dir . "/Contents/MacOS";
     my str $res_dir = $app_dir . "/Contents/Resources";
     core::system("rm -rf " . Compiler::shell_quote($app_dir) .
@@ -228,11 +209,167 @@ func build_macos_bundle(str $workspace, str $strada_ui_dir) scalar {
         "  <key>NSHighResolutionCapable</key><true/>\n" .
         "</dict></plist>\n";
     core::spew($app_dir . "/Contents/Info.plist", $plist);
+}
+
+func build_macos_bundle(str $workspace, str $strada_ui_dir) scalar {
+    if (Compiler::is_macos() != 1) {
+        return { "ok" => 0, "output" => "macOS .app bundling requires macOS.", "app_path" => "" };
+    }
+    my scalar $meta = ProjectMeta::load($workspace);
+    my str $app_name = ProjectMeta::_hstr($meta, "name", "StradaApp");
+    my str $engine = ProjectMeta::_hstr($meta, "engine", "");
+    my str $main_rel = ProjectMeta::_hstr($meta, "main_file", "src/main.strada");
+    my str $main_abs = substr($main_rel, 0, 1) eq "/"
+                       ? $main_rel
+                       : Workspace::join_path($workspace, $main_rel);
+    if (core::is_file($main_abs) != 1) {
+        return { "ok" => 0, "output" => "Main source file not found: " . $main_abs, "app_path" => "" };
+    }
+
+    my scalar $bres = Compiler::build_file($main_abs, $engine, $strada_ui_dir);
+    if ($bres->{"ok"} != 1) {
+        return { "ok" => 0, "output" => "Build failed:\n" . $bres->{"output"}, "app_path" => "" };
+    }
+    my str $bin_src = "" . $bres->{"binary"};
+    my str $app_dir = Workspace::join_path($workspace, $app_name . ".app");
+    ProjectMeta::_bundle_macos_app_into($workspace, $meta, $bin_src, $app_dir);
 
     return {
         "ok"       => 1,
         "app_path" => $app_dir,
         "output"   => $bres->{"output"} . "\nBundled macOS app: " . $app_dir
+    };
+}
+
+func _sha256_file(str $path) str {
+    my scalar $sres = Compiler::run_cmd_capture("shasum -a 256 " . Compiler::shell_quote($path) . " 2>/dev/null");
+    if (int($sres->{"code"}) != 0) { return ""; }
+    my str $line = trim("" . ($sres->{"output"} // ""));
+    my array @parts = split(/\s+/, $line);
+    return size(@parts) > 0 ? $parts[0] : "";
+}
+
+func _bytes_file(str $path) int {
+    my scalar $zres = Compiler::run_cmd_capture("wc -c < " . Compiler::shell_quote($path) . " 2>/dev/null");
+    if (int($zres->{"code"}) != 0) { return 0; }
+    return int(trim("" . ($zres->{"output"} // "0")));
+}
+
+func publish_release(str $workspace, str $strada_ui_dir, str $target, int $codesign) scalar {
+    my str $tgt = lc(trim($target));
+    if (length($tgt) == 0) { $tgt = "tarball"; }
+    my scalar $meta = ProjectMeta::load($workspace);
+    my str $app_name = ProjectMeta::_hstr($meta, "name", "StradaApp");
+    my str $ident = lc(FormCodeGen::sanitize_ident($app_name, "stradaapp"));
+    my str $ver = ProjectMeta::_hstr($meta, "version", "1.0.0");
+    my str $engine = ProjectMeta::_hstr($meta, "engine", "");
+    my str $main_rel = ProjectMeta::_hstr($meta, "main_file", "src/main.strada");
+    my str $main_abs = substr($main_rel, 0, 1) eq "/" ? $main_rel : Workspace::join_path($workspace, $main_rel);
+
+    if ($tgt eq "check_mobile") {
+        my array @checks = ();
+        my scalar $xcr = Compiler::run_cmd_capture("command -v xcrun 2>/dev/null && xcodebuild -version 2>/dev/null | head -n 1");
+        my int $has_ios_tools = (int($xcr->{"code"}) == 0 && length(trim("" . $xcr->{"output"})) > 0) ? 1 : 0;
+        my int $has_ios_dir = core::is_dir(Workspace::join_path($workspace, "ios")) == 1 ? 1 : 0;
+        push(@checks, { "name" => "Xcode / xcrun", "ok" => $has_ios_tools, "detail" => $has_ios_tools ? trim("" . $xcr->{"output"}) : "Xcode CLI tools not detected" });
+        push(@checks, { "name" => "Workspace ios/ project", "ok" => $has_ios_dir, "detail" => $has_ios_dir ? "Found ios/" : "No ios/ folder in workspace" });
+
+        my scalar $gr = Compiler::run_cmd_capture("command -v gradle 2>/dev/null || test -x " . Compiler::shell_quote(Workspace::join_path($workspace, "android/gradlew")));
+        my int $has_android_tools = int($gr->{"code"}) == 0 ? 1 : 0;
+        my int $has_android_dir = core::is_dir(Workspace::join_path($workspace, "android")) == 1 ? 1 : 0;
+        push(@checks, { "name" => "Gradle / Android toolchain", "ok" => $has_android_tools, "detail" => $has_android_tools ? "Available" : "gradle / gradlew not detected" });
+        push(@checks, { "name" => "Workspace android/ project", "ok" => $has_android_dir, "detail" => $has_android_dir ? "Found android/" : "No android/ folder in workspace" });
+
+        my str $mb_dir = length($strada_ui_dir) > 0 ? ($strada_ui_dir . "/mobile/strada") : "";
+        my int $has_mb = (length($mb_dir) > 0 && core::is_dir($mb_dir) == 1) ? 1 : 0;
+        push(@checks, { "name" => "Strada MobileBridge", "ok" => $has_mb, "detail" => $has_mb ? $mb_dir : "MobileBridge path missing" });
+
+        my str $summary = "Mobile readiness check finished (" . size(@checks) . " checks).";
+        return {
+            "ok"            => 1,
+            "target"        => "check_mobile",
+            "artifact_path" => $workspace,
+            "archive_path"  => "",
+            "sha256"        => "",
+            "size_bytes"    => 0,
+            "output"        => $summary,
+            "checks"        => \@checks
+        };
+    }
+
+    if (core::is_file($main_abs) != 1) {
+        return { "ok" => 0, "target" => $tgt, "artifact_path" => "", "archive_path" => "", "sha256" => "", "size_bytes" => 0, "output" => "Main source file not found: " . $main_abs, "checks" => [] };
+    }
+
+    my str $dist_dir = Workspace::join_path($workspace, "dist");
+    if (core::is_dir($dist_dir) != 1) { core::mkdir($dist_dir, 493); }
+
+    my scalar $prep = Compiler::prepare_build_cfg($main_abs, $engine, $strada_ui_dir, "release");
+    if ($prep->{"ok"} != 1) {
+        return { "ok" => 0, "target" => $tgt, "artifact_path" => "", "archive_path" => "", "sha256" => "", "size_bytes" => 0, "output" => "" . ($prep->{"output"} // "Release prepare failed"), "checks" => [] };
+    }
+    my scalar $bres = Compiler::run_cmd_capture("" . $prep->{"cmd"});
+    if (int($bres->{"code"}) != 0) {
+        return { "ok" => 0, "target" => $tgt, "artifact_path" => "", "archive_path" => "", "sha256" => "", "size_bytes" => 0, "output" => "Release build failed:\n" . $bres->{"output"}, "checks" => [] };
+    }
+    my str $bin_src = "" . $prep->{"binary"};
+
+    if ($tgt eq "macos_app") {
+        if (Compiler::is_macos() != 1) {
+            return { "ok" => 0, "target" => $tgt, "artifact_path" => "", "archive_path" => "", "sha256" => "", "size_bytes" => 0, "output" => "macOS .app release requires macOS.", "checks" => [] };
+        }
+        my str $app_dir = Workspace::join_path($dist_dir, $app_name . ".app");
+        ProjectMeta::_bundle_macos_app_into($workspace, $meta, $bin_src, $app_dir);
+        my str $log = "" . $bres->{"output"} . "\nBundled release app: " . $app_dir;
+        if ($codesign == 1) {
+            my scalar $cs = Compiler::run_cmd_capture("codesign --force --deep --sign - " . Compiler::shell_quote($app_dir) . " 2>&1");
+            $log = $log . "\ncodesign exit " . int($cs->{"code"}) . ": " . trim("" . $cs->{"output"});
+        }
+        my str $zip_path = Workspace::join_path($dist_dir, $ident . "-" . $ver . "-macos.zip");
+        core::system("rm -f " . Compiler::shell_quote($zip_path));
+        my scalar $dz = Compiler::run_cmd_capture("ditto -c -k --sequesterRsrc --keepParent " . Compiler::shell_quote($app_dir) . " " . Compiler::shell_quote($zip_path) . " 2>&1");
+        if (int($dz->{"code"}) != 0 || core::is_file($zip_path) != 1) {
+            return { "ok" => 0, "target" => $tgt, "artifact_path" => $app_dir, "archive_path" => $zip_path, "sha256" => "", "size_bytes" => 0, "output" => $log . "\nditto failed:\n" . $dz->{"output"}, "checks" => [] };
+        }
+        my str $sha = ProjectMeta::_sha256_file($zip_path);
+        my int $sz = ProjectMeta::_bytes_file($zip_path);
+        return {
+            "ok"            => 1,
+            "target"        => $tgt,
+            "artifact_path" => $app_dir,
+            "archive_path"  => $zip_path,
+            "sha256"        => $sha,
+            "size_bytes"    => $sz,
+            "output"        => $log . "\nCreated archive: " . $zip_path . " (" . $sz . " bytes, SHA-256: " . $sha . ")",
+            "checks"        => []
+        };
+    }
+
+    # Default: tarball release
+    my str $pkg_stem = $ident . "-" . $ver;
+    my str $stage_dir = Workspace::join_path($dist_dir, $pkg_stem);
+    my str $bin_name = FormCodeGen::sanitize_ident($app_name, "StradaApp");
+    core::system("rm -rf " . Compiler::shell_quote($stage_dir) . " && mkdir -p " . Compiler::shell_quote($stage_dir));
+    core::system("cp " . Compiler::shell_quote($bin_src) . " " . Compiler::shell_quote($stage_dir . "/" . $bin_name));
+    core::spew($stage_dir . "/README.txt", $app_name . " v" . $ver . "\nBuilt with Strada Studio (Release)\nRun: ./" . $bin_name . "\n");
+
+    my str $tgz_path = Workspace::join_path($dist_dir, $pkg_stem . ".tar.gz");
+    core::system("rm -f " . Compiler::shell_quote($tgz_path));
+    my scalar $tres = Compiler::run_cmd_capture("tar -czf " . Compiler::shell_quote($tgz_path) . " -C " . Compiler::shell_quote($dist_dir) . " " . Compiler::shell_quote($pkg_stem) . " 2>&1");
+    if (int($tres->{"code"}) != 0 || core::is_file($tgz_path) != 1) {
+        return { "ok" => 0, "target" => $tgt, "artifact_path" => $stage_dir, "archive_path" => $tgz_path, "sha256" => "", "size_bytes" => 0, "output" => "tar failed:\n" . $tres->{"output"}, "checks" => [] };
+    }
+    my str $sha = ProjectMeta::_sha256_file($tgz_path);
+    my int $sz = ProjectMeta::_bytes_file($tgz_path);
+    return {
+        "ok"            => 1,
+        "target"        => $tgt,
+        "artifact_path" => $stage_dir,
+        "archive_path"  => $tgz_path,
+        "sha256"        => $sha,
+        "size_bytes"    => $sz,
+        "output"        => $bres->{"output"} . "\nPublished release tarball: " . $tgz_path . " (" . $sz . " bytes, SHA-256: " . $sha . ")",
+        "checks"        => []
     };
 }
 

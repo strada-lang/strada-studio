@@ -494,6 +494,91 @@ func _load_proj_build_opts(str $file_path) scalar {
     return (defined($parsed) && ref($parsed) eq "HASH") ? $parsed : {};
 }
 
+func _clean_dir_no_slash(str $d) str {
+    my str $res = $d;
+    while (length($res) > 1 && substr($res, length($res) - 1, 1) eq "/") {
+        $res = substr($res, 0, length($res) - 1);
+    }
+    return $res;
+}
+
+func _load_sln_dep_dirs(str $file_path) scalar {
+    my array @dirs = ();
+    my scalar $freal = core::realpath($file_path);
+    my str $fabs = defined($freal) && length("" . $freal) > 0 ? Compiler::_clean_dir_no_slash("" . $freal) : Compiler::_clean_dir_no_slash($file_path);
+    my str $cur = Compiler::_clean_dir_no_slash("" . (core::dirname($fabs) // "."));
+    my str $sln_dir = "";
+    my str $sln_file = "";
+    for (my int $up = 0; $up < 6; $up = $up + 1) {
+        my str $cand = $cur . "/strada-solution.json";
+        if (core::is_file($cand) == 1) {
+            $sln_dir = $cur;
+            $sln_file = $cand;
+            last;
+        }
+        my str $par = Compiler::_clean_dir_no_slash("" . (core::dirname($cur) // ""));
+        if (length($par) == 0 || $par eq $cur) { last; }
+        $cur = $par;
+    }
+    if (length($sln_file) == 0) { return \@dirs; }
+    my scalar $raw = core::slurp($sln_file);
+    my scalar $parsed = defined($raw) ? JSON::decode("" . $raw) : undef;
+    if (!defined($parsed) || ref($parsed) ne "HASH" || !exists($parsed, "projects") || ref($parsed->{"projects"}) ne "ARRAY") {
+        return \@dirs;
+    }
+    my scalar $projs = $parsed->{"projects"};
+    my int $pn = size($projs);
+    my array @resolved = ();
+    for (my int $i = 0; $i < $pn; $i = $i + 1) {
+        my scalar $it = $projs->[$i];
+        if (!defined($it) || ref($it) ne "HASH") { next; }
+        my str $ref_p = "" . ($it->{"rel"} // ($it->{"path"} // ""));
+        if (length($ref_p) == 0) { next; }
+        my str $abs_p = substr($ref_p, 0, 1) eq "/" ? $ref_p : ($ref_p eq "." ? $sln_dir : ($sln_dir . "/" . $ref_p));
+        my scalar $rp = core::realpath($abs_p);
+        my str $clean_p = defined($rp) && length("" . $rp) > 0 ? Compiler::_clean_dir_no_slash("" . $rp) : Compiler::_clean_dir_no_slash($abs_p);
+        push(@resolved, {
+            "name" => "" . ($it->{"name"} // ""),
+            "rel"  => "" . ($it->{"rel"} // $ref_p),
+            "path" => $clean_p,
+            "deps" => (exists($it, "deps") && ref($it->{"deps"}) eq "ARRAY") ? $it->{"deps"} : []
+        });
+    }
+    my scalar $owner = undef;
+    my int $best_len = -1;
+    for (my int $i = 0; $i < size(@resolved); $i = $i + 1) {
+        my str $pdir = "" . $resolved[$i]->{"path"};
+        if ($fabs eq $pdir || index($fabs, $pdir . "/") == 0) {
+            if (length($pdir) > $best_len) {
+                $best_len = length($pdir);
+                $owner = $resolved[$i];
+            }
+        }
+    }
+    if (!defined($owner)) { return \@dirs; }
+    my scalar $deps = $owner->{"deps"};
+    my hash %seen = ();
+    for (my int $i = 0; $i < size($deps); $i = $i + 1) {
+        my str $dk = "" . $deps->[$i];
+        for (my int $j = 0; $j < size(@resolved); $j = $j + 1) {
+            my scalar $cand = $resolved[$j];
+            if ("" . $cand->{"rel"} eq $dk || "" . $cand->{"name"} eq $dk || "" . $cand->{"path"} eq $dk) {
+                my str $dp = "" . $cand->{"path"};
+                my str $dsrc = $dp . "/src";
+                if (core::is_dir($dsrc) == 1 && !exists(\%seen, $dsrc)) {
+                    $seen{$dsrc} = 1;
+                    push(@dirs, $dsrc);
+                }
+                if (core::is_dir($dp) == 1 && !exists(\%seen, $dp)) {
+                    $seen{$dp} = 1;
+                    push(@dirs, $dp);
+                }
+            }
+        }
+    }
+    return \@dirs;
+}
+
 func prepare_build_cfg(str $file_path, str $engine_in, str $strada_ui_dir, str $config_in) scalar {
     if (core::is_file($file_path) != 1) {
         return {
@@ -536,6 +621,10 @@ func prepare_build_cfg(str $file_path, str $engine_in, str $strada_ui_dir, str $
     my scalar $inc_dirs = Compiler::_split_opts("" . ($popts->{"include_dirs"} // ""));
     for (my int $ii = 0; $ii < size($inc_dirs); $ii = $ii + 1) {
         $extra_inc = $extra_inc . " -L " . Compiler::shell_quote($inc_dirs->[$ii]);
+    }
+    my scalar $sln_inc_dirs = Compiler::_load_sln_dep_dirs($file_path);
+    for (my int $si = 0; $si < size($sln_inc_dirs); $si = $si + 1) {
+        $extra_inc = $extra_inc . " -L " . Compiler::shell_quote($sln_inc_dirs->[$si]);
     }
     my scalar $c_incs = Compiler::_split_opts("" . ($popts->{"c_includes"} // ""));
     for (my int $ci = 0; $ci < size($c_incs); $ci = $ci + 1) {

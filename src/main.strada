@@ -10,6 +10,8 @@ use FormHandlers;
 use ProjectGen;
 use Settings;
 use ProjectMeta;
+use Solution;
+use DataExplorer;
 use Git;
 use TestRunner;
 use Debugger;
@@ -1058,6 +1060,107 @@ func main(int $argc, array @argv) int {
         return JSON::encode(Settings::load_session(_arg_str($a, 0, $g_workspace)));
     });
 
+    # Multi-project Solution Explorer RPCs
+    WebView::bind_sync($w, "sln_load", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(Solution::load(_arg_str($a, 0, $g_workspace)));
+    });
+
+    WebView::bind_sync($w, "sln_init", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(Solution::create_from_workspace(_arg_str($a, 0, $g_workspace), _arg_str($a, 1, "")));
+    });
+
+    WebView::bind_sync($w, "sln_add_project", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(Solution::add_project(_arg_str($a, 0, $g_workspace), _arg_str($a, 1, "")));
+    });
+
+    WebView::bind_sync($w, "sln_remove_project", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(Solution::remove_project(_arg_str($a, 0, $g_workspace), _arg_str($a, 1, "")));
+    });
+
+    WebView::bind_sync($w, "sln_set_startup", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(Solution::set_startup(_arg_str($a, 0, $g_workspace), _arg_str($a, 1, "")));
+    });
+
+    WebView::bind_sync($w, "sln_set_deps", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        my scalar $deps = size($a) > 2 ? $a->[2] : [];
+        return JSON::encode(Solution::set_deps(_arg_str($a, 0, $g_workspace), _arg_str($a, 1, ""), $deps));
+    });
+
+    WebView::bind_sync($w, "sln_build_order", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(Solution::build_order(_arg_str($a, 0, $g_workspace)));
+    });
+
+    # Hover quick-info, Peek Definition & Class Hierarchy RPCs
+    WebView::bind_sync($w, "code_symbol_info", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(Analyzer::symbol_info(_arg_str($a, 0, $g_workspace), _arg_str($a, 1, ""), _arg_str($a, 2, "")));
+    });
+
+    WebView::bind_sync($w, "code_peek_def", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(Analyzer::peek_definition(_arg_str($a, 0, $g_workspace), _arg_str($a, 1, "")));
+    });
+
+    WebView::bind_sync($w, "analyzer_class_hierarchy", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(Analyzer::class_hierarchy(_arg_str($a, 0, $g_workspace)));
+    });
+
+    # Code Snippets RPCs
+    WebView::bind_sync($w, "snippets_load", func (str $req) str {
+        return JSON::encode({ "ok" => 1, "path" => Settings::snippets_path(), "snippets" => Settings::load_snippets() });
+    });
+
+    WebView::bind_sync($w, "snippets_save", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        my scalar $list = size($a) > 0 ? $a->[0] : [];
+        return JSON::encode(Settings::save_snippets($list));
+    });
+
+    # Built-in SQLite Data Explorer RPCs
+    WebView::bind_sync($w, "db_discover", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(DataExplorer::discover_dbs(_arg_str($a, 0, $g_workspace)));
+    });
+
+    WebView::bind_sync($w, "db_tables", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(DataExplorer::list_tables(_arg_str($a, 0, "")));
+    });
+
+    WebView::bind_sync($w, "db_preview", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(DataExplorer::preview_table(_arg_str($a, 0, ""), _arg_str($a, 1, ""), _arg_int($a, 2, 100)));
+    });
+
+    WebView::bind_sync($w, "db_query", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(DataExplorer::run_query(_arg_str($a, 0, ""), _arg_str($a, 1, "")));
+    });
+
+    WebView::bind_sync($w, "db_create", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(DataExplorer::create_sample_db(_arg_str($a, 0, "")));
+    });
+
+    # Publish & Release Studio RPC
+    WebView::bind_sync($w, "project_publish", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(ProjectMeta::publish_release(
+            _arg_str($a, 0, $g_workspace),
+            $g_strada_ui_dir,
+            _arg_str($a, 1, "tarball"),
+            _arg_int($a, 2, 0)
+        ));
+    });
+
     my str $html = _load_ui_html($g_studio_dir);
     WebView::set_html($w, $html);
 
@@ -1091,7 +1194,10 @@ func main(int $argc, array @argv) int {
                 { "label" => "Paste",      "action" => "std:paste",     "shortcut" => "Cmd+V" },
                 { "label" => "Select All", "action" => "std:selectAll", "shortcut" => "Cmd+A" },
                 { "type" => "separator" },
-                { "label" => "Find & Replace...", "action" => "edit.find", "shortcut" => "Cmd+F" }
+                { "label" => "Find & Replace...",      "action" => "edit.find",            "shortcut" => "Cmd+F" },
+                { "label" => "Select Next Occurrence", "action" => "edit.select_next_occ", "shortcut" => "Cmd+D" },
+                { "label" => "Peek Definition",        "action" => "edit.peek_def",        "shortcut" => "Opt+F12" },
+                { "label" => "Code Snippets...",       "action" => "edit.snippets",        "shortcut" => "" }
             ]
         },
         {
@@ -1116,8 +1222,10 @@ func main(int $argc, array @argv) int {
             "title" => "Build",
             "items" => [
                 { "label" => "Check Syntax",    "action" => "build.check",   "shortcut" => "Cmd+K" },
-                { "label" => "Build",           "action" => "build.compile", "shortcut" => "Cmd+B" },
-                { "label" => "Build & Run",     "action" => "build.run",     "shortcut" => "Cmd+R" },
+                { "label" => "Build",                  "action" => "build.compile",  "shortcut" => "Cmd+B" },
+                { "label" => "Build Solution",         "action" => "build.solution", "shortcut" => "Shift+Cmd+B" },
+                { "label" => "Build & Run",            "action" => "build.run",      "shortcut" => "Cmd+R" },
+                { "label" => "Publish / Release...",   "action" => "build.publish",  "shortcut" => "" },
                 { "type" => "separator" },
                 { "label" => "Build iOS .app",  "action" => "build.ios",     "shortcut" => "" }
             ]

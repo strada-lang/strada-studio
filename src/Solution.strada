@@ -1,0 +1,451 @@
+package Solution;
+version "1.0.0";
+
+use JSON;
+use Workspace;
+use ProjectMeta;
+use Compiler;
+
+func _norm_dir(str $dir) str {
+    my str $c = Workspace::clean_path($dir);
+    if (length($c) == 0) { return ""; }
+    my scalar $rp = core::realpath($c);
+    if (defined($rp) && length("" . $rp) > 0) {
+        return Workspace::clean_path("" . $rp);
+    }
+    return $c;
+}
+
+func _resolve_proj_dir(str $workspace, str $proj_ref) str {
+    my str $r = trim($proj_ref);
+    if (length($r) == 0) { return ""; }
+    if (substr($r, 0, 1) eq "/") {
+        return Solution::_norm_dir($r);
+    }
+    if ($r eq ".") {
+        return Solution::_norm_dir($workspace);
+    }
+    return Solution::_norm_dir(Workspace::join_path($workspace, $r));
+}
+
+func _rel_proj_dir(str $workspace, str $abs_dir) str {
+    my str $ws = Solution::_norm_dir($workspace);
+    my str $ad = Solution::_norm_dir($abs_dir);
+    if ($ad eq $ws) { return "."; }
+    my int $wlen = length($ws);
+    if ($wlen > 0 && index($ad, $ws . "/") == 0) {
+        return substr($ad, $wlen + 1, length($ad) - $wlen - 1);
+    }
+    return $ad;
+}
+
+func sln_path(str $workspace) str {
+    return Workspace::join_path(Solution::_norm_dir($workspace), "strada-solution.json");
+}
+
+func _should_skip_sln_dir(str $name) int {
+    if (Workspace::should_skip_name($name)) { return 1; }
+    if ($name eq "dist" || $name eq "Strada Studio.app") { return 1; }
+    return 0;
+}
+
+func _scan_projects_rec(str $ws, str $cur, int $depth, scalar $out, scalar $seen) void {
+    my str $ncur = Solution::_norm_dir($cur);
+    if (core::is_file($ncur . "/strada-project.json") == 1 && !exists($seen, $ncur)) {
+        $seen->{$ncur} = 1;
+        my scalar $meta = ProjectMeta::load($ncur);
+        push($out, {
+            "name"      => "" . ($meta->{"name"} // core::basename($ncur)),
+            "rel"       => Solution::_rel_proj_dir($ws, $ncur),
+            "path"      => $ncur,
+            "engine"    => "" . ($meta->{"engine"} // "cli"),
+            "main_file" => "" . ($meta->{"main_file"} // "src/main.strada"),
+            "deps"      => []
+        });
+    }
+    if ($depth >= 2) { return; }
+    my scalar $raw = core::readdir($ncur);
+    if (!defined($raw)) { return; }
+    my array @entries = sort($raw);
+    foreach my str $en (@entries) {
+        if (Solution::_should_skip_sln_dir($en)) { next; }
+        my str $sub = Workspace::join_path($ncur, $en);
+        if (core::is_dir($sub) == 1) {
+            Solution::_scan_projects_rec($ws, $sub, $depth + 1, $out, $seen);
+        }
+    }
+}
+
+func discover_projects(str $workspace) scalar {
+    my str $ws = Solution::_norm_dir($workspace);
+    my array @out = ();
+    my hash %seen = ();
+    if (length($ws) > 0 && core::is_dir($ws) == 1) {
+        Solution::_scan_projects_rec($ws, $ws, 0, \@out, \%seen);
+    }
+    return \@out;
+}
+
+func _normalize_project_entry(str $ws, scalar $item) scalar {
+    if (!defined($item) || ref($item) ne "HASH") { return undef; }
+    my str $raw_ref = "";
+    if (exists($item, "rel") && defined($item->{"rel"}) && length("" . $item->{"rel"}) > 0) {
+        $raw_ref = "" . $item->{"rel"};
+    } elsif (exists($item, "path") && defined($item->{"path"})) {
+        $raw_ref = "" . $item->{"path"};
+    }
+    my str $abs = Solution::_resolve_proj_dir($ws, $raw_ref);
+    if (length($abs) == 0) { return undef; }
+    my str $rel = Solution::_rel_proj_dir($ws, $abs);
+    my scalar $meta = ProjectMeta::load($abs);
+    my str $name = exists($item, "name") && defined($item->{"name"}) && length("" . $item->{"name"}) > 0
+        ? ("" . $item->{"name"})
+        : ("" . ($meta->{"name"} // core::basename($abs)));
+    my str $eng = "" . ($meta->{"engine"} // ($item->{"engine"} // "cli"));
+    my str $mf = "" . ($meta->{"main_file"} // ($item->{"main_file"} // "src/main.strada"));
+    my array @deps = ();
+    if (exists($item, "deps") && defined($item->{"deps"}) && ref($item->{"deps"}) eq "ARRAY") {
+        my scalar $darr = $item->{"deps"};
+        my int $dn = size($darr);
+        for (my int $i = 0; $i < $dn; $i = $i + 1) {
+            my str $dv = trim("" . ($darr->[$i] // ""));
+            if (length($dv) > 0 && $dv ne $rel && $dv ne $name) {
+                push(@deps, $dv);
+            }
+        }
+    }
+    return {
+        "name"      => $name,
+        "rel"       => $rel,
+        "path"      => $abs,
+        "engine"    => $eng,
+        "main_file" => $mf,
+        "deps"      => \@deps
+    };
+}
+
+func load(str $workspace) scalar {
+    my str $ws = Solution::_norm_dir($workspace);
+    my str $p = Solution::sln_path($ws);
+    my str $def_name = "" . (core::basename($ws) // "Solution");
+    my scalar $disc = Solution::discover_projects($ws);
+    if (core::is_file($p) != 1) {
+        return {
+            "ok"           => 1,
+            "has_solution" => 0,
+            "path"         => $p,
+            "name"         => $def_name,
+            "startup"      => "",
+            "projects"     => [],
+            "discovered"   => $disc
+        };
+    }
+    my scalar $raw = core::slurp($p);
+    my scalar $parsed = defined($raw) ? JSON::decode("" . $raw) : undef;
+    if (!defined($parsed) || ref($parsed) ne "HASH") {
+        return {
+            "ok"           => 1,
+            "has_solution" => 1,
+            "path"         => $p,
+            "name"         => $def_name,
+            "startup"      => "",
+            "projects"     => [],
+            "discovered"   => $disc
+        };
+    }
+    my str $sname = exists($parsed, "name") && defined($parsed->{"name"}) && length("" . $parsed->{"name"}) > 0
+        ? ("" . $parsed->{"name"}) : $def_name;
+    my str $startup = exists($parsed, "startup") && defined($parsed->{"startup"}) ? ("" . $parsed->{"startup"}) : "";
+    my array @projs = ();
+    my hash %seen = ();
+    if (exists($parsed, "projects") && defined($parsed->{"projects"}) && ref($parsed->{"projects"}) eq "ARRAY") {
+        my scalar $raw_p = $parsed->{"projects"};
+        my int $n = size($raw_p);
+        for (my int $i = 0; $i < $n; $i = $i + 1) {
+            my scalar $pe = Solution::_normalize_project_entry($ws, $raw_p->[$i]);
+            if (!defined($pe)) { next; }
+            my str $k = "" . $pe->{"path"};
+            if (exists(\%seen, $k)) { next; }
+            $seen{$k} = 1;
+            push(@projs, $pe);
+        }
+    }
+    return {
+        "ok"           => 1,
+        "has_solution" => 1,
+        "path"         => $p,
+        "name"         => $sname,
+        "startup"      => $startup,
+        "projects"     => \@projs,
+        "discovered"   => $disc
+    };
+}
+
+func save(str $workspace, scalar $sln) scalar {
+    my str $ws = Solution::_norm_dir($workspace);
+    my str $p = Solution::sln_path($ws);
+    my array @disk_projs = ();
+    my scalar $projs = (defined($sln) && exists($sln, "projects") && ref($sln->{"projects"}) eq "ARRAY")
+        ? $sln->{"projects"} : [];
+    my int $n = size($projs);
+    for (my int $i = 0; $i < $n; $i = $i + 1) {
+        my scalar $pe = Solution::_normalize_project_entry($ws, $projs->[$i]);
+        if (!defined($pe)) { next; }
+        push(@disk_projs, {
+            "name" => $pe->{"name"},
+            "rel"  => $pe->{"rel"},
+            "deps" => $pe->{"deps"}
+        });
+    }
+    my scalar $payload = {
+        "name"     => (defined($sln) && exists($sln, "name") && length("" . $sln->{"name"}) > 0)
+            ? ("" . $sln->{"name"}) : ("" . (core::basename($ws) // "Solution")),
+        "startup"  => (defined($sln) && exists($sln, "startup")) ? ("" . ($sln->{"startup"} // "")) : "",
+        "projects" => \@disk_projs
+    };
+    my int $rc = core::spew($p, JSON::encode($payload));
+    if ($rc == 0) {
+        return { "ok" => 0, "error" => "Failed to write " . $p };
+    }
+    return Solution::load($ws);
+}
+
+func create_from_workspace(str $workspace, str $name) scalar {
+    my str $ws = Solution::_norm_dir($workspace);
+    my scalar $disc = Solution::discover_projects($ws);
+    my str $sname = length(trim($name)) > 0 ? trim($name) : ("" . (core::basename($ws) // "Solution"));
+    my str $startup = "";
+    if (size($disc) > 0) {
+        $startup = "" . $disc->[0]->{"rel"};
+    }
+    return Solution::save($ws, {
+        "name"     => $sname,
+        "startup"  => $startup,
+        "projects" => $disc
+    });
+}
+
+func _match_proj_id(scalar $pe, str $target_rel, str $target_abs, str $raw_id) int {
+    if (!defined($pe)) { return 0; }
+    if ("" . $pe->{"rel"} eq $raw_id || "" . $pe->{"name"} eq $raw_id) { return 1; }
+    if (length($target_rel) > 0 && "" . $pe->{"rel"} eq $target_rel) { return 1; }
+    if (length($target_abs) > 0 && "" . $pe->{"path"} eq $target_abs) { return 1; }
+    return 0;
+}
+
+func add_project(str $workspace, str $proj_dir) scalar {
+    my str $ws = Solution::_norm_dir($workspace);
+    my str $abs = Solution::_resolve_proj_dir($ws, $proj_dir);
+    if (length($abs) == 0 || core::is_dir($abs) != 1) {
+        return { "ok" => 0, "error" => "Project directory not found: " . $proj_dir };
+    }
+    my scalar $sln = Solution::load($ws);
+    my scalar $projs = $sln->{"projects"};
+    my str $rel = Solution::_rel_proj_dir($ws, $abs);
+    my int $n = size($projs);
+    for (my int $i = 0; $i < $n; $i = $i + 1) {
+        if ("" . $projs->[$i]->{"path"} eq $abs) {
+            return Solution::save($ws, $sln);
+        }
+    }
+    my scalar $meta = ProjectMeta::load($abs);
+    push($projs, {
+        "name"      => "" . ($meta->{"name"} // core::basename($abs)),
+        "rel"       => $rel,
+        "path"      => $abs,
+        "engine"    => "" . ($meta->{"engine"} // "cli"),
+        "main_file" => "" . ($meta->{"main_file"} // "src/main.strada"),
+        "deps"      => []
+    });
+    if (length("" . ($sln->{"startup"} // "")) == 0) {
+        $sln->{"startup"} = $rel;
+    }
+    return Solution::save($ws, $sln);
+}
+
+func remove_project(str $workspace, str $proj_rel_or_abs) scalar {
+    my str $ws = Solution::_norm_dir($workspace);
+    my str $abs = Solution::_resolve_proj_dir($ws, $proj_rel_or_abs);
+    my str $rel = Solution::_rel_proj_dir($ws, $abs);
+    my scalar $sln = Solution::load($ws);
+    my scalar $projs = $sln->{"projects"};
+    my array @kept = ();
+    my str $removed_rel = $rel;
+    my str $removed_name = $proj_rel_or_abs;
+    my int $n = size($projs);
+    for (my int $i = 0; $i < $n; $i = $i + 1) {
+        my scalar $pe = $projs->[$i];
+        if (Solution::_match_proj_id($pe, $rel, $abs, $proj_rel_or_abs)) {
+            $removed_rel = "" . $pe->{"rel"};
+            $removed_name = "" . $pe->{"name"};
+            next;
+        }
+        push(@kept, $pe);
+    }
+    # Strip removed project from all remaining dependency lists
+    for (my int $i = 0; $i < size(@kept); $i = $i + 1) {
+        my scalar $old_d = $kept[$i]->{"deps"};
+        my array @nd = ();
+        for (my int $j = 0; $j < size($old_d); $j = $j + 1) {
+            my str $dv = "" . $old_d->[$j];
+            if ($dv eq $removed_rel || $dv eq $removed_name || $dv eq $proj_rel_or_abs) { next; }
+            push(@nd, $dv);
+        }
+        $kept[$i]->{"deps"} = \@nd;
+    }
+    $sln->{"projects"} = \@kept;
+    my str $cur_st = "" . ($sln->{"startup"} // "");
+    if ($cur_st eq $removed_rel || $cur_st eq $removed_name || $cur_st eq $proj_rel_or_abs) {
+        $sln->{"startup"} = size(@kept) > 0 ? ("" . $kept[0]->{"rel"}) : "";
+    }
+    return Solution::save($ws, $sln);
+}
+
+func set_startup(str $workspace, str $proj_rel_or_abs) scalar {
+    my str $ws = Solution::_norm_dir($workspace);
+    my str $abs = Solution::_resolve_proj_dir($ws, $proj_rel_or_abs);
+    my str $rel = Solution::_rel_proj_dir($ws, $abs);
+    my scalar $sln = Solution::load($ws);
+    my scalar $projs = $sln->{"projects"};
+    my str $matched_rel = "";
+    for (my int $i = 0; $i < size($projs); $i = $i + 1) {
+        if (Solution::_match_proj_id($projs->[$i], $rel, $abs, $proj_rel_or_abs)) {
+            $matched_rel = "" . $projs->[$i]->{"rel"};
+            last;
+        }
+    }
+    if (length($matched_rel) == 0) {
+        return { "ok" => 0, "error" => "Project not in solution: " . $proj_rel_or_abs };
+    }
+    $sln->{"startup"} = $matched_rel;
+    return Solution::save($ws, $sln);
+}
+
+func set_deps(str $workspace, str $proj_rel_or_abs, scalar $deps_arr) scalar {
+    my str $ws = Solution::_norm_dir($workspace);
+    my str $abs = Solution::_resolve_proj_dir($ws, $proj_rel_or_abs);
+    my str $rel = Solution::_rel_proj_dir($ws, $abs);
+    my scalar $sln = Solution::load($ws);
+    my scalar $projs = $sln->{"projects"};
+    my int $found = 0;
+    for (my int $i = 0; $i < size($projs); $i = $i + 1) {
+        if (Solution::_match_proj_id($projs->[$i], $rel, $abs, $proj_rel_or_abs)) {
+            my array @clean = ();
+            my hash %seen = ();
+            my str $self_rel = "" . $projs->[$i]->{"rel"};
+            my str $self_name = "" . $projs->[$i]->{"name"};
+            if (defined($deps_arr) && ref($deps_arr) eq "ARRAY") {
+                for (my int $j = 0; $j < size($deps_arr); $j = $j + 1) {
+                    my str $dv = trim("" . ($deps_arr->[$j] // ""));
+                    if (length($dv) == 0 || $dv eq $self_rel || $dv eq $self_name) { next; }
+                    if (!exists(\%seen, $dv)) {
+                        $seen{$dv} = 1;
+                        push(@clean, $dv);
+                    }
+                }
+            }
+            $projs->[$i]->{"deps"} = \@clean;
+            $found = 1;
+            last;
+        }
+    }
+    if ($found == 0) {
+        return { "ok" => 0, "error" => "Project not in solution: " . $proj_rel_or_abs };
+    }
+    return Solution::save($ws, $sln);
+}
+
+func _find_project_by_ref(scalar $projs, str $ref_key) scalar {
+    my int $n = size($projs);
+    for (my int $i = 0; $i < $n; $i = $i + 1) {
+        my scalar $pe = $projs->[$i];
+        if ("" . $pe->{"rel"} eq $ref_key || "" . $pe->{"name"} eq $ref_key || "" . $pe->{"path"} eq $ref_key) {
+            return $pe;
+        }
+    }
+    return undef;
+}
+
+func _collect_dep_dirs_for_proj(scalar $projs, scalar $pe) scalar {
+    my array @dirs = ();
+    my hash %seen = ();
+    my scalar $deps = $pe->{"deps"};
+    my int $dn = size($deps);
+    for (my int $i = 0; $i < $dn; $i = $i + 1) {
+        my scalar $dp = Solution::_find_project_by_ref($projs, "" . $deps->[$i]);
+        if (!defined($dp)) { next; }
+        my str $dpath = "" . $dp->{"path"};
+        my str $dsrc = $dpath . "/src";
+        if (core::is_dir($dsrc) == 1 && !exists(\%seen, $dsrc)) {
+            $seen{$dsrc} = 1;
+            push(@dirs, $dsrc);
+        }
+        if (core::is_dir($dpath) == 1 && !exists(\%seen, $dpath)) {
+            $seen{$dpath} = 1;
+            push(@dirs, $dpath);
+        }
+    }
+    return \@dirs;
+}
+
+func _topo_visit(scalar $projs, scalar $pe, scalar $state_map, scalar $order) void {
+    my str $key = "" . $pe->{"rel"};
+    if (exists($state_map, $key)) {
+        return;
+    }
+    $state_map->{$key} = 1; # visiting (cycle guard)
+    my scalar $deps = $pe->{"deps"};
+    my int $dn = size($deps);
+    for (my int $i = 0; $i < $dn; $i = $i + 1) {
+        my scalar $dp = Solution::_find_project_by_ref($projs, "" . $deps->[$i]);
+        if (defined($dp)) {
+            Solution::_topo_visit($projs, $dp, $state_map, $order);
+        }
+    }
+    $state_map->{$key} = 2; # done
+    my str $pdir = "" . $pe->{"path"};
+    my str $mrel = "" . $pe->{"main_file"};
+    my str $mabs = substr($mrel, 0, 1) eq "/" ? $mrel : Workspace::join_path($pdir, $mrel);
+    push($order, {
+        "name"             => $pe->{"name"},
+        "rel"              => $pe->{"rel"},
+        "path"             => $pdir,
+        "engine"           => $pe->{"engine"},
+        "main_file"        => $mrel,
+        "main_abs"         => $mabs,
+        "deps"             => $pe->{"deps"},
+        "dep_include_dirs" => Solution::_collect_dep_dirs_for_proj($projs, $pe)
+    });
+}
+
+func build_order(str $workspace) scalar {
+    my scalar $sln = Solution::load($workspace);
+    my scalar $projs = $sln->{"projects"};
+    my hash %state_map = ();
+    my array @order = ();
+    my int $n = size($projs);
+    for (my int $i = 0; $i < $n; $i = $i + 1) {
+        Solution::_topo_visit($projs, $projs->[$i], \%state_map, \@order);
+    }
+    return { "ok" => 1, "name" => $sln->{"name"}, "startup" => $sln->{"startup"}, "order" => \@order };
+}
+
+func dep_include_dirs_for_file(str $workspace, str $file_path) scalar {
+    my str $fabs = Solution::_norm_dir($file_path);
+    my scalar $sln = Solution::load($workspace);
+    my scalar $projs = $sln->{"projects"};
+    my scalar $best = undef;
+    my int $best_len = -1;
+    my int $n = size($projs);
+    for (my int $i = 0; $i < $n; $i = $i + 1) {
+        my str $pdir = "" . $projs->[$i]->{"path"};
+        if ($fabs eq $pdir || index($fabs, $pdir . "/") == 0) {
+            if (length($pdir) > $best_len) {
+                $best_len = length($pdir);
+                $best = $projs->[$i];
+            }
+        }
+    }
+    if (!defined($best)) { return []; }
+    return Solution::_collect_dep_dirs_for_proj($projs, $best);
+}

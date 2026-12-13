@@ -229,3 +229,109 @@ func load_session(str $workspace) scalar {
 func remove_recent(str $proj_path) scalar {
     return Settings::remove_recent_from(Settings::recent_path(), $proj_path);
 }
+
+func snippets_path() str {
+    return Settings::config_dir() . "/snippets.json";
+}
+
+func _snip(str $prefix, str $name, str $desc, str $body, int $builtin) scalar {
+    return {
+        "prefix"      => $prefix,
+        "name"        => $name,
+        "description" => $desc,
+        "body"        => $body,
+        "builtin"     => $builtin
+    };
+}
+
+func default_snippets() scalar {
+    my array @s = ();
+    push(@s, Settings::_snip("fori", "For Index Loop", "Standard C-style integer loop", "for (my int \$" . "{1:i} = 0; \$" . "{1:i} < \${2:n}; \$" . "{1:i} = \$" . "{1:i} + 1) {\n    \${3:# body}\n}", 1));
+    push(@s, Settings::_snip("foreach", "Foreach Array Loop", "Iterate elements in an array", "foreach my \${1:str} \$" . "{2:item} (\@\${3:items}) {\n    \${4:# body}\n}", 1));
+    push(@s, Settings::_snip("func", "Function Declaration", "Typed Strada function definition", "func \${1:name}(\${2:str \$arg}) \${3:void} {\n    \${4:# body}\n}", 1));
+    push(@s, Settings::_snip("method", "OOP Method", "Method taking \$self on a blessed package", "func \${1:method_name}(scalar \$self\${2:, str \$arg}) \${3:void} {\n    \${4:return;}\n}", 1));
+    push(@s, Settings::_snip("class", "OOP Class Package", "Package with attributes and constructor", "package \${1:MyClass};\nversion \"1.0.0\";\n\nhas rw str \$name = \"\";\n\nfunc new(str \$name) scalar {\n    return bless({ \"name\" => \$name }, \"\${1:MyClass}\");\n}\n", 1));
+    push(@s, Settings::_snip("try", "Try / Catch Block", "Exception handling block", "try {\n    \${1:# code}\n} catch (\$e) {\n    warn(\"Error: \" . \$e);\n}", 1));
+    push(@s, Settings::_snip("async", "Async Function", "Asynchronous thread-pool function", "async func \${1:fetch_data}(\${2:str \$url}) \${3:scalar} {\n    \${4:return {};}\n}", 1));
+    push(@s, Settings::_snip("tap", "TAP Test Suite", "Standard Test Anything Protocol skeleton", "# TAP Tests\nmy int \$g_tests = 0;\nmy int \$g_fails = 0;\n\nfunc ok(int \$cond, str \$msg) void {\n    \$g_tests = \$g_tests + 1;\n    if (\$cond != 0) { say(\"ok \" . \$g_tests . \" - \" . \$msg); }\n    else { \$g_fails = \$g_fails + 1; say(\"not ok \" . \$g_tests . \" - \" . \$msg); }\n}\n\nfunc main() int {\n    ok(\${1:1 == 1}, \"\${2:assertion}\");\n    say(\"1..\" . \$g_tests);\n    return \$g_fails > 0 ? 1 : 0;\n}\n", 1));
+    push(@s, Settings::_snip("ffi", "Inline C FFI Block", "Embed C helper using StradaValue*", "__C__ {\n    \${1:/* C code */}\n}", 1));
+    push(@s, Settings::_snip("libui_win", "libui Window Starter", "Minimal libui-ng native desktop window", "use libui;\n\nfunc main() int {\n    libui::init_or_die();\n    my int \$w = libui::new_window(\"\${1:My App}\", \${2:480}, \${3:320}, 0);\n    libui::window_set_margined(\$w, 1);\n    my int \$box = libui::new_vertical_box();\n    libui::window_set_child(\$w, \$box);\n    libui::window_on_closing(\$w, func (int \$win) int { libui::quit(); return 1; });\n    libui::control_show(\$w);\n    libui::main();\n    return 0;\n}\n", 1));
+    push(@s, Settings::_snip("gtk4_win", "GTK 4 App Starter", "Minimal GTK 4 desktop application", "use gtk4;\n\nfunc main() int {\n    my int \$app = gtk4::application_new(\"\${1:org.strada.app}\", 0);\n    gtk4::signal_connect(\$app, \"activate\", func (int \$a) void {\n        my int \$w = gtk4::application_window_new(\$a);\n        gtk4::window_set_title(\$w, \"\${2:GTK 4 App}\");\n        gtk4::window_set_default_size(\$w, 520, 360);\n        gtk4::window_present(\$w);\n    });\n    return gtk4::application_run(\$app, 0, []);\n}\n", 1));
+    push(@s, Settings::_snip("stradagui_win", "StradaGUI Portable Window", "Cross-backend StradaGUI window", "use StradaGUI;\n\nfunc main() int {\n    StradaGUI::init();\n    my int \$w = StradaGUI::new_window(\"\${1:Portable App}\", \${2:520}, \${3:360});\n    my int \$box = StradaGUI::new_vbox(8);\n    StradaGUI::window_set_child(\$w, \$box);\n    StradaGUI::window_show(\$w);\n    StradaGUI::run();\n    return 0;\n}\n", 1));
+    return \@s;
+}
+
+func load_snippets_from(str $path) scalar {
+    my scalar $defs = Settings::default_snippets();
+    my array @out = ();
+    my hash %idx_by_prefix = ();
+    for (my int $i = 0; $i < size($defs); $i = $i + 1) {
+        my scalar $it = $defs->[$i];
+        $idx_by_prefix{"" . $it->{"prefix"}} = size(@out);
+        push(@out, $it);
+    }
+    if (core::is_file($path) == 1) {
+        my scalar $raw = core::slurp($path);
+        my scalar $parsed = defined($raw) ? JSON::decode("" . $raw) : undef;
+        if (defined($parsed) && ref($parsed) eq "ARRAY") {
+            for (my int $i = 0; $i < size($parsed); $i = $i + 1) {
+                my scalar $u = $parsed->[$i];
+                if (!defined($u) || ref($u) ne "HASH") { next; }
+                my str $pfx = trim("" . ($u->{"prefix"} // ""));
+                my str $body = "" . ($u->{"body"} // "");
+                if (length($pfx) == 0 || length($body) == 0) { next; }
+                my scalar $norm = Settings::_snip(
+                    $pfx,
+                    trim("" . ($u->{"name"} // $pfx)),
+                    "" . ($u->{"description"} // ""),
+                    $body,
+                    exists($u, "builtin") && int($u->{"builtin"}) == 1 ? 1 : 0
+                );
+                if (exists(\%idx_by_prefix, $pfx)) {
+                    $out[int($idx_by_prefix{$pfx})] = $norm;
+                } else {
+                    $idx_by_prefix{$pfx} = size(@out);
+                    push(@out, $norm);
+                }
+            }
+        }
+    }
+    return \@out;
+}
+
+func save_snippets_to(str $path, scalar $list) scalar {
+    my str $dir = "" . (core::dirname($path) // ".");
+    if (core::is_dir($dir) != 1) {
+        core::system("mkdir -p " . "\"" . replace_all($dir, "\"", "") . "\"");
+    }
+    my array @clean = ();
+    if (defined($list) && ref($list) eq "ARRAY") {
+        for (my int $i = 0; $i < size($list); $i = $i + 1) {
+            my scalar $u = $list->[$i];
+            if (!defined($u) || ref($u) ne "HASH") { next; }
+            my str $pfx = trim("" . ($u->{"prefix"} // ""));
+            my str $body = "" . ($u->{"body"} // "");
+            if (length($pfx) == 0 || length($body) == 0) { next; }
+            push(@clean, Settings::_snip(
+                $pfx,
+                trim("" . ($u->{"name"} // $pfx)),
+                "" . ($u->{"description"} // ""),
+                $body,
+                exists($u, "builtin") && int($u->{"builtin"}) == 1 ? 1 : 0
+            ));
+        }
+    }
+    my int $rc = core::spew($path, JSON::encode(\@clean));
+    if ($rc == 0) {
+        return { "ok" => 0, "error" => "Failed to write snippets: " . $path };
+    }
+    return { "ok" => 1, "path" => $path, "snippets" => Settings::load_snippets_from($path) };
+}
+
+func load_snippets() scalar {
+    return Settings::load_snippets_from(Settings::snippets_path());
+}
+
+func save_snippets(scalar $list) scalar {
+    return Settings::save_snippets_to(Settings::snippets_path(), $list);
+}

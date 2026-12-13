@@ -29,8 +29,8 @@ else
     EXE_EXT         =
 endif
 
-MODULES = src/Workspace.strada src/Settings.strada src/Compiler.strada src/Analyzer.strada src/FormCodeGen.strada src/FormHandlers.strada src/ProjectMeta.strada src/ProjectGen.strada src/Git.strada src/TestRunner.strada src/Debugger.strada src/Terminal.strada
-MOD_OBJS = src/Workspace.o src/Settings.o src/Compiler.o src/Analyzer.o src/FormCodeGen.o src/FormHandlers.o src/ProjectMeta.o src/ProjectGen.o src/Git.o src/TestRunner.o src/Debugger.o src/Terminal.o
+MODULES = src/Workspace.strada src/Settings.strada src/Compiler.strada src/Analyzer.strada src/FormCodeGen.strada src/FormHandlers.strada src/ProjectMeta.strada src/ProjectGen.strada src/Solution.strada src/DataExplorer.strada src/Git.strada src/TestRunner.strada src/Debugger.strada src/Terminal.strada
+MOD_OBJS = src/Workspace.o src/Settings.o src/Compiler.o src/Analyzer.o src/FormCodeGen.o src/FormHandlers.o src/ProjectMeta.o src/ProjectGen.o src/Solution.o src/DataExplorer.o src/Git.o src/TestRunner.o src/Debugger.o src/Terminal.o
 
 TARGET = strada-studio$(EXE_EXT)
 TEST_BIN = t/test_studio$(EXE_EXT)
