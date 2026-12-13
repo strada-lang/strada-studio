@@ -1,0 +1,174 @@
+package HttpClient;
+version "1.0.0";
+
+use JSON;
+use Compiler;
+
+__C__ {
+#include <sys/time.h>
+#include <unistd.h>
+
+static long long http_now_ms_c(void) {
+    struct timeval tv;
+    gettimeofday(&tv, NULL);
+    return (long long)tv.tv_sec * 1000LL + (long long)(tv.tv_usec / 1000LL);
+}
+}
+
+our int $g_http_seq = 0;
+
+func _now_ms() int {
+    my int $ms = 0;
+    __C__ {
+        strada_decref(ms);
+        ms = strada_new_int(http_now_ms_c());
+    }
+    return $ms;
+}
+
+func _pid_int() int {
+    my int $pid = 0;
+    __C__ {
+        strada_decref(pid);
+        pid = strada_new_int((long long)getpid());
+    }
+    return $pid;
+}
+
+func _valid_method(str $m) int {
+    if ($m eq "GET" || $m eq "POST" || $m eq "PUT" || $m eq "PATCH" ||
+        $m eq "DELETE" || $m eq "HEAD" || $m eq "OPTIONS") {
+        return 1;
+    }
+    return 0;
+}
+
+func send_request(str $method_in, str $url_in, scalar $headers_in, str $body, int $timeout_s) scalar {
+    my str $m = uc(trim($method_in));
+    if (length($m) == 0) { $m = "GET"; }
+    if (HttpClient::_valid_method($m) != 1) {
+        return { "ok" => 0, "status" => 0, "headers" => "", "body" => "", "is_json" => 0, "size_bytes" => 0, "duration_ms" => 0, "error" => "Unsupported HTTP method: " . $m };
+    }
+    my str $url = trim($url_in);
+    my str $ulc = lc($url);
+    if (index($ulc, "http://") != 0 && index($ulc, "https://") != 0) {
+        return { "ok" => 0, "status" => 0, "headers" => "", "body" => "", "is_json" => 0, "size_bytes" => 0, "duration_ms" => 0, "error" => "URL must start with http:// or https://" };
+    }
+    my int $tout = $timeout_s > 0 ? $timeout_s : 10;
+    if ($tout > 30) { $tout = 30; }
+
+    $g_http_seq = $g_http_seq + 1;
+    my str $stem = "/tmp/strada-http-" . HttpClient::_pid_int() . "-" . $g_http_seq;
+    my str $req_p = $stem . ".req";
+    my str $hdr_p = $stem . ".hdr";
+    my str $res_p = $stem . ".res";
+
+    my str $cmd = "curl -sS -X " . Compiler::shell_quote($m) .
+        " --max-time " . $tout .
+        " -D " . Compiler::shell_quote($hdr_p) .
+        " -o " . Compiler::shell_quote($res_p) .
+        " -w " . Compiler::shell_quote("%{http_code}");
+
+    if (defined($headers_in) && ref($headers_in) eq "HASH") {
+        my array @ks = sort(keys(%{$headers_in}));
+        for (my int $i = 0; $i < size(@ks); $i = $i + 1) {
+            my str $hk = trim("" . $ks[$i]);
+            my str $hv = "" . ($headers_in->{$hk} // "");
+            if (length($hk) > 0 && index($hk, "\n") < 0 && index($hv, "\n") < 0) {
+                $cmd = $cmd . " -H " . Compiler::shell_quote($hk . ": " . $hv);
+            }
+        }
+    } elsif (defined($headers_in) && ref($headers_in) eq "ARRAY") {
+        for (my int $i = 0; $i < size($headers_in); $i = $i + 1) {
+            my str $hline = trim("" . ($headers_in->[$i] // ""));
+            if (length($hline) > 0 && index($hline, ":") > 0 && index($hline, "\n") < 0) {
+                $cmd = $cmd . " -H " . Compiler::shell_quote($hline);
+            }
+        }
+    }
+
+    my int $has_req_file = 0;
+    if (length($body) > 0 && $m ne "GET" && $m ne "HEAD") {
+        core::spew($req_p, $body);
+        $has_req_file = 1;
+        $cmd = $cmd . " --data-binary @" . Compiler::shell_quote($req_p);
+    }
+    $cmd = $cmd . " " . Compiler::shell_quote($url) . " 2>&1";
+
+    my int $t0 = HttpClient::_now_ms();
+    my scalar $cres = Compiler::run_cmd_capture($cmd);
+    my int $dur = HttpClient::_now_ms() - $t0;
+
+    my str $hdr_txt = core::is_file($hdr_p) == 1 ? ("" . (core::slurp($hdr_p) // "")) : "";
+    my str $body_txt = core::is_file($res_p) == 1 ? ("" . (core::slurp($res_p) // "")) : "";
+    if ($has_req_file == 1 && core::is_file($req_p) == 1) { core::unlink($req_p); }
+    if (core::is_file($hdr_p) == 1) { core::unlink($hdr_p); }
+    if (core::is_file($res_p) == 1) { core::unlink($res_p); }
+
+    my int $code = int($cres->{"code"});
+    my str $raw_out = trim("" . ($cres->{"output"} // ""));
+    if ($code != 0) {
+        return {
+            "ok"          => 0,
+            "status"      => 0,
+            "headers"     => $hdr_txt,
+            "body"        => $body_txt,
+            "is_json"     => 0,
+            "size_bytes"  => length($body_txt),
+            "duration_ms" => $dur,
+            "error"       => length($raw_out) > 0 ? $raw_out : "curl request failed"
+        };
+    }
+
+    my int $status = int($raw_out);
+    my int $is_json = 0;
+    my str $bt = trim($body_txt);
+    if (length($bt) > 0 && (substr($bt, 0, 1) eq "{" || substr($bt, 0, 1) eq "[")) {
+        my scalar $jp = JSON::decode($bt);
+        if (defined($jp)) { $is_json = 1; }
+    }
+    return {
+        "ok"          => 1,
+        "status"      => $status,
+        "headers"     => $hdr_txt,
+        "body"        => $body_txt,
+        "is_json"     => $is_json,
+        "size_bytes"  => length($body_txt),
+        "duration_ms" => $dur,
+        "error"       => ""
+    };
+}
+
+func generate_strada_snippet(str $method_in, str $url_in, scalar $headers_in, str $body) str {
+    my str $m = uc(trim($method_in));
+    if (length($m) == 0) { $m = "GET"; }
+    my str $url = trim($url_in);
+    if (length($url) == 0) { $url = "https://httpbin.org/get"; }
+    my str $hflags = "";
+    if (defined($headers_in) && ref($headers_in) eq "HASH") {
+        my array @ks = sort(keys(%{$headers_in}));
+        for (my int $i = 0; $i < size(@ks); $i = $i + 1) {
+            my str $hk = trim("" . $ks[$i]);
+            my str $hv = "" . ($headers_in->{$hk} // "");
+            if (length($hk) > 0) {
+                $hflags = $hflags . " -H '" . replace_all($hk . ": " . $hv, "'", "") . "'";
+            }
+        }
+    }
+    my str $dflag = "";
+    if (length($body) > 0 && $m ne "GET" && $m ne "HEAD") {
+        $dflag = " -d '" . replace_all(replace_all($body, "\n", " "), "'", "") . "'";
+    }
+    return "use JSON;\n\n" .
+        "func call_api() scalar {\n" .
+        "    my str \$cmd = \"curl -sS -X " . $m . $hflags . $dflag . " '" . replace_all($url, "'", "") . "'\";\n" .
+        "    my scalar \$raw = core::qx(\$cmd);\n" .
+        "    my str \$txt = defined(\$raw) ? (\"\" . \$raw) : \"\";\n" .
+        "    say(\"Response: \" . \$txt);\n" .
+        "    return JSON::decode(\$txt);\n" .
+        "}\n\n" .
+        "func main() int {\n" .
+        "    call_api();\n" .
+        "    return 0;\n" .
+        "}\n";
+}

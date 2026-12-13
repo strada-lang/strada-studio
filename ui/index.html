@@ -43,11 +43,13 @@
       </div>
 
       <div class="topbar-right">
+        <select id="launch-profile-sel" class="tb-select" title="Active Launch Profile (Args, Env & Config)" style="max-width:130px;"></select>
         <select id="build-config" class="tb-select" title="Build Configuration">
           <option value="debug">Debug</option>
           <option value="release">Release</option>
           <option value="profile">Profile</option>
         </select>
+        <button id="zen-btn" class="tb-btn" title="Zen Focus Mode (Cmd+K Z)">⤢ Focus</button>
         <button id="format-btn" class="tb-btn" title="Format Document (Shift+Alt+F)">✨ Format</button>
         <button id="save-btn" class="tb-btn" title="Save Active File (Ctrl/Cmd+S)">Save</button>
         <button id="check-btn" class="tb-btn" title="Run strada --check">Check</button>
@@ -174,15 +176,27 @@
           <div id="git-branch-bar" class="git-branch-bar hidden">
             <select id="git-branch-sel" class="tb-select" style="flex:1;min-width:0;padding:3px 6px;font-size:11px;" title="Switch Git Branch"></select>
             <button id="git-new-branch-btn" class="tb-btn" type="button" style="padding:2px 7px;font-size:11px;" title="Create New Branch">+ Branch</button>
+            <button id="git-merge-btn" class="tb-btn" type="button" style="padding:2px 6px;font-size:11px;" title="Merge Another Branch into Current">⇄</button>
+            <button id="git-del-branch-btn" class="tb-btn" type="button" style="padding:2px 6px;font-size:11px;color:var(--red);" title="Delete Selected Branch">🗑</button>
           </div>
           <div id="git-init-wrap" class="git-commit-box hidden">
             <button id="git-init-btn" class="tb-btn primary" type="button" style="width:100%;justify-content:center;">Initialize Git Repository</button>
           </div>
           <div id="git-commit-box" class="git-commit-box">
             <textarea id="git-msg" rows="2" placeholder="Commit message (Cmd+Enter to commit)..."></textarea>
-            <button id="git-commit-btn" class="tb-btn primary" type="button" style="width:100%;justify-content:center;">Commit Staged</button>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+              <label style="display:flex;align-items:center;gap:4px;font-size:11px;color:var(--text-dim);cursor:pointer;">
+                <input id="git-amend-chk" type="checkbox" /> Amend last commit
+              </label>
+              <button id="git-commit-btn" class="tb-btn primary" type="button" style="padding:4px 10px;">Commit</button>
+            </div>
           </div>
           <div id="git-changes-list" class="git-list"></div>
+          <div id="git-tags-hdr" class="explorer-sec-hdr hidden" style="cursor:default;margin-top:4px;display:flex;justify-content:space-between;align-items:center;">
+            <span>TAGS</span>
+            <button id="git-new-tag-btn" class="icon-btn" type="button" title="Create Tag" style="font-size:10.5px;">+ Tag</button>
+          </div>
+          <div id="git-tags-list" class="git-list"></div>
           <div id="git-stash-hdr" class="explorer-sec-hdr hidden" style="cursor:default;margin-top:4px;">STASHES</div>
           <div id="git-stash-list" class="git-list"></div>
           <div class="explorer-sec-hdr" style="cursor:default;margin-top:4px;">RECENT COMMITS</div>
@@ -326,6 +340,34 @@
             </div>
           </div>
 
+          <!-- Git Merge Conflict Resolver Banner -->
+          <div id="conflict-bar" class="conflict-bar hidden">
+            <span id="conflict-msg" style="font-weight:700;color:var(--amber);">⚡ Merge conflict markers detected</span>
+            <div style="display:flex;gap:5px;flex-wrap:wrap;">
+              <button id="conf-ours-btn" class="tb-btn" type="button" style="padding:2px 8px;font-size:11px;">Accept Current</button>
+              <button id="conf-theirs-btn" class="tb-btn" type="button" style="padding:2px 8px;font-size:11px;">Accept Incoming</button>
+              <button id="conf-both-btn" class="tb-btn" type="button" style="padding:2px 8px;font-size:11px;">Accept Both</button>
+              <button id="conf-stage-btn" class="tb-btn primary" type="button" style="padding:2px 8px;font-size:11px;">Stage Resolved</button>
+            </div>
+          </div>
+
+          <!-- Binary Asset / Image Preview Stage -->
+          <div id="image-stage" class="image-stage hidden">
+            <div class="diff-hdr">
+              <span id="img-title" style="font-family:var(--font-mono);font-weight:700;">Image</span>
+              <span id="img-meta" style="font-size:11px;color:var(--text-faint);margin-left:8px;"></span>
+              <div style="display:flex;gap:6px;margin-left:auto;">
+                <button class="tb-btn img-zoom-btn" data-zoom="fit" type="button" style="padding:2px 8px;font-size:11px;">Fit</button>
+                <button class="tb-btn img-zoom-btn" data-zoom="1" type="button" style="padding:2px 8px;font-size:11px;">100%</button>
+                <button class="tb-btn img-zoom-btn" data-zoom="2" type="button" style="padding:2px 8px;font-size:11px;">200%</button>
+                <button id="img-set-icon-btn" class="tb-btn primary" type="button" style="padding:2px 8px;font-size:11px;">Set as Project Icon</button>
+              </div>
+            </div>
+            <div class="image-canvas-wrap">
+              <img id="img-preview-el" class="img-preview-el" alt="Asset Preview" />
+            </div>
+          </div>
+
           <!-- Code Editor Stage -->
           <div id="code-stage" class="code-stage hidden">
             <div class="editor-primary">
@@ -412,7 +454,15 @@
                   <button id="des-copy-btn" class="tb-btn" type="button">Copy UI</button>
                   <button id="des-export-btn" class="tb-btn primary" type="button">Save &amp; Sync</button>
                   <button id="des-run-btn" class="tb-btn run" type="button">▶ Run App</button>
+                  <button id="des-val-badge" class="des-val-badge" type="button" title="Live Form Validation">✓ Valid</button>
                 </div>
+              </div>
+              <div id="des-batch-bar" class="des-batch-bar hidden">
+                <span id="des-batch-count" style="font-weight:700;color:var(--teal);">0 selected</span>
+                <button id="des-batch-group" class="tb-btn" type="button" style="padding:2px 8px;font-size:11px;">Group Row</button>
+                <button id="des-batch-ungroup" class="tb-btn" type="button" style="padding:2px 8px;font-size:11px;">Ungroup</button>
+                <button id="des-batch-expand" class="tb-btn" type="button" style="padding:2px 8px;font-size:11px;">Toggle Expand</button>
+                <button id="des-batch-del" class="tb-btn" type="button" style="padding:2px 8px;font-size:11px;color:var(--red);">Delete Selected</button>
               </div>
 
               <div id="des-body" class="designer-body code-hidden">
@@ -578,6 +628,14 @@
 
                 <div class="prop-group" style="margin-top:12px;">
                   <div style="display:flex;justify-content:space-between;align-items:center;">
+                    <span style="font-size:11px;font-weight:700;color:var(--teal);text-transform:uppercase;">Launch Profiles</span>
+                    <button id="pm-add-prof-btn" class="tb-btn" type="button" style="padding:2px 8px;font-size:11px;">+ Add Profile</button>
+                  </div>
+                  <div id="pm-profiles-list" class="pkg-list" style="max-height:150px;"></div>
+                </div>
+
+                <div class="prop-group" style="margin-top:12px;">
+                  <div style="display:flex;justify-content:space-between;align-items:center;">
                     <span style="font-size:11px;font-weight:700;color:var(--teal);text-transform:uppercase;">Strada Packages &amp; References</span>
                     <button id="pm-pkg-refresh" class="icon-btn" type="button" title="Refresh Packages">↻</button>
                   </div>
@@ -602,6 +660,8 @@
               <button class="panel-tab" data-panel="profiler">Profiler</button>
               <button class="panel-tab" data-panel="metrics">Metrics</button>
               <button class="panel-tab" data-panel="data">Data Explorer</button>
+              <button class="panel-tab" data-panel="timeline">Timeline</button>
+              <button class="panel-tab" data-panel="http">API Client</button>
               <button class="panel-tab" data-panel="immediate">Immediate</button>
               <button class="panel-tab" data-panel="terminal">Terminal</button>
               <button class="panel-tab" data-panel="docs">Strada Docs</button>
@@ -639,6 +699,40 @@
                 </div>
                 <div id="db-status" class="db-status">Select a SQLite database (.db/.sqlite/.sqlite3) or click + to create sample.db.</div>
                 <div id="db-grid-wrap" class="db-grid-wrap"></div>
+              </div>
+            </div>
+            <div id="pane-timeline" class="hidden" style="height:100%;overflow:auto;"></div>
+            <div id="pane-http" class="http-wrap hidden">
+              <div class="http-bar">
+                <select id="http-method" class="tb-select" style="width:92px;">
+                  <option value="GET">GET</option>
+                  <option value="POST">POST</option>
+                  <option value="PUT">PUT</option>
+                  <option value="PATCH">PATCH</option>
+                  <option value="DELETE">DELETE</option>
+                  <option value="HEAD">HEAD</option>
+                </select>
+                <input id="http-url" type="text" placeholder="https://httpbin.org/get" value="https://httpbin.org/get" />
+                <button id="http-send-btn" class="tb-btn primary" type="button">▶ Send</button>
+                <button id="http-strada-btn" class="tb-btn" type="button" title="Insert Strada curl/JSON snippet">Copy Strada</button>
+              </div>
+              <div class="http-split">
+                <div class="http-col">
+                  <div class="data-hdr"><span>Headers (Key: Value) &amp; Request Body</span></div>
+                  <textarea id="http-headers" rows="3" placeholder="Content-Type: application/json&#10;Accept: application/json"></textarea>
+                  <textarea id="http-body" rows="4" placeholder='{"hello": "strada"}'></textarea>
+                </div>
+                <div class="http-col">
+                  <div class="data-hdr">
+                    <span id="http-status-lbl">Response (ready)</span>
+                    <div style="display:flex;gap:4px;">
+                      <button type="button" class="http-tab-btn active" data-htab="pretty">Pretty</button>
+                      <button type="button" class="http-tab-btn" data-htab="raw">Raw</button>
+                      <button type="button" class="http-tab-btn" data-htab="hdrs">Headers</button>
+                    </div>
+                  </div>
+                  <pre id="http-res-pre" class="http-res-pre"></pre>
+                </div>
               </div>
             </div>
             <div id="pane-immediate" class="term-wrap hidden">

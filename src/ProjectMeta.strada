@@ -27,9 +27,13 @@ func defaults(str $workspace) scalar {
         "icns"       => "assets/AppIcon.icns",
         "author"      => "",
         "copyright"   => "Copyright © 2026",
-        "launch_args"  => "",
-        "launch_env"   => "",
-        "include_dirs" => "",
+        "launch_args"    => "",
+        "launch_env"     => "",
+        "active_profile" => "Default",
+        "launch_profiles" => [
+            { "name" => "Default", "args" => "", "env" => "", "config" => "debug" }
+        ],
+        "include_dirs"   => "",
         "c_includes"   => "",
         "link_flags"   => "",
         "pre_build"    => "",

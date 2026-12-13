@@ -86,6 +86,9 @@
     hoverTimer: null,
     dataExp: { dbs: [], activeDb: "", tables: [], lastResult: null },
     lastPublishArtifact: "",
+    zenMode: false,
+    httpState: { status: 0, headers: "", body: "", tab: "pretty" },
+    timelineSnaps: [],
     reloadPendingPath: "",
     settingsCat: "all",
     settingsPath: "~/.strada-studio/settings.json",
@@ -175,7 +178,7 @@
     document.querySelectorAll(".panel-tab").forEach((b) => {
       b.classList.toggle("active", b.dataset.panel === name);
     });
-    ["problems", "tasks", "refs", "output", "profiler", "metrics", "data", "immediate", "terminal", "docs"].forEach((p) => {
+    ["problems", "tasks", "refs", "output", "profiler", "metrics", "data", "timeline", "http", "immediate", "terminal", "docs"].forEach((p) => {
       const el = $("pane-" + p);
       if (el) el.classList.toggle("hidden", p !== name);
     });
@@ -183,6 +186,8 @@
       runCodeMetrics();
     } else if (name === "data") {
       refreshDatabases();
+    } else if (name === "timeline") {
+      refreshTimeline();
     } else if (name === "terminal") {
       ensurePtyStarted();
       startPtyPoller();
@@ -482,6 +487,7 @@
     }
 
     renderProjectCard();
+    renderLaunchProfileSelect();
     refreshSolution();
     renderWelcomeRecent();
     renderOpenEditors();
@@ -743,6 +749,28 @@
       if (targetLine) jumpToLine(targetLine);
       return;
     }
+    if (/\.(?:png|jpe?g|gif|svg|webp)$/i.test(path) && window.fs_read_base64) {
+      const ires = await window.fs_read_base64(path);
+      if (!ires || !ires.ok) {
+        setStatus((ires && ires.error) || ("Cannot preview image: " + path));
+        return;
+      }
+      state.tabs.push({
+        path: ires.path,
+        name: ires.name,
+        content: "",
+        savedContent: "",
+        dirty: false,
+        isForm: false,
+        isImage: true,
+        imageData: ires,
+        zoom: "fit",
+        viewMode: "image",
+        diagList: []
+      });
+      activateTab(state.tabs.length - 1);
+      return;
+    }
     const res = await window.fs_read(path);
     if (!res || !res.ok) {
       setStatus("Cannot read " + path + (res && res.error ? ": " + res.error : ""));
@@ -905,7 +933,7 @@
     }
     if (tab.isForm && tab.viewMode === "designer" && designer) {
       designer.loadForm(tab.content, tab.path);
-    } else {
+    } else if (!tab.isImage) {
       $("code-input").value = tab.content;
     }
     renderTabs();
@@ -913,7 +941,7 @@
     renderOpenEditors();
     renderStage();
     renderProblems();
-    if (!tab.isForm) {
+    if (!tab.isForm && !tab.isImage) {
       pushNavHistory(tab.path, getCursorLineCol().line);
       renderEditor();
       renderSplitEditor();
@@ -922,6 +950,7 @@
       checkActiveFileMtime();
       scheduleCheck(100);
       refreshOutline();
+      if (state.bottomTab === "timeline") refreshTimeline();
     } else {
       renderSplitEditor();
     }
@@ -1064,6 +1093,10 @@
     m.innerHTML = "";
     const actions = [
       { label: "Split Right", run: () => toggleSplitEditor(idx) },
+      { label: "Compare with Saved Version", run: () => { activateTab(idx); compareActiveWithSaved(); } },
+      { label: "Compare with File...", run: () => { activateTab(idx); compareActiveWithFile(); } },
+      { label: "Local File Timeline", run: () => { activateTab(idx); switchBottomTab("timeline"); refreshTimeline(); } },
+      { sep: true },
       { label: "Close Tab", run: () => closeTab(idx) },
       { label: "Close Others", run: async () => { for (let i = state.tabs.length - 1; i >= 0; i--) { if (i !== idx) await closeTab(i, false); } } },
       { label: "Close Saved", run: async () => { for (let i = state.tabs.length - 1; i >= 0; i--) { if (!state.tabs[i].dirty) await closeTab(i, true); } } },
@@ -1111,6 +1144,8 @@
     const codeStage = $("code-stage");
     const desStage = $("designer-stage");
     const diffStage = $("diff-stage");
+    const imageStage = $("image-stage");
+    const confBar = $("conflict-bar");
     const setStage = $("settings-stage");
     const projStage = $("project-stage");
     const subbar = $("editor-subbar");
@@ -1121,6 +1156,8 @@
       codeStage.classList.add("hidden");
       desStage.classList.add("hidden");
       if (diffStage) diffStage.classList.add("hidden");
+      if (imageStage) imageStage.classList.add("hidden");
+      if (confBar) confBar.classList.add("hidden");
       projStage.classList.add("hidden");
       subbar.classList.add("hidden");
       if (vbBar) vbBar.classList.add("hidden");
@@ -1137,6 +1174,8 @@
       codeStage.classList.add("hidden");
       desStage.classList.add("hidden");
       if (diffStage) diffStage.classList.add("hidden");
+      if (imageStage) imageStage.classList.add("hidden");
+      if (confBar) confBar.classList.add("hidden");
       subbar.classList.add("hidden");
       if (vbBar) vbBar.classList.add("hidden");
       projStage.classList.remove("hidden");
@@ -1150,6 +1189,8 @@
       empty.classList.add("hidden");
       codeStage.classList.add("hidden");
       desStage.classList.add("hidden");
+      if (imageStage) imageStage.classList.add("hidden");
+      if (confBar) confBar.classList.add("hidden");
       subbar.classList.add("hidden");
       if (vbBar) vbBar.classList.add("hidden");
       diffStage.classList.remove("hidden");
@@ -1176,6 +1217,8 @@
       empty.classList.remove("hidden");
       codeStage.classList.add("hidden");
       desStage.classList.add("hidden");
+      if (imageStage) imageStage.classList.add("hidden");
+      if (confBar) confBar.classList.add("hidden");
       subbar.classList.add("hidden");
       if (vbBar) vbBar.classList.add("hidden");
       $("st-cursor").textContent = "Ln 1, Col 1";
@@ -1185,6 +1228,36 @@
     empty.classList.add("hidden");
     subbar.classList.remove("hidden");
     renderBreadcrumbs(tab);
+
+    if (tab.isImage && imageStage) {
+      codeStage.classList.add("hidden");
+      desStage.classList.add("hidden");
+      if (confBar) confBar.classList.add("hidden");
+      if (vbBar) vbBar.classList.add("hidden");
+      if ($("back-to-form-btn")) $("back-to-form-btn").classList.add("hidden");
+      if ($("toggle-form-source-btn")) $("toggle-form-source-btn").classList.add("hidden");
+      if ($("refactor-btn")) $("refactor-btn").classList.add("hidden");
+      if ($("editor-sym-crumb")) $("editor-sym-crumb").classList.add("hidden");
+      imageStage.classList.remove("hidden");
+      const im = tab.imageData || {};
+      if ($("img-title")) $("img-title").textContent = im.name || tab.name;
+      if ($("img-meta")) $("img-meta").textContent = (im.mime || "") + " · " + (im.size || 0) + " bytes";
+      const imgEl = $("img-preview-el");
+      if (imgEl && im.base64) {
+        imgEl.src = "data:" + (im.mime || "image/png") + ";base64," + im.base64;
+        if (tab.zoom === "1" || tab.zoom === "2") {
+          imgEl.style.maxWidth = "none";
+          imgEl.style.maxHeight = "none";
+          imgEl.style.transform = tab.zoom === "2" ? "scale(2)" : "scale(1)";
+        } else {
+          imgEl.style.maxWidth = "90%";
+          imgEl.style.maxHeight = "90%";
+          imgEl.style.transform = "none";
+        }
+      }
+      return;
+    }
+    if (imageStage) imageStage.classList.add("hidden");
 
     const formToggle = $("toggle-form-source-btn");
     const backBtn = $("back-to-form-btn");
@@ -1206,12 +1279,14 @@
 
     if (tab.isForm && tab.viewMode === "designer") {
       codeStage.classList.add("hidden");
+      if (confBar) confBar.classList.add("hidden");
       desStage.classList.remove("hidden");
       if (vbBar) vbBar.classList.add("hidden");
     } else {
       desStage.classList.add("hidden");
       codeStage.classList.remove("hidden");
       syncEditorVbBar(tab, matchingForm);
+      updateConflictBar(tab);
     }
   }
 
@@ -1876,23 +1951,32 @@
       const qWid = partial.toLowerCase();
       const widStart = pos - partial.length;
       const widMatches = [];
-      state.vbContext.formObj.widgets.forEach((w) => {
-        if (!w || !w.id) return;
-        const idStr = String(w.id);
-        const lcId = idStr.toLowerCase();
-        if (qWid && !lcId.includes(qWid)) return;
-        const caption = w.text || w.label || w.placeholder || "";
-        widMatches.push({
-          rank: !qWid ? 0 : (lcId.startsWith(qWid) ? 0 : 1),
-          item: {
-            label: idStr,
-            kind: "widget",
-            detail: String(w.type || "widget") + (caption ? (" — " + String(caption)) : ""),
-            doc: "Form widget in " + (state.vbContext.formObj.name || "MainForm"),
-            insert: idStr
+      const seenWid = new Set();
+      const collectWid = (arr) => {
+        (arr || []).forEach((w) => {
+          if (!w) return;
+          if (w.id && !seenWid.has(String(w.id))) {
+            seenWid.add(String(w.id));
+            const idStr = String(w.id);
+            const lcId = idStr.toLowerCase();
+            if (!qWid || lcId.includes(qWid)) {
+              const caption = w.text || w.label || w.placeholder || "";
+              widMatches.push({
+                rank: !qWid ? 0 : (lcId.startsWith(qWid) ? 0 : 1),
+                item: {
+                  label: idStr,
+                  kind: "widget",
+                  detail: String(w.type || "widget") + (caption ? (" — " + String(caption)) : ""),
+                  doc: "Form widget in " + (state.vbContext.formObj.name || "MainForm"),
+                  insert: idStr
+                }
+              });
+            }
           }
+          if (Array.isArray(w.children)) collectWid(w.children);
         });
-      });
+      };
+      collectWid(state.vbContext.formObj.widgets);
       widMatches.sort((a, b) => a.rank - b.rank || a.item.label.localeCompare(b.item.label));
       if (widMatches.length > 0) {
         state.ac = { open: true, items: widMatches.slice(0, 14).map((m) => m.item), sel: 0, start: widStart, end: pos };
@@ -3287,6 +3371,9 @@
     if ($("pm-link-flags")) m.link_flags = $("pm-link-flags").value.trim();
     if ($("pm-pre-build")) m.pre_build = $("pm-pre-build").value.trim();
     if ($("pm-post-build")) m.post_build = $("pm-post-build").value.trim();
+    if (Array.isArray(m.launch_profiles) && m.launch_profiles.length > 0) {
+      m.active_profile = m.active_profile || m.launch_profiles[0].name || "Default";
+    }
     m.icon_glyph = $("pm-glyph").value;
     m.icon_shape = $("pm-shape").value;
     m.icon_bg1 = $("pm-bg1").value;
@@ -3395,6 +3482,8 @@
       $("pm-fg").value = m.icon_fg || "#ffffff";
       $("pm-icon-status").textContent = m.icns ? ("Configured icon: " + m.icon + " / " + m.icns) : "";
     }
+    renderLaunchProfilesInStudio();
+    renderLaunchProfileSelect();
     loadPackageBrowser();
     renderIconPreview();
     setStatus("Project Identity, Build & Packages Studio");
@@ -3413,6 +3502,8 @@
       state.hasProject = true;
       state.projectMeta = res.meta;
       renderProjectCard();
+      renderLaunchProfileSelect();
+      renderLaunchProfilesInStudio();
       await refreshTree();
       setStatus("Saved " + res.path);
       $("pm-icon-status").textContent = "Saved strada-project.json";
@@ -3920,8 +4011,9 @@
         stashList.appendChild(row);
       });
     }
+    renderGitTags();
     const curTab = activeTab();
-    if (curTab && !curTab.isForm) refreshFileGitDiff(curTab);
+    if (curTab && !curTab.isForm && !curTab.isImage) refreshFileGitDiff(curTab);
   }
 
   async function openGitFileHistoryActive() {
@@ -5349,6 +5441,329 @@
     }
   }
 
+  // ------------------------------------------------------------------
+  // Pass V: Local Timeline, File Diff, Git Power, HTTP Client, CodeGen, Profiles, Zen
+  // ------------------------------------------------------------------
+  async function refreshTimeline() {
+    const pane = $("pane-timeline");
+    if (!pane) return;
+    const tab = activeTab();
+    if (!tab || tab.isImage || !window.history_list) {
+      pane.innerHTML = '<div style="padding:12px;font-size:12px;color:var(--text-faint);">Open a file and save to inspect Local Timeline snapshots.</div>';
+      return;
+    }
+    const res = await window.history_list(tab.path);
+    const snaps = (res && res.snapshots) || [];
+    state.timelineSnaps = snaps;
+    pane.innerHTML =
+      '<div class="prob-filter-bar"><span style="font-size:11px;font-weight:700;color:var(--teal);text-transform:uppercase;">Local History: ' +
+      esc(tab.name) + ' (' + snaps.length + ')</span><button type="button" id="tl-refresh-btn" class="tb-btn" style="padding:2px 8px;font-size:11px;">↻ Refresh</button></div>';
+    const rb = pane.querySelector("#tl-refresh-btn");
+    if (rb) rb.addEventListener("click", refreshTimeline);
+    if (snaps.length === 0) {
+      pane.innerHTML += '<div style="padding:12px;font-size:12px;color:var(--text-faint);">No snapshots saved yet for this file. Snapshots are captured automatically on Save.</div>';
+      const rb2 = pane.querySelector("#tl-refresh-btn");
+      if (rb2) rb2.addEventListener("click", refreshTimeline);
+      return;
+    }
+    snaps.forEach((sn) => {
+      const row = document.createElement("div");
+      row.className = "timeline-row";
+      const dt = new Date((Number(sn.ts) || 0) * 1000).toLocaleString();
+      row.innerHTML =
+        '<div><strong>' + esc(dt) + '</strong> <span class="tree-badge">' + esc(sn.label || "save") + '</span> <span style="color:var(--text-faint);font-size:11px;">' + esc(sn.size || 0) + " B</span></div>" +
+        '<div style="display:flex;gap:6px;">' +
+        '<button type="button" class="tb-btn tl-diff-btn" style="padding:2px 8px;font-size:11px;">Compare Current</button>' +
+        '<button type="button" class="tb-btn primary tl-rest-btn" style="padding:2px 8px;font-size:11px;">Restore</button>' +
+        "</div>";
+      row.querySelector(".tl-diff-btn").addEventListener("click", async () => {
+        if (!window.history_diff) return;
+        const dr = await window.history_diff(sn.file, tab.path);
+        state.diffView = { rel: tab.name + " (Snapshot vs Current)", staged: false, text: (dr && dr.diff) || "(No differences)" };
+        renderStage();
+      });
+      row.querySelector(".tl-rest-btn").addEventListener("click", async () => {
+        if (!window.history_read) return;
+        const rr = await window.history_read(sn.file);
+        if (!rr || !rr.ok) return;
+        const ok = await showConfirmDialog("Restore Snapshot", "Replace active buffer in " + tab.name + " with snapshot from " + dt + "?", "Restore", false);
+        if (!ok) return;
+        updateOpenTabContent(tab.path, rr.content || "");
+        setStatus("Restored snapshot into " + tab.name);
+      });
+      pane.appendChild(row);
+    });
+  }
+
+  async function compareActiveWithSaved() {
+    const tab = activeTab();
+    if (!tab || tab.isImage) return;
+    if (tab.content === tab.savedContent) {
+      setStatus(tab.name + " matches its saved disk copy.");
+      return;
+    }
+    const r = await window.git_diff(state.info.workspace, normalizeRelPath(tab.path), 0);
+    if (r && r.diff) {
+      state.diffView = { rel: tab.name + " (Working Diff)", staged: false, text: r.diff };
+      renderStage();
+      return;
+    }
+    setStatus("Save buffer or use Compare with File... to diff arbitrary files.");
+  }
+
+  async function compareActiveWithFile() {
+    const tab = activeTab();
+    if (!tab || tab.isImage || !window.fs_diff_files) return;
+    const other = await showInputDialog("Compare with File", tab.path, "Enter absolute or workspace-relative path to compare against " + tab.name + ":");
+    if (!other || !other.trim()) return;
+    const p2 = other.trim().startsWith("/") ? other.trim() : joinPath(state.info.workspace, other.trim());
+    const dr = await window.fs_diff_files(p2, tab.path);
+    if (!dr || !dr.ok) {
+      await showAlertDialog("Compare Failed", (dr && dr.error) || "Could not compare files.");
+      return;
+    }
+    state.diffView = { rel: p2.replace(/^.*\//, "") + " ↔ " + tab.name, staged: false, text: dr.identical ? "(Files are identical)" : (dr.diff || "") };
+    renderStage();
+  }
+
+  function updateConflictBar(tab) {
+    const bar = $("conflict-bar");
+    if (!bar) return;
+    if (!tab || tab.isForm || tab.isImage) { bar.classList.add("hidden"); return; }
+    const txt = tab.content || "";
+    const hasMarkers = /^<<<<<<< /m.test(txt) && /^=======$/m.test(txt) && /^>>>>>>> /m.test(txt);
+    bar.classList.toggle("hidden", !hasMarkers);
+  }
+
+  async function resolveConflictInActive(choice) {
+    const tab = activeTab();
+    if (!tab || tab.isForm || tab.isImage || !window.git_resolve_conflict) return;
+    await saveTab();
+    const res = await window.git_resolve_conflict(tab.path, 0, choice);
+    if (!res || !res.ok) {
+      await showAlertDialog("Resolve Conflict Failed", (res && res.error) || "Could not resolve conflict markers.");
+      return;
+    }
+    updateOpenTabContent(tab.path, res.content || "");
+    tab.savedContent = res.content || "";
+    tab.dirty = false;
+    updateConflictBar(tab);
+    renderTabs();
+    setStatus("Resolved conflict (" + choice + "); " + (res.remaining || 0) + " conflict block(s) remaining.");
+  }
+
+  async function renderGitTags() {
+    const hdr = $("git-tags-hdr");
+    const box = $("git-tags-list");
+    if (!hdr || !box || !window.git_tags_list || !state.git.is_repo) return;
+    hdr.classList.remove("hidden");
+    const tr = await window.git_tags_list(state.info.workspace);
+    const tags = (tr && tr.tags) || [];
+    box.innerHTML = "";
+    tags.slice(0, 12).forEach((tg) => {
+      const row = document.createElement("div");
+      row.className = "git-row";
+      row.innerHTML = '<span style="color:var(--teal);font-family:var(--font-mono);">🏷 ' + esc(tg) + "</span>";
+      row.addEventListener("click", () => openGitCommitShow(tg, "Tag " + tg));
+      box.appendChild(row);
+    });
+  }
+
+  async function gitMergeBranch() {
+    if (!window.git_merge) return;
+    const branches = (state.git && state.git.branches) || [];
+    const cur = (state.git && state.git.branch) || "";
+    const candidates = branches.filter((b) => b !== cur);
+    const br = await showInputDialog("Merge Branch into " + cur, candidates[0] || "", "Branch name to merge into current branch:");
+    if (!br || !br.trim()) return;
+    const r = await window.git_merge(state.info.workspace, br.trim());
+    switchBottomTab("output");
+    appendOutput("=== git merge " + br.trim() + " ===\n" + ((r && r.output) || ""), true);
+    if (r && Array.isArray(r.conflicts) && r.conflicts.length > 0) {
+      await showAlertDialog("Merge Conflicts", "Conflicts in: " + r.conflicts.join(", ") + ". Open conflicted file(s) to resolve.");
+      await openFile(joinPath(state.info.workspace, r.conflicts[0]));
+    }
+    await refreshTree();
+    refreshGit();
+  }
+
+  async function gitDeleteBranch() {
+    if (!window.git_delete_branch || !state.git.branches.length) return;
+    const target = await showInputDialog("Delete Branch", "", "Enter branch name to delete (must not be checked out):");
+    if (!target || !target.trim()) return;
+    const r = await window.git_delete_branch(state.info.workspace, target.trim(), 0);
+    if (!r || !r.ok) {
+      const forceOk = await showConfirmDialog("Force Delete Branch?", ((r && r.output) || "Branch has unmerged changes.") + "\nForce delete (-D)?", "Force Delete", true);
+      if (!forceOk) return;
+      await window.git_delete_branch(state.info.workspace, target.trim(), 1);
+    }
+    refreshGit();
+  }
+
+  async function gitCreateTag() {
+    if (!window.git_tag_create) return;
+    const nm = await showInputDialog("Create Git Tag", "v1.0.0", "Tag name:");
+    if (!nm || !nm.trim()) return;
+    const msg = await showInputDialog("Tag Message (optional)", "", "Annotated tag message (leave blank for lightweight):");
+    const r = await window.git_tag_create(state.info.workspace, nm.trim(), msg || "");
+    if (!r || !r.ok) await showAlertDialog("Create Tag Failed", (r && r.output) || "Could not create tag.");
+    refreshGit();
+  }
+
+  function _parseHttpHeaders() {
+    const out = {};
+    const raw = ($("http-headers") ? $("http-headers").value : "") || "";
+    raw.split("\n").forEach((ln) => {
+      const idx = ln.indexOf(":");
+      if (idx > 0) out[ln.slice(0, idx).trim()] = ln.slice(idx + 1).trim();
+    });
+    return out;
+  }
+
+  function renderHttpResponse() {
+    const pre = $("http-res-pre");
+    const st = $("http-status-lbl");
+    if (!pre || !st) return;
+    const h = state.httpState || {};
+    st.textContent = h.error
+      ? ("Error: " + h.error)
+      : (h.status ? ("HTTP " + h.status + " · " + (h.duration_ms || 0) + " ms · " + (h.size_bytes || 0) + " B") : "Response (ready)");
+    if (h.tab === "hdrs") {
+      pre.textContent = h.headers || "";
+    } else if (h.tab === "raw") {
+      pre.textContent = h.body || h.error || "";
+    } else {
+      let body = h.body || h.error || "";
+      if (h.is_json) {
+        try { body = JSON.stringify(JSON.parse(body), null, 2); } catch (_) {}
+      }
+      pre.textContent = body;
+    }
+  }
+
+  async function sendHttpRequest() {
+    if (!window.http_send) return;
+    const m = $("http-method").value || "GET";
+    const url = $("http-url").value.trim();
+    const hdrs = _parseHttpHeaders();
+    const body = $("http-body").value || "";
+    $("http-status-lbl").textContent = "Sending " + m + " request...";
+    const res = await window.http_send(m, url, hdrs, body, 10);
+    state.httpState = Object.assign({ tab: state.httpState.tab || "pretty" }, res || {});
+    renderHttpResponse();
+  }
+
+  async function copyHttpStradaCode() {
+    if (!window.http_strada_snippet) return;
+    const m = $("http-method").value || "GET";
+    const url = $("http-url").value.trim();
+    const res = await window.http_strada_snippet(m, url, _parseHttpHeaders(), $("http-body").value || "");
+    if (res && res.ok && navigator.clipboard) {
+      navigator.clipboard.writeText(res.code || "");
+      setStatus("Copied Strada HTTP snippet to clipboard.");
+    }
+  }
+
+  async function generateConstructorAccessors() {
+    const tab = activeTab();
+    if (!tab || tab.isForm || !tab.path.endsWith(".strada") || !window.code_gen_ctor) return;
+    const res = await window.code_gen_ctor(tab.content);
+    if (!res || !res.ok) {
+      await showAlertDialog("Generate Constructor & Accessors", (res && res.error) || "Add 'has rw type $field;' declarations first.");
+      return;
+    }
+    const ta = $("code-input");
+    ta.value = ta.value.replace(/\s*$/, "\n") + res.code;
+    handleCodeChanged("programmatic");
+    setStatus("Generated new() + " + res.fields + " field accessor(s) for " + res.package);
+  }
+
+  async function generateUnitTestsForActive() {
+    const tab = activeTab();
+    if (!tab || tab.isForm || !tab.path.endsWith(".strada") || !window.code_gen_tests) return;
+    await saveTab();
+    const res = await window.code_gen_tests(state.info.workspace, tab.path);
+    if (!res || !res.ok) {
+      await showAlertDialog("Generate Unit Tests", (res && res.error) || "Could not generate unit test file.");
+      return;
+    }
+    await refreshTree();
+    await discoverTests();
+    await openFile(res.path);
+    setStatus("Generated unit tests in " + res.path + " (" + res.funcs + " function(s))");
+  }
+
+  async function convertLegacyCtxInActive() {
+    const tab = activeTab();
+    if (!tab || tab.isForm || !tab.path.endsWith(".strada") || !window.code_convert_ctx) return;
+    const res = await window.code_convert_ctx(tab.content);
+    if (!res || !res.ok || !res.changed) {
+      setStatus("No legacy $ctx->{...}->(...) calls found in " + tab.name);
+      return;
+    }
+    const ta = $("code-input");
+    ta.value = res.content;
+    handleCodeChanged("programmatic");
+    setStatus("Converted " + res.changed + " legacy $ctx closure call(s) to FormContext OOP methods.");
+  }
+
+  function renderLaunchProfileSelect() {
+    const sel = $("launch-profile-sel");
+    if (!sel) return;
+    const m = state.projectMeta || {};
+    const profs = Array.isArray(m.launch_profiles) && m.launch_profiles.length > 0
+      ? m.launch_profiles
+      : [{ name: "Default", args: m.launch_args || "", env: m.launch_env || "", config: selectedBuildConfig() }];
+    const active = m.active_profile || profs[0].name;
+    sel.innerHTML = profs.map((p) =>
+      '<option value="' + esc(p.name) + '"' + (p.name === active ? " selected" : "") + ">" + esc(p.name) + "</option>"
+    ).join("");
+  }
+
+  function renderLaunchProfilesInStudio() {
+    const box = $("pm-profiles-list");
+    if (!box) return;
+    const m = state.projectMeta || {};
+    const profs = Array.isArray(m.launch_profiles) && m.launch_profiles.length > 0
+      ? m.launch_profiles
+      : [{ name: "Default", args: m.launch_args || "", env: m.launch_env || "", config: "debug" }];
+    if (!Array.isArray(m.launch_profiles) || m.launch_profiles.length === 0) m.launch_profiles = profs;
+    box.innerHTML = "";
+    profs.forEach((p, idx) => {
+      const isAct = p.name === (m.active_profile || profs[0].name);
+      const row = document.createElement("div");
+      row.className = "pkg-row";
+      row.innerHTML =
+        '<div style="min-width:0;flex:1;">' +
+        '<div class="pkg-name">' + (isAct ? "★ " : "") + esc(p.name) + ' <span style="font-size:10px;color:var(--teal);">(' + esc(p.config || "debug") + ")</span></div>" +
+        '<div class="pkg-desc">' + esc((p.args ? ("args: " + p.args + " ") : "") + (p.env ? ("env: " + p.env) : "")) + "</div></div>" +
+        '<div style="display:flex;gap:4px;">' +
+        '<button type="button" class="tb-btn prof-use-btn" style="padding:2px 7px;font-size:10.5px;">Activate</button>' +
+        (profs.length > 1 ? '<button type="button" class="tb-btn prof-del-btn" style="padding:2px 6px;font-size:10.5px;color:var(--red);">✕</button>' : "") +
+        "</div>";
+      row.querySelector(".prof-use-btn").addEventListener("click", () => {
+        m.active_profile = p.name;
+        renderLaunchProfilesInStudio();
+        renderLaunchProfileSelect();
+      });
+      const db = row.querySelector(".prof-del-btn");
+      if (db) db.addEventListener("click", () => {
+        m.launch_profiles.splice(idx, 1);
+        if (m.active_profile === p.name && m.launch_profiles[0]) m.active_profile = m.launch_profiles[0].name;
+        renderLaunchProfilesInStudio();
+        renderLaunchProfileSelect();
+      });
+      box.appendChild(row);
+    });
+  }
+
+  function toggleZenMode(force) {
+    state.zenMode = force !== undefined ? !!force : !state.zenMode;
+    $("workbench").classList.toggle("zen-mode", state.zenMode);
+    if ($("zen-btn")) $("zen-btn").classList.toggle("active", state.zenMode);
+    setStatus(state.zenMode ? "Zen Focus Mode ON (Esc to exit)" : "Zen Focus Mode OFF");
+  }
+
   // Command Palette
   const COMMANDS = [
     { label: "File: New Strada File...", key: "", run: () => promptNewFile() },
@@ -5574,6 +5989,16 @@
     { label: "Git: Blame Active File", key: "", run: () => openGitBlameActive() },
     { label: "View: Open Immediate Window (REPL)", key: "", run: () => switchBottomTab("immediate") },
     { label: "View: Open Data Explorer (SQLite)", key: "", run: () => switchBottomTab("data") },
+    { label: "View: Open Local File Timeline", key: "", run: () => { switchBottomTab("timeline"); refreshTimeline(); } },
+    { label: "View: Open HTTP API Client", key: "", run: () => switchBottomTab("http") },
+    { label: "View: Toggle Zen Focus Mode", key: "", run: () => toggleZenMode() },
+    { label: "Diff: Compare Active File with Saved", key: "", run: () => compareActiveWithSaved() },
+    { label: "Diff: Compare Active File with...", key: "", run: () => compareActiveWithFile() },
+    { label: "Git: Merge Branch...", key: "", run: () => gitMergeBranch() },
+    { label: "Git: Create Tag...", key: "", run: () => gitCreateTag() },
+    { label: "Refactor: Generate OOP Constructor & Accessors", key: "", run: () => generateConstructorAccessors() },
+    { label: "Test: Generate TAP Unit Tests for Active File", key: "", run: () => generateUnitTestsForActive() },
+    { label: "Refactor: Convert Legacy $ctx->{...} to OOP", key: "", run: () => convertLegacyCtxInActive() },
     { label: "File: Add New Item...", key: "Shift+Cmd+A", run: () => openNewItemModal() },
     { label: "Solution: Build Entire Solution", key: "Shift+Cmd+B", run: () => buildSolution() },
     { label: "Project: Publish / Release Studio...", key: "", run: () => openPublishModal() },
@@ -6129,6 +6554,9 @@
     showContextMenu(rect.left, rect.bottom + 4, [
       { label: "Extract Selection to Function...", key: "Shift+Cmd+R", run: extractSelectionToFunc },
       { label: "Organize & Sort use Imports", run: organizeUseImports },
+      { label: "Generate OOP Constructor & Accessors", run: generateConstructorAccessors },
+      { label: "Generate TAP Unit Test Suite", run: generateUnitTestsForActive },
+      { label: "Convert Legacy $ctx->{...} to OOP", run: convertLegacyCtxInActive },
       { sep: true },
       { label: "Surround with try / catch", run: () => surroundWith("try") },
       { label: "Surround with if block", run: () => surroundWith("if") },
@@ -6158,13 +6586,39 @@
     setTimeout(() => { $("ni-name").focus(); $("ni-name").select(); }, 20);
   }
 
-  function showQuickFixes() {
+  async function showQuickFixes() {
     const tab = activeTab();
-    if (!tab || tab.isForm || !global.StradaLang.suggestQuickFixes) return;
+    if (!tab || tab.isForm || tab.isImage || !global.StradaLang.suggestQuickFixes) return;
     const ta = $("code-input");
     const { line } = getCursorLineCol();
     const diag = (tab.diagList || []).find((d) => d.line === line);
     const fixes = global.StradaLang.suggestQuickFixes(ta.value, line, diag ? diag.message : "");
+    if (window.code_missing_imports && tab.path.endsWith(".strada")) {
+      const mr = await window.code_missing_imports(state.info.workspace, ta.value);
+      if (mr && mr.ok && Array.isArray(mr.missing)) {
+        mr.missing.forEach((mi) => {
+          fixes.unshift({
+            title: "Auto-Import '" + mi.use_stmt + "' (" + mi.source + ")",
+            apply: (src) => {
+              const lines = String(src || "").split("\n");
+              let ins = 0;
+              for (let i = 0; i < lines.length && i < 20; i++) {
+                if (/^\s*(?:package|version|use)\b/.test(lines[i])) ins = i + 1;
+              }
+              lines.splice(ins, 0, mi.use_stmt);
+              return lines.join("\n");
+            }
+          });
+        });
+      }
+    }
+    if (/\$ctx->\{"(?:get_text|set_text|alert|get_checked|set_checked|get_value|set_value)"\}->\(/.test(ta.value)) {
+      fixes.push({
+        title: "Convert legacy $ctx->{...}->() calls to FormContext OOP accessors",
+        apply: null,
+        runDirect: convertLegacyCtxInActive
+      });
+    }
     if (fixes.length === 0) {
       setStatus("No quick fixes available at line " + line);
       return;
@@ -6173,6 +6627,7 @@
     showContextMenu(rect.left, rect.bottom + 4, fixes.map((fx) => ({
       label: "💡 " + fx.title,
       run: () => {
+        if (fx.runDirect) { fx.runDirect(); return; }
         ta.value = fx.apply(ta.value);
         handleCodeChanged("programmatic");
         runCheckNow();
@@ -6448,6 +6903,79 @@
       state.buildConfig = ev.target.value || "debug";
       const pill = $("st-cfg");
       if (pill) pill.textContent = state.buildConfig[0].toUpperCase() + state.buildConfig.slice(1);
+    });
+    if ($("zen-btn")) $("zen-btn").addEventListener("click", () => toggleZenMode());
+    if ($("launch-profile-sel")) $("launch-profile-sel").addEventListener("change", async (ev) => {
+      if (!state.projectMeta) return;
+      state.projectMeta.active_profile = ev.target.value;
+      const prof = (state.projectMeta.launch_profiles || []).find((p) => p.name === ev.target.value);
+      if (prof && prof.config && $("build-config")) {
+        $("build-config").value = prof.config;
+        state.buildConfig = prof.config;
+        if ($("st-cfg")) $("st-cfg").textContent = prof.config[0].toUpperCase() + prof.config.slice(1);
+      }
+      if (window.project_meta_save && state.hasProject) {
+        await window.project_meta_save(state.info.workspace, state.projectMeta);
+      }
+      setStatus("Launch profile: " + ev.target.value);
+    });
+    if ($("pm-add-prof-btn")) $("pm-add-prof-btn").addEventListener("click", async () => {
+      const nm = await showInputDialog("New Launch Profile", "Staging", "Profile name:");
+      if (!nm || !nm.trim()) return;
+      const args = await showInputDialog("Launch Arguments", "", "CLI args for " + nm.trim() + ":");
+      const env = await showInputDialog("Environment Variables", "", "KEY=VAL pairs for " + nm.trim() + ":");
+      const cfg = await showInputDialog("Build Configuration", "debug", "debug, release, or profile:");
+      if (!state.projectMeta) state.projectMeta = { launch_profiles: [] };
+      if (!Array.isArray(state.projectMeta.launch_profiles)) state.projectMeta.launch_profiles = [];
+      state.projectMeta.launch_profiles.push({
+        name: nm.trim(),
+        args: (args || "").trim(),
+        env: (env || "").trim(),
+        config: (cfg || "debug").trim().toLowerCase()
+      });
+      state.projectMeta.active_profile = nm.trim();
+      renderLaunchProfilesInStudio();
+      renderLaunchProfileSelect();
+    });
+    if ($("git-merge-btn")) $("git-merge-btn").addEventListener("click", gitMergeBranch);
+    if ($("git-del-branch-btn")) $("git-del-branch-btn").addEventListener("click", gitDeleteBranch);
+    if ($("git-new-tag-btn")) $("git-new-tag-btn").addEventListener("click", gitCreateTag);
+    if ($("conf-ours-btn")) $("conf-ours-btn").addEventListener("click", () => resolveConflictInActive("ours"));
+    if ($("conf-theirs-btn")) $("conf-theirs-btn").addEventListener("click", () => resolveConflictInActive("theirs"));
+    if ($("conf-both-btn")) $("conf-both-btn").addEventListener("click", () => resolveConflictInActive("both"));
+    if ($("conf-stage-btn")) $("conf-stage-btn").addEventListener("click", async () => {
+      const tab = activeTab();
+      if (!tab || !window.git_stage) return;
+      await saveTab();
+      await window.git_stage(state.info.workspace, normalizeRelPath(tab.path));
+      refreshGit();
+      setStatus("Staged resolved file: " + tab.name);
+    });
+    document.querySelectorAll(".img-zoom-btn").forEach((b) => {
+      b.addEventListener("click", () => {
+        const tab = activeTab();
+        if (!tab || !tab.isImage) return;
+        tab.zoom = b.dataset.zoom || "fit";
+        renderStage();
+      });
+    });
+    if ($("img-set-icon-btn")) $("img-set-icon-btn").addEventListener("click", async () => {
+      const tab = activeTab();
+      if (!tab || !tab.isImage || !tab.imageData || !window.project_save_icon) return;
+      const r = await window.project_save_icon(state.info.workspace, tab.imageData.base64 || "", "assets/AppIcon.png");
+      if (r && r.ok) {
+        if (r.meta) state.projectMeta = r.meta;
+        setStatus("Set " + tab.name + " as project AppIcon (.png + .icns)!");
+      }
+    });
+    if ($("http-send-btn")) $("http-send-btn").addEventListener("click", sendHttpRequest);
+    if ($("http-strada-btn")) $("http-strada-btn").addEventListener("click", copyHttpStradaCode);
+    document.querySelectorAll(".http-tab-btn").forEach((b) => {
+      b.addEventListener("click", () => {
+        state.httpState.tab = b.dataset.htab || "pretty";
+        document.querySelectorAll(".http-tab-btn").forEach((x) => x.classList.toggle("active", x === b));
+        renderHttpResponse();
+      });
     });
     $("format-btn").addEventListener("click", formatDocument);
     $("save-btn").addEventListener("click", () => saveTab());
@@ -6817,10 +7345,14 @@
     $("git-commit-btn").addEventListener("click", async () => {
       const msg = $("git-msg").value.trim();
       if (!msg) return;
-      const res = await window.git_commit(state.info.workspace, msg);
+      const amend = $("git-amend-chk") && $("git-amend-chk").checked;
+      const res = (amend && window.git_commit_amend)
+        ? await window.git_commit_amend(state.info.workspace, msg)
+        : await window.git_commit(state.info.workspace, msg);
       if (res && res.ok) {
         $("git-msg").value = "";
-        setStatus("Committed changes");
+        if ($("git-amend-chk")) $("git-amend-chk").checked = false;
+        setStatus(amend ? "Amended last commit" : "Committed changes");
       } else {
         await showAlertDialog("Git Commit Failed", (res && res.output) || "Stage changes and verify git user/message.");
       }
@@ -7119,7 +7651,7 @@
 
     // Global shortcuts (Command Palette, Settings, F5 Run, F7/Shift+F7 Form<->Code) + Custom IDE Context Menu
     document.addEventListener("keydown", (ev) => {
-      if (ev.key === "Escape") { hideContextMenu(); hideTabMenu(); hideHoverPopup(); closePeekDefinition(); }
+      if (ev.key === "Escape") { hideContextMenu(); hideTabMenu(); hideHoverPopup(); closePeekDefinition(); if (state.zenMode) toggleZenMode(false); }
       if (ev.key === "F5") {
         ev.preventDefault();
         if (ev.shiftKey) stopRunningApp();
@@ -7379,6 +7911,9 @@
       case "view.search":      if (state.sidebarCollapsed || state.sidebarView !== "search") toggleSidebarView("search"); break;
       case "view.outline":     if (state.sidebarCollapsed || state.sidebarView !== "outline") toggleSidebarView("outline"); break;
       case "view.terminal":    switchBottomTab("terminal"); break;
+      case "view.timeline":    switchBottomTab("timeline"); refreshTimeline(); break;
+      case "view.http":        switchBottomTab("http"); break;
+      case "view.zen":         toggleZenMode(); break;
       case "view.docs":        switchBottomTab("docs"); break;
       case "view.theme":       setTheme(state.theme === "dark" ? "light" : "dark"); break;
       case "keymap.ide":       setKeymap("ide"); break;

@@ -1,0 +1,279 @@
+package CodeGenAssist;
+version "1.0.0";
+
+use Workspace;
+use Analyzer;
+use FormCodeGen;
+use FormHandlers;
+
+func generate_constructor_and_accessors(str $content) scalar {
+    my array @lines = split("\n", $content);
+    my str $pkg = "MyClass";
+    my array @fields = ();
+    foreach my str $line (@lines) {
+        my str $t = trim($line);
+        if ($t =~ /^package\s+([A-Za-z_][A-Za-z0-9_:]*)\s*;/) {
+            $pkg = $1;
+        } elsif ($t =~ /^has\s+(?:(ro|rw)\s+)?([A-Za-z0-9_<>]+)\s+([\$\@\%])([A-Za-z_][A-Za-z0-9_]*)(?:\s*=\s*([^;]+))?/) {
+            my str $acc = defined($1) && length($1) > 0 ? $1 : "rw";
+            my str $tp = $2;
+            my str $sig = $3;
+            my str $fn = $4;
+            my str $def = defined($5) && length(trim($5)) > 0 ? trim($5) : "";
+            push(@fields, { "access" => $acc, "type" => $tp, "sigil" => $sig, "name" => $fn, "default" => $def });
+        }
+    }
+    if (size(@fields) == 0) {
+        return { "ok" => 0, "package" => $pkg, "fields" => 0, "code" => "", "error" => "No 'has ...' attributes found in current file." };
+    }
+
+    my str $params = "";
+    my str $hash_body = "";
+    my str $methods = "";
+    for (my int $i = 0; $i < size(@fields); $i = $i + 1) {
+        my scalar $f = $fields[$i];
+        my str $tp = "" . $f->{"type"};
+        my str $sig = "" . $f->{"sigil"};
+        my str $fn = "" . $f->{"name"};
+        my str $acc = "" . $f->{"access"};
+        if ($i > 0) { $params = $params . ", "; $hash_body = $hash_body . ", "; }
+        if ($sig eq "\$") {
+            $params = $params . $tp . " \$" . $fn;
+            $hash_body = $hash_body . "\"" . $fn . "\" => \$" . $fn;
+            my str $ret_t = ($tp eq "int" || $tp eq "num" || $tp eq "str" || $tp eq "scalar") ? $tp : "scalar";
+            $methods = $methods . "func get_" . $fn . "(scalar \$self) " . $ret_t . " {\n" .
+                "    return \$self->{\"" . $fn . "\"};\n}\n\n";
+            if ($acc ne "ro") {
+                $methods = $methods . "func set_" . $fn . "(scalar \$self, " . $tp . " \$val) void {\n" .
+                    "    \$self->{\"" . $fn . "\"} = \$val;\n}\n\n";
+            }
+        } else {
+            my str $pnm = "\$" . $fn . "_ref";
+            $params = $params . "scalar " . $pnm;
+            $hash_body = $hash_body . "\"" . $fn . "\" => " . $pnm;
+            $methods = $methods . "func get_" . $fn . "(scalar \$self) scalar {\n" .
+                "    return \$self->{\"" . $fn . "\"};\n}\n\n";
+            if ($acc ne "ro") {
+                $methods = $methods . "func set_" . $fn . "(scalar \$self, scalar \$val) void {\n" .
+                    "    \$self->{\"" . $fn . "\"} = \$val;\n}\n\n";
+            }
+        }
+    }
+
+    my str $code = "\nfunc new(" . $params . ") scalar {\n" .
+        "    return bless({ " . $hash_body . " }, \"" . $pkg . "\");\n" .
+        "}\n\n" . $methods;
+    return {
+        "ok"      => 1,
+        "package" => $pkg,
+        "fields"  => size(@fields),
+        "code"    => $code
+    };
+}
+
+func generate_unit_test_for_file(str $workspace, str $file_path) scalar {
+    if (length(trim($file_path)) == 0 || core::is_file($file_path) != 1) {
+        return { "ok" => 0, "error" => "Source file not found: " . $file_path };
+    }
+    my scalar $raw = core::slurp($file_path);
+    if (!defined($raw)) {
+        return { "ok" => 0, "error" => "Could not read file: " . $file_path };
+    }
+    my str $src = "" . $raw;
+    my str $base = "" . (core::basename($file_path) // "module");
+    my str $stem = $base;
+    if ($stem =~ /^(.+)\.strada$/) { $stem = $1; }
+    my str $clean_stem = lc(FormCodeGen::sanitize_ident($stem, "module"));
+    if (index($clean_stem, "test_") != 0) { $clean_stem = "test_" . $clean_stem; }
+
+    my str $tdir = Workspace::join_path($workspace, "t");
+    if (core::is_dir($tdir) != 1) { core::mkdir($tdir, 493); }
+    my str $tpath = Workspace::join_path($tdir, $clean_stem . ".strada");
+    if (core::is_file($tpath) == 1) {
+        return { "ok" => 0, "error" => "Unit test already exists: " . $tpath };
+    }
+
+    my str $pkg = "";
+    my array @funcs = ();
+    my array @lines = split("\n", $src);
+    foreach my str $ln (@lines) {
+        my str $t = trim($ln);
+        if ($t =~ /^package\s+([A-Za-z_][A-Za-z0-9_:]*)\s*;/) {
+            $pkg = $1;
+        } elsif ($t =~ /^(?:(?:async|extern)\s+)?(?:func|fn)\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(([^)]*)\)/) {
+            my str $fname = $1;
+            if ($fname ne "main" && substr($fname, 0, 1) ne "_") {
+                push(@funcs, { "name" => $fname, "params" => $2 });
+            }
+        }
+    }
+
+    my str $use_lines = "";
+    if (core::is_dir(Workspace::join_path($workspace, "src")) == 1) {
+        $use_lines = "use lib \"src\";\nuse lib \"../src\";\n";
+    } else {
+        $use_lines = "use lib \".\";\nuse lib \"..\";\n";
+    }
+    if (length($pkg) > 0 && $pkg ne "main") {
+        $use_lines = $use_lines . "use " . $pkg . ";\n";
+    }
+
+    my str $checks = "";
+    if (size(@funcs) == 0) {
+        $checks = "    ok(1 == 1, \"" . $stem . " module loads cleanly\");\n";
+    } else {
+        for (my int $i = 0; $i < size(@funcs); $i = $i + 1) {
+            my str $fn = "" . $funcs[$i]->{"name"};
+            my str $fq = (length($pkg) > 0 && $pkg ne "main") ? ($pkg . "::" . $fn) : $fn;
+            $checks = $checks . "    # TODO: exercise " . $fq . "(" . $funcs[$i]->{"params"} . ")\n" .
+                "    ok(1 == 1, \"" . $fq . " placeholder test\");\n";
+        }
+    }
+
+    my str $test_src = "# Auto-generated TAP Unit Test Suite for " . $base . "\n" .
+        $use_lines . "\n" .
+        "our int \$g_tests = 0;\n" .
+        "our int \$g_fails = 0;\n\n" .
+        "func ok(int \$cond, str \$msg) void {\n" .
+        "    \$g_tests = \$g_tests + 1;\n" .
+        "    if (\$cond != 0) { say(\"ok \" . \$g_tests . \" - \" . \$msg); }\n" .
+        "    else { \$g_fails = \$g_fails + 1; say(\"not ok \" . \$g_tests . \" - \" . \$msg); }\n" .
+        "}\n\n" .
+        "func main() int {\n" .
+        $checks .
+        "    say(\"1..\" . \$g_tests);\n" .
+        "    return \$g_fails > 0 ? 1 : 0;\n" .
+        "}\n";
+    core::spew($tpath, $test_src);
+    return { "ok" => 1, "path" => $tpath, "funcs" => size(@funcs), "package" => $pkg };
+}
+
+func _rewrite_closure_call(str $line, str $old_pat, str $new_pfx) scalar {
+    my str $cur = $line;
+    my int $cnt = 0;
+    my int $safety = 0;
+    while ($safety < 20) {
+        $safety = $safety + 1;
+        my int $idx = index($cur, $old_pat);
+        if ($idx < 0) { last; }
+        my str $before = substr($cur, 0, $idx);
+        my str $after = substr($cur, $idx + length($old_pat), length($cur) - $idx - length($old_pat));
+        $cur = $before . $new_pfx . $after;
+        $cnt = $cnt + 1;
+    }
+    return { "line" => $cur, "count" => $cnt };
+}
+
+func convert_legacy_ctx_accessors(str $content) scalar {
+    my array @lines = split("\n", $content);
+    my array @out = ();
+    my int $changed = 0;
+    my int $has_get_alias = 0;
+    my int $has_set_alias = 0;
+
+    foreach my str $ln (@lines) {
+        my str $t = trim($ln);
+        if ($t =~ /^my\s+scalar\s+\$get\s*=\s*\$ctx->\{"get_text"\}\s*;$/) {
+            $has_get_alias = 1;
+            $changed = $changed + 1;
+            next;
+        }
+        if ($t =~ /^my\s+scalar\s+\$set\s*=\s*\$ctx->\{"set_text"\}\s*;$/) {
+            $has_set_alias = 1;
+            $changed = $changed + 1;
+            next;
+        }
+        if ($t =~ /^my\s+scalar\s+\$get\s*=\s*\$ctx->\{"(get_text)"\}/) {
+            $has_get_alias = 1;
+            $changed = $changed + 1;
+            next;
+        }
+        my str $cur = $ln;
+        my array @methods = ("get_text", "set_text", "get_checked", "set_checked", "get_value", "set_value", "alert");
+        for (my int $mi = 0; $mi < size(@methods); $mi = $mi + 1) {
+            my str $m = $methods[$mi];
+            my scalar $r1 = CodeGenAssist::_rewrite_closure_call($cur, "\$ctx->{\"" . $m . "\"}->(", "\$ctx->" . $m . "(");
+            $cur = "" . $r1->{"line"};
+            $changed = $changed + int($r1->{"count"});
+        }
+        if ($has_get_alias == 1) {
+            my scalar $r2 = CodeGenAssist::_rewrite_closure_call($cur, "\$get->(", "\$ctx->get_text(");
+            $cur = "" . $r2->{"line"};
+            $changed = $changed + int($r2->{"count"});
+        }
+        if ($has_set_alias == 1) {
+            my scalar $r3 = CodeGenAssist::_rewrite_closure_call($cur, "\$set->(", "\$ctx->set_text(");
+            $cur = "" . $r3->{"line"};
+            $changed = $changed + int($r3->{"count"});
+        }
+        push(@out, $cur);
+    }
+
+    my str $res = join("\n", @out);
+    if (length($content) > 0 && substr($content, length($content) - 1, 1) eq "\n") {
+        $res = $res . "\n";
+    }
+    return { "ok" => 1, "changed" => $changed, "content" => $res };
+}
+
+func missing_imports(str $workspace, str $content) scalar {
+    my hash %imported = ();
+    my str $cur_pkg = "";
+    my array @lines = split("\n", $content);
+    foreach my str $ln (@lines) {
+        my str $t = trim($ln);
+        if ($t =~ /^package\s+([A-Za-z_][A-Za-z0-9_:]*)\s*;/) {
+            $cur_pkg = $1;
+        } elsif ($t =~ /^use\s+([A-Za-z_][A-Za-z0-9_:]*)\s*;/) {
+            $imported{$1} = 1;
+        }
+    }
+
+    my hash %known = (
+        "JSON"         => "stdlib",
+        "DBI"          => "stdlib",
+        "File::Path"   => "stdlib",
+        "Time::HiRes"  => "stdlib",
+        "libui"        => "ui",
+        "gtk4"         => "ui",
+        "StradaGUI"    => "ui",
+        "WebView"      => "ui",
+        "MobileBridge" => "ui"
+    );
+    if (length($workspace) > 0 && core::is_dir($workspace) == 1) {
+        my scalar $ch = Analyzer::class_hierarchy($workspace);
+        if (defined($ch) && exists($ch, "classes") && ref($ch->{"classes"}) eq "ARRAY") {
+            my scalar $cls = $ch->{"classes"};
+            for (my int $i = 0; $i < size($cls); $i = $i + 1) {
+                my str $cn = "" . ($cls->[$i]->{"name"} // "");
+                if (length($cn) > 0 && !exists(\%known, $cn)) {
+                    $known{$cn} = "workspace";
+                }
+            }
+        }
+    }
+
+    my array @missing = ();
+    my hash %seen = ();
+    foreach my str $ln (@lines) {
+        my str $t = trim($ln);
+        if (length($t) == 0 || substr($t, 0, 1) eq "#") { next; }
+        my str $scan = $t;
+        while ($scan =~ /\b([A-Za-z_][A-Za-z0-9_:]*)::[A-Za-z_][A-Za-z0-9_]*\b(.*)$/) {
+            my str $mod = $1;
+            $scan = $2;
+            if ($mod eq "core" || $mod eq "math" || $mod eq "async" || $mod eq "FormContext" || $mod eq $cur_pkg) {
+                next;
+            }
+            if (!exists(\%imported, $mod) && exists(\%known, $mod) && !exists(\%seen, $mod)) {
+                $seen{$mod} = 1;
+                push(@missing, {
+                    "module"   => $mod,
+                    "use_stmt" => "use " . $mod . ";",
+                    "source"   => $known{$mod}
+                });
+            }
+        }
+    }
+    return { "ok" => 1, "missing" => \@missing };
+}

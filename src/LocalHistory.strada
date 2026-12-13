@@ -1,0 +1,157 @@
+package LocalHistory;
+version "1.0.0";
+
+use JSON;
+use Workspace;
+use Compiler;
+
+our int $g_snap_seq = 0;
+
+func history_root() str {
+    my str $home = "" . (core::getenv("HOME") // "");
+    if (length($home) == 0) { $home = "/tmp"; }
+    return Workspace::clean_path($home) . "/.strada-studio/history";
+}
+
+func _safe_key(str $file_path) str {
+    my scalar $rp = core::realpath($file_path);
+    my str $p = (defined($rp) && length("" . $rp) > 0) ? ("" . $rp) : Workspace::clean_path($file_path);
+    my int $len = length($p);
+    my int $h = 5381;
+    for (my int $i = 0; $i < $len; $i = $i + 1) {
+        my int $ch = ord(substr($p, $i, 1));
+        $h = (($h * 33) + $ch) % 1000000007;
+    }
+    my str $tail = $len > 90 ? substr($p, $len - 90, 90) : $p;
+    my str $safe = "";
+    for (my int $i = 0; $i < length($tail); $i = $i + 1) {
+        my str $c = substr($tail, $i, 1);
+        if ($c =~ /[A-Za-z0-9._-]/) { $safe = $safe . $c; }
+        else { $safe = $safe . "_"; }
+    }
+    return $safe . "_" . $h;
+}
+
+func _ensure_dir_p(str $dir) void {
+    if (core::is_dir($dir) != 1) {
+        core::system("mkdir -p " . Compiler::shell_quote($dir));
+    }
+}
+
+func _load_index(str $idx_path) scalar {
+    if (core::is_file($idx_path) != 1) { return []; }
+    my scalar $raw = core::slurp($idx_path);
+    my scalar $parsed = defined($raw) ? JSON::decode("" . $raw) : undef;
+    if (!defined($parsed) || ref($parsed) ne "ARRAY") { return []; }
+    return $parsed;
+}
+
+func snapshot_file_in(str $hist_root, str $file_path, str $content, str $label) scalar {
+    if (length(trim($file_path)) == 0) {
+        return { "ok" => 0, "error" => "Empty file path" };
+    }
+    if (length($content) > 524288) {
+        return { "ok" => 0, "skipped" => 1, "error" => "File exceeds 512KB snapshot limit" };
+    }
+    my str $key = LocalHistory::_safe_key($file_path);
+    my str $dir = Workspace::clean_path($hist_root) . "/" . $key;
+    LocalHistory::_ensure_dir_p($dir);
+    my str $idx_path = $dir . "/index.json";
+    my scalar $list = LocalHistory::_load_index($idx_path);
+
+    if (size($list) > 0) {
+        my scalar $latest = $list->[0];
+        my str $lpath = "" . ($latest->{"file"} // "");
+        if (length($lpath) > 0 && core::is_file($lpath) == 1) {
+            my scalar $prev_raw = core::slurp($lpath);
+            if (defined($prev_raw) && ("" . $prev_raw) eq $content) {
+                return { "ok" => 1, "skipped" => 1, "snapshots" => $list };
+            }
+        }
+    }
+
+    $g_snap_seq = $g_snap_seq + 1;
+    my int $ts = core::time();
+    my str $id = "" . $ts . "_" . $g_snap_seq;
+    my str $snap_path = $dir . "/" . $id . ".snap";
+    if (core::spew($snap_path, $content) == 0) {
+        return { "ok" => 0, "error" => "Failed to write snapshot: " . $snap_path };
+    }
+
+    my array @next = ();
+    push(@next, {
+        "id"    => $id,
+        "ts"    => $ts,
+        "size"  => length($content),
+        "label" => length(trim($label)) > 0 ? trim($label) : "save",
+        "file"  => $snap_path
+    });
+    for (my int $i = 0; $i < size($list); $i = $i + 1) {
+        if (size(@next) < 40) {
+            push(@next, $list->[$i]);
+        } else {
+            my str $oldp = "" . ($list->[$i]->{"file"} // "");
+            if (length($oldp) > 0 && core::is_file($oldp) == 1) {
+                core::unlink($oldp);
+            }
+        }
+    }
+    core::spew($idx_path, JSON::encode(\@next));
+    return {
+        "ok"        => 1,
+        "skipped"   => 0,
+        "id"        => $id,
+        "path"      => $snap_path,
+        "snapshots" => \@next
+    };
+}
+
+func snapshot_file(str $file_path, str $content, str $label) scalar {
+    return LocalHistory::snapshot_file_in(LocalHistory::history_root(), $file_path, $content, $label);
+}
+
+func list_snapshots_in(str $hist_root, str $file_path) scalar {
+    if (length(trim($file_path)) == 0) {
+        return { "ok" => 1, "snapshots" => [] };
+    }
+    my str $dir = Workspace::clean_path($hist_root) . "/" . LocalHistory::_safe_key($file_path);
+    my scalar $list = LocalHistory::_load_index($dir . "/index.json");
+    my array @valid = ();
+    for (my int $i = 0; $i < size($list); $i = $i + 1) {
+        my scalar $it = $list->[$i];
+        my str $fp = "" . ($it->{"file"} // "");
+        if (length($fp) > 0 && core::is_file($fp) == 1) {
+            push(@valid, $it);
+        }
+    }
+    return { "ok" => 1, "snapshots" => \@valid };
+}
+
+func list_snapshots(str $file_path) scalar {
+    return LocalHistory::list_snapshots_in(LocalHistory::history_root(), $file_path);
+}
+
+func read_snapshot(str $snap_path) scalar {
+    if (core::is_file($snap_path) != 1) {
+        return { "ok" => 0, "error" => "Snapshot not found: " . $snap_path };
+    }
+    my scalar $raw = core::slurp($snap_path);
+    if (!defined($raw)) {
+        return { "ok" => 0, "error" => "Could not read snapshot" };
+    }
+    return { "ok" => 1, "path" => $snap_path, "content" => "" . $raw };
+}
+
+func diff_snapshot(str $snap_path, str $current_file) scalar {
+    if (core::is_file($snap_path) != 1 || core::is_file($current_file) != 1) {
+        return { "ok" => 0, "diff" => "", "error" => "Snapshot or file missing" };
+    }
+    my scalar $res = Compiler::run_cmd_capture(
+        "diff -u " . Compiler::shell_quote($snap_path) . " " . Compiler::shell_quote($current_file) . " 2>&1"
+    );
+    return {
+        "ok"   => 1,
+        "code" => int($res->{"code"}),
+        "diff" => "" . ($res->{"output"} // "")
+    };
+}

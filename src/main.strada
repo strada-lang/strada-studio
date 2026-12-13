@@ -12,6 +12,9 @@ use Settings;
 use ProjectMeta;
 use Solution;
 use DataExplorer;
+use LocalHistory;
+use HttpClient;
+use CodeGenAssist;
 use Git;
 use TestRunner;
 use Debugger;
@@ -486,7 +489,13 @@ func main(int $argc, array @argv) int {
 
     WebView::bind_sync($w, "fs_write", func (str $req) str {
         my scalar $a = _decode_args($req);
-        return JSON::encode(Workspace::write_file(_arg_str($a, 0, ""), _arg_str($a, 1, "")));
+        my str $fp = _arg_str($a, 0, "");
+        my str $txt = _arg_str($a, 1, "");
+        my scalar $res = Workspace::write_file($fp, $txt);
+        if ($res->{"ok"} == 1 && length($txt) <= 524288) {
+            LocalHistory::snapshot_file($fp, $txt, "save");
+        }
+        return JSON::encode($res);
     });
 
     WebView::bind_sync($w, "fs_create_file", func (str $req) str {
@@ -624,6 +633,18 @@ func main(int $argc, array @argv) int {
         my scalar $pmeta = ProjectMeta::load($g_workspace);
         my str $largs = trim("" . ($pmeta->{"launch_args"} // ""));
         my str $lenv = trim("" . ($pmeta->{"launch_env"} // ""));
+        my str $ap = "" . ($pmeta->{"active_profile"} // "Default");
+        if (exists($pmeta, "launch_profiles") && ref($pmeta->{"launch_profiles"}) eq "ARRAY") {
+            my scalar $profs = $pmeta->{"launch_profiles"};
+            for (my int $pi = 0; $pi < size($profs); $pi = $pi + 1) {
+                my scalar $pr = $profs->[$pi];
+                if (defined($pr) && ref($pr) eq "HASH" && ("" . ($pr->{"name"} // "")) eq $ap) {
+                    if (length(trim("" . ($pr->{"args"} // ""))) > 0) { $largs = trim("" . $pr->{"args"}); }
+                    if (length(trim("" . ($pr->{"env"} // ""))) > 0) { $lenv = trim("" . $pr->{"env"}); }
+                    last;
+                }
+            }
+        }
         my str $env_pfx = length($lenv) > 0 ? ($lenv . " ") : "";
         my str $arg_sfx = length($largs) > 0 ? (" " . $largs) : "";
         my str $cli_cmd = "";
@@ -794,6 +815,17 @@ func main(int $argc, array @argv) int {
         if (length($largs) == 0) {
             my scalar $pmeta = ProjectMeta::load($g_workspace);
             $largs = "" . ($pmeta->{"launch_args"} // "");
+            my str $ap = "" . ($pmeta->{"active_profile"} // "Default");
+            if (exists($pmeta, "launch_profiles") && ref($pmeta->{"launch_profiles"}) eq "ARRAY") {
+                my scalar $profs = $pmeta->{"launch_profiles"};
+                for (my int $pi = 0; $pi < size($profs); $pi = $pi + 1) {
+                    my scalar $pr = $profs->[$pi];
+                    if (defined($pr) && ref($pr) eq "HASH" && ("" . ($pr->{"name"} // "")) eq $ap) {
+                        if (length(trim("" . ($pr->{"args"} // ""))) > 0) { $largs = trim("" . $pr->{"args"}); }
+                        last;
+                    }
+                }
+            }
         }
         Debugger::set_launch_args($largs);
         return JSON::encode(Debugger::start(_arg_str($a, 0, ""), _arg_str($a, 1, "auto"), $g_strada_ui_dir, $bps));
@@ -1161,6 +1193,111 @@ func main(int $argc, array @argv) int {
         ));
     });
 
+    # Local File History, File Diff & Base64 Asset Preview RPCs
+    WebView::bind_sync($w, "history_list", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(LocalHistory::list_snapshots(_arg_str($a, 0, "")));
+    });
+
+    WebView::bind_sync($w, "history_read", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(LocalHistory::read_snapshot(_arg_str($a, 0, "")));
+    });
+
+    WebView::bind_sync($w, "history_diff", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(LocalHistory::diff_snapshot(_arg_str($a, 0, ""), _arg_str($a, 1, "")));
+    });
+
+    WebView::bind_sync($w, "fs_diff_files", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(Workspace::diff_files(_arg_str($a, 0, ""), _arg_str($a, 1, "")));
+    });
+
+    WebView::bind_sync($w, "fs_read_base64", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(Workspace::read_file_base64(_arg_str($a, 0, "")));
+    });
+
+    # Git Power Suite RPCs (Merge, Branch Delete, Tags, Amend, Conflict Resolver)
+    WebView::bind_sync($w, "git_merge", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(Git::merge_branch(_arg_str($a, 0, $g_workspace), _arg_str($a, 1, "")));
+    });
+
+    WebView::bind_sync($w, "git_delete_branch", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(Git::delete_branch(_arg_str($a, 0, $g_workspace), _arg_str($a, 1, ""), _arg_int($a, 2, 0)));
+    });
+
+    WebView::bind_sync($w, "git_tags_list", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(Git::tags_list(_arg_str($a, 0, $g_workspace)));
+    });
+
+    WebView::bind_sync($w, "git_tag_create", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(Git::tag_create(_arg_str($a, 0, $g_workspace), _arg_str($a, 1, ""), _arg_str($a, 2, "")));
+    });
+
+    WebView::bind_sync($w, "git_commit_amend", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(Git::commit_amend(_arg_str($a, 0, $g_workspace), _arg_str($a, 1, "")));
+    });
+
+    WebView::bind_sync($w, "git_conflicts", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(Git::list_conflicts(_arg_str($a, 0, $g_workspace)));
+    });
+
+    WebView::bind_sync($w, "git_resolve_conflict", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(Git::resolve_conflict(_arg_str($a, 0, ""), _arg_int($a, 1, 0), _arg_str($a, 2, "ours")));
+    });
+
+    # Built-in HTTP API Client RPCs
+    WebView::bind_sync($w, "http_send", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        my scalar $hdrs = size($a) > 2 ? $a->[2] : {};
+        return JSON::encode(HttpClient::send_request(
+            _arg_str($a, 0, "GET"),
+            _arg_str($a, 1, ""),
+            $hdrs,
+            _arg_str($a, 3, ""),
+            _arg_int($a, 4, 10)
+        ));
+    });
+
+    WebView::bind_sync($w, "http_strada_snippet", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        my scalar $hdrs = size($a) > 2 ? $a->[2] : {};
+        return JSON::encode({
+            "ok"   => 1,
+            "code" => HttpClient::generate_strada_snippet(_arg_str($a, 0, "GET"), _arg_str($a, 1, ""), $hdrs, _arg_str($a, 3, ""))
+        });
+    });
+
+    # Code Generation & OOP Conversion Assist RPCs
+    WebView::bind_sync($w, "code_gen_ctor", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(CodeGenAssist::generate_constructor_and_accessors(_arg_str($a, 0, "")));
+    });
+
+    WebView::bind_sync($w, "code_gen_tests", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(CodeGenAssist::generate_unit_test_for_file(_arg_str($a, 0, $g_workspace), _arg_str($a, 1, "")));
+    });
+
+    WebView::bind_sync($w, "code_convert_ctx", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(CodeGenAssist::convert_legacy_ctx_accessors(_arg_str($a, 0, "")));
+    });
+
+    WebView::bind_sync($w, "code_missing_imports", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(CodeGenAssist::missing_imports(_arg_str($a, 0, $g_workspace), _arg_str($a, 1, "")));
+    });
+
     my str $html = _load_ui_html($g_studio_dir);
     WebView::set_html($w, $html);
 
@@ -1209,8 +1346,11 @@ func main(int $argc, array @argv) int {
                 { "label" => "Search Workspace",   "action" => "view.search",   "shortcut" => "" },
                 { "label" => "Symbol Outline",     "action" => "view.outline",  "shortcut" => "" },
                 { "label" => "Terminal",           "action" => "view.terminal", "shortcut" => "" },
+                { "label" => "Local Timeline",     "action" => "view.timeline", "shortcut" => "" },
+                { "label" => "API Client",         "action" => "view.http",     "shortcut" => "" },
                 { "label" => "Strada Docs",        "action" => "view.docs",     "shortcut" => "" },
                 { "type" => "separator" },
+                { "label" => "Zen Focus Mode",     "action" => "view.zen",      "shortcut" => "" },
                 { "label" => "Toggle Dark / Light Theme", "action" => "view.theme", "shortcut" => "" },
                 { "type" => "separator" },
                 { "label" => "Keymap: Standard IDE", "action" => "keymap.ide",   "shortcut" => "" },

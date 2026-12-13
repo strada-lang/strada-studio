@@ -9,6 +9,9 @@ use ProjectGen;
 use Solution;
 use DataExplorer;
 use Settings;
+use LocalHistory;
+use HttpClient;
+use CodeGenAssist;
 use ProjectMeta;
 use FormHandlers;
 use Git;
@@ -914,6 +917,118 @@ func main(int $argc, array @argv) int {
     # GTK 4 shortcut parser (must split on escaped '\+', not invalid '+' regex)
     ok(FormCodeGen::_gtk_accel("Cmd+C") eq "<Primary>c" && FormCodeGen::_gtk_accel("Shift+Cmd+Z") eq "<Shift><Primary>z",
        "FormCodeGen::_gtk_accel parses + delimited shortcuts accurately");
+
+    /* 19. Visual Studio Parity Pass V */
+    # LocalHistory: snapshot, dedup skip, list, read, diff
+    my str $v5_hist = $tmp_ws . "/v5_history";
+    my str $v5_hfile = $tmp_ws . "/v5_tracked.strada";
+    core::spew($v5_hfile, "say(\"v1\");\n");
+    my scalar $v5_s1 = LocalHistory::snapshot_file_in($v5_hist, $v5_hfile, "say(\"v1\");\n", "save-1");
+    my scalar $v5_sdup = LocalHistory::snapshot_file_in($v5_hist, $v5_hfile, "say(\"v1\");\n", "save-dup");
+    core::spew($v5_hfile, "say(\"v2\");\n");
+    my scalar $v5_s2 = LocalHistory::snapshot_file_in($v5_hist, $v5_hfile, "say(\"v2\");\n", "save-2");
+    my scalar $v5_slist = LocalHistory::list_snapshots_in($v5_hist, $v5_hfile);
+    my scalar $v5_sread = LocalHistory::read_snapshot($v5_s1->{"path"});
+    my scalar $v5_sdiff = LocalHistory::diff_snapshot($v5_s1->{"path"}, $v5_hfile);
+    ok($v5_s1->{"ok"} == 1 && $v5_sdup->{"skipped"} == 1 && $v5_s2->{"ok"} == 1 &&
+       size($v5_slist->{"snapshots"}) == 2 &&
+       $v5_sread->{"ok"} == 1 && $v5_sread->{"content"} eq "say(\"v1\");\n" &&
+       $v5_sdiff->{"ok"} == 1 && index($v5_sdiff->{"diff"}, "v2") >= 0,
+       "LocalHistory snapshots, deduplicates, lists, reads, and diffs");
+
+    # Workspace diff_files & read_file_base64
+    my str $v5_da = $tmp_ws . "/diff_a.txt";
+    my str $v5_db = $tmp_ws . "/diff_b.txt";
+    core::spew($v5_da, "alpha\nbeta\n");
+    core::spew($v5_db, "alpha\ngamma\n");
+    my scalar $v5_df_diff = Workspace::diff_files($v5_da, $v5_db);
+    my scalar $v5_df_same = Workspace::diff_files($v5_da, $v5_da);
+    ok($v5_df_diff->{"ok"} == 1 && $v5_df_diff->{"identical"} == 0 &&
+       index($v5_df_diff->{"diff"}, "gamma") >= 0 &&
+       $v5_df_same->{"ok"} == 1 && $v5_df_same->{"identical"} == 1,
+       "Workspace::diff_files compares distinct and identical files");
+
+    my scalar $v5_b64 = Workspace::read_file_base64("/Users/mflickin/build/strada-studio/assets/StradaStudio.png");
+    ok($v5_b64->{"ok"} == 1 && $v5_b64->{"mime"} eq "image/png" &&
+       int($v5_b64->{"size"}) > 0 && length("" . $v5_b64->{"base64"}) > 0,
+       "Workspace::read_file_base64 encodes PNG asset with image/png mime");
+
+    # Git Power Suite: amend, tag, branch divergence, merge conflict, resolve_conflict, delete_branch
+    my str $v5_git = $tmp_ws . "/v5_git";
+    core::mkdir($v5_git, 493);
+    Git::init_repo($v5_git);
+    core::system("git -C " . Compiler::shell_quote($v5_git) . " config user.name 'Test User'");
+    core::system("git -C " . Compiler::shell_quote($v5_git) . " config user.email 'test@example.com'");
+    my str $v5_gfile = $v5_git . "/app.txt";
+    core::spew($v5_gfile, "line1\n");
+    Git::stage_all($v5_git);
+    my scalar $v5_gc1 = Git::commit($v5_git, "initial commit");
+    my scalar $v5_gamend = Git::commit_amend($v5_git, "initial amended");
+    my scalar $v5_gtag = Git::tag_create($v5_git, "v0.1.0", "first release");
+    my scalar $v5_gtags = Git::tags_list($v5_git);
+    Git::checkout($v5_git, "feature-x", 1);
+    core::spew($v5_gfile, "feature line\n");
+    Git::stage_all($v5_git);
+    Git::commit($v5_git, "feature change");
+    core::system("git -C " . Compiler::shell_quote($v5_git) . " checkout -q -");
+    core::spew($v5_gfile, "main line\n");
+    Git::stage_all($v5_git);
+    Git::commit($v5_git, "main change");
+    my scalar $v5_gmerge = Git::merge_branch($v5_git, "feature-x");
+    my scalar $v5_gconf = Git::list_conflicts($v5_git);
+    my scalar $v5_gres = Git::resolve_conflict($v5_gfile, 0, "both");
+    Git::stage_all($v5_git);
+    Git::commit($v5_git, "resolved merge");
+    my scalar $v5_gdel = Git::delete_branch($v5_git, "feature-x", 1);
+    ok($v5_gc1->{"ok"} == 1 && $v5_gamend->{"ok"} == 1 &&
+       $v5_gtag->{"ok"} == 1 && size($v5_gtags->{"tags"}) >= 1 &&
+       size($v5_gmerge->{"conflicts"}) >= 1 && size($v5_gconf->{"conflicts"}) >= 1 &&
+       $v5_gres->{"ok"} == 1 && int($v5_gres->{"remaining"}) == 0 &&
+       index($v5_gres->{"content"}, "main line") >= 0 && index($v5_gres->{"content"}, "feature line") >= 0 &&
+       $v5_gdel->{"ok"} == 1,
+       "Git power suite handles amend, tags, merge conflicts, resolve_conflict, and branch deletion");
+
+    # HttpClient offline validation and Strada code snippet generation
+    my scalar $v5_hbad_url = HttpClient::send_request("GET", "ftp://example.com/file", {}, "", 2);
+    my scalar $v5_hbad_meth = HttpClient::send_request("FOO", "https://example.com", {}, "", 2);
+    my str $v5_hsnip = HttpClient::generate_strada_snippet("POST", "https://api.example.com/items", { "Content-Type" => "application/json" }, "{\"a\":1}");
+    ok($v5_hbad_url->{"ok"} == 0 && $v5_hbad_meth->{"ok"} == 0 &&
+       index($v5_hsnip, "POST") >= 0 && index($v5_hsnip, "https://api.example.com/items") >= 0,
+       "HttpClient validates URL/method offline and generates Strada snippet");
+
+    # CodeGenAssist: ctor/accessors, unit test generator, legacy ctx conversion, missing_imports
+    my str $v5_cls_src = "package Demo;\nhas ro str \$name;\nhas rw int \$count;\n";
+    my scalar $v5_ctor = CodeGenAssist::generate_constructor_and_accessors($v5_cls_src);
+    my str $v5_src_for_test = $tmp_ws . "/SampleMod.strada";
+    core::spew($v5_src_for_test, "package SampleMod;\nfunc add_nums(int \$a, int \$b) int {\n    return \$a + \$b;\n}\n");
+    my scalar $v5_utest = CodeGenAssist::generate_unit_test_for_file($tmp_ws, $v5_src_for_test);
+    my str $v5_utest_src = "" . (core::slurp($v5_utest->{"path"}) // "");
+    my scalar $v5_utest_chk = Compiler::check_code($v5_utest->{"path"}, $v5_utest_src, $ui_dir);
+    my str $v5_legacy = "func on_btn_onClick(scalar \$ctx) void {\n    my scalar \$get = \$ctx->{\"get_text\"};\n    my scalar \$set = \$ctx->{\"set_text\"};\n    my str \$v = \$get->(\"ent_a\");\n    \$set->(\"lbl_a\", \$v);\n    \$ctx->{\"alert\"}->(\"Hi\", \$v);\n}\n";
+    my scalar $v5_conv = CodeGenAssist::convert_legacy_ctx_accessors($v5_legacy);
+    my scalar $v5_mimp = CodeGenAssist::missing_imports($tmp_ws, "my str \$j = JSON::encode({\"x\" => 1});\n");
+    ok($v5_ctor->{"ok"} == 1 && index($v5_ctor->{"code"}, "func new(") >= 0 &&
+       $v5_utest->{"ok"} == 1 && $v5_utest_chk->{"ok"} == 1 &&
+       int($v5_conv->{"changed"}) >= 3 &&
+       index($v5_conv->{"content"}, "\$ctx->get_text(\"ent_a\")") >= 0 &&
+       index($v5_conv->{"content"}, "\$ctx->set_text(\"lbl_a\", \$v)") >= 0 &&
+       index($v5_conv->{"content"}, "\$ctx->alert(\"Hi\", \$v)") >= 0 &&
+       $v5_mimp->{"ok"} == 1 && size($v5_mimp->{"missing"}) >= 1,
+       "CodeGenAssist generates ctors/tests, converts legacy ctx calls, and finds missing imports");
+
+    # ProjectMeta launch_profiles round-trip
+    my scalar $v5_pmeta = ProjectMeta::defaults($tmp_ws);
+    $v5_pmeta->{"active_profile"} = "Staging";
+    $v5_pmeta->{"launch_profiles"} = [
+        { "name" => "Default", "args" => "", "env" => "", "config" => "debug" },
+        { "name" => "Staging", "args" => "--port 8080", "env" => "ENV=staging", "config" => "release" }
+    ];
+    ProjectMeta::save($tmp_ws, $v5_pmeta);
+    my scalar $v5_pmeta_back = ProjectMeta::load($tmp_ws);
+    ok($v5_pmeta_back->{"active_profile"} eq "Staging" &&
+       size($v5_pmeta_back->{"launch_profiles"}) == 2 &&
+       $v5_pmeta_back->{"launch_profiles"}->[1]->{"args"} eq "--port 8080",
+       "ProjectMeta preserves active_profile and launch_profiles across save/load");
 
     core::system("rm -rf " . Compiler::shell_quote($tmp_ws));
     say("1.." . $g_tests);

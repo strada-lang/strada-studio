@@ -340,3 +340,171 @@ func file_history(str $root, str $rel_path, int $limit) scalar {
     }
     return { "ok" => 1, "path" => $rp, "commits" => \@commits };
 }
+
+func list_conflicts(str $root) scalar {
+    if (Git::is_repo($root) != 1) {
+        return { "ok" => 1, "conflicts" => [] };
+    }
+    my scalar $r = Git::_git_cmd($root, "diff --name-only --diff-filter=U");
+    my array @list = ();
+    if ($r->{"code"} == 0) {
+        my array @lines = split("\n", "" . $r->{"output"});
+        foreach my str $ln (@lines) {
+            my str $t = trim($ln);
+            if (length($t) > 0) { push(@list, $t); }
+        }
+    }
+    return { "ok" => 1, "conflicts" => \@list };
+}
+
+func merge_branch(str $root, str $branch) scalar {
+    if (Git::is_repo($root) != 1) {
+        return { "ok" => 0, "output" => "Not a Git repository.", "conflicts" => [] };
+    }
+    my str $b = trim($branch);
+    if (length($b) == 0) {
+        return { "ok" => 0, "output" => "Branch name cannot be empty.", "conflicts" => [] };
+    }
+    my scalar $r = Git::_git_cmd($root, "merge " . Compiler::shell_quote($b));
+    my scalar $confs = Git::list_conflicts($root);
+    return {
+        "ok"        => ($r->{"code"} == 0 ? 1 : 0),
+        "output"    => "" . $r->{"output"},
+        "conflicts" => $confs->{"conflicts"}
+    };
+}
+
+func delete_branch(str $root, str $branch, int $force) scalar {
+    if (Git::is_repo($root) != 1) {
+        return { "ok" => 0, "output" => "Not a Git repository." };
+    }
+    my str $b = trim($branch);
+    if (length($b) == 0) {
+        return { "ok" => 0, "output" => "Branch name cannot be empty." };
+    }
+    my str $flag = $force ? "branch -D " : "branch -d ";
+    my scalar $r = Git::_git_cmd($root, $flag . Compiler::shell_quote($b));
+    return { "ok" => ($r->{"code"} == 0 ? 1 : 0), "output" => "" . $r->{"output"} };
+}
+
+func tags_list(str $root) scalar {
+    if (Git::is_repo($root) != 1) {
+        return { "ok" => 1, "tags" => [] };
+    }
+    my scalar $r = Git::_git_cmd($root, "tag --sort=-creatordate");
+    my array @tags = ();
+    if ($r->{"code"} == 0) {
+        my array @lines = split("\n", "" . $r->{"output"});
+        foreach my str $ln (@lines) {
+            my str $t = trim($ln);
+            if (length($t) > 0) { push(@tags, $t); }
+        }
+    }
+    return { "ok" => 1, "tags" => \@tags };
+}
+
+func tag_create(str $root, str $name, str $msg) scalar {
+    if (Git::is_repo($root) != 1) {
+        return { "ok" => 0, "output" => "Not a Git repository." };
+    }
+    my str $nm = trim($name);
+    if (length($nm) == 0) {
+        return { "ok" => 0, "output" => "Tag name cannot be empty." };
+    }
+    my str $m = trim($msg);
+    my str $cmd = length($m) > 0
+        ? ("tag -a " . Compiler::shell_quote($nm) . " -m " . Compiler::shell_quote($m))
+        : ("tag " . Compiler::shell_quote($nm));
+    my scalar $r = Git::_git_cmd($root, $cmd);
+    return { "ok" => ($r->{"code"} == 0 ? 1 : 0), "output" => "" . $r->{"output"} };
+}
+
+func commit_amend(str $root, str $message) scalar {
+    if (Git::is_repo($root) != 1) {
+        return { "ok" => 0, "output" => "Not a Git repository." };
+    }
+    my str $m = trim($message);
+    if (length($m) == 0) {
+        return { "ok" => 0, "output" => "Commit message is empty." };
+    }
+    my scalar $r = Git::_git_cmd($root, "commit --amend -m " . Compiler::shell_quote($m));
+    return { "ok" => ($r->{"code"} == 0 ? 1 : 0), "output" => "" . $r->{"output"} };
+}
+
+func resolve_conflict(str $file_path, int $block_idx, str $choice) scalar {
+    if (core::is_file($file_path) != 1) {
+        return { "ok" => 0, "error" => "File not found: " . $file_path };
+    }
+    my str $ch = lc(trim($choice));
+    if ($ch ne "ours" && $ch ne "theirs" && $ch ne "both") {
+        return { "ok" => 0, "error" => "Invalid resolution choice: " . $choice };
+    }
+    my scalar $raw = core::slurp($file_path);
+    if (!defined($raw)) {
+        return { "ok" => 0, "error" => "Could not read file" };
+    }
+    my str $text = "" . $raw;
+    my array @lines = split("\n", $text);
+    my int $n = size(@lines);
+    my array @out = ();
+    my int $cur_blk = 0;
+    my int $resolved = 0;
+    my int $remaining = 0;
+    my int $i = 0;
+
+    while ($i < $n) {
+        my str $ln = $lines[$i];
+        if (index($ln, "<<<<<<<") == 0) {
+            my array @ours = ();
+            my array @theirs = ();
+            my array @raw_blk = ($ln);
+            my int $in_theirs = 0;
+            my int $closed = 0;
+            $i = $i + 1;
+            while ($i < $n) {
+                my str $bl = $lines[$i];
+                push(@raw_blk, $bl);
+                if (index($bl, "=======") == 0 && $in_theirs == 0) {
+                    $in_theirs = 1;
+                } elsif (index($bl, ">>>>>>>") == 0) {
+                    $closed = 1;
+                    $i = $i + 1;
+                    last;
+                } elsif ($in_theirs == 0) {
+                    push(@ours, $bl);
+                } else {
+                    push(@theirs, $bl);
+                }
+                $i = $i + 1;
+            }
+            if ($closed == 1 && ($block_idx < 0 || $cur_blk == $block_idx)) {
+                if ($ch eq "ours" || $ch eq "both") {
+                    for (my int $oi = 0; $oi < size(@ours); $oi = $oi + 1) { push(@out, $ours[$oi]); }
+                }
+                if ($ch eq "theirs" || $ch eq "both") {
+                    for (my int $ti = 0; $ti < size(@theirs); $ti = $ti + 1) { push(@out, $theirs[$ti]); }
+                }
+                $resolved = $resolved + 1;
+            } else {
+                for (my int $ri = 0; $ri < size(@raw_blk); $ri = $ri + 1) { push(@out, $raw_blk[$ri]); }
+                if ($closed == 1) { $remaining = $remaining + 1; }
+            }
+            $cur_blk = $cur_blk + 1;
+            next;
+        }
+        push(@out, $ln);
+        $i = $i + 1;
+    }
+
+    my str $joined = join("\n", @out);
+    if (length($text) > 0 && substr($text, length($text) - 1, 1) eq "\n") {
+        $joined = $joined . "\n";
+    }
+    core::spew($file_path, $joined);
+    return {
+        "ok"        => 1,
+        "resolved"  => $resolved,
+        "remaining" => $remaining,
+        "content"   => $joined
+    };
+}

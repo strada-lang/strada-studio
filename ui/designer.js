@@ -135,6 +135,7 @@
       this.formPath = "";
 
       this.selectedIndex = 0;
+      this.selectedIndices = new Set([0]);
       this.inspectorMode = "widget"; // "widget" | "menu"
       this.selectedMenuIndex = 0;
       this.selectedMenuItemIndex = 0;
@@ -221,6 +222,32 @@
           const k = e.target.value;
           e.target.value = "";
           if (k) this.applyTemplate(k);
+        });
+      }
+      const bGrp = document.getElementById("des-batch-group");
+      const bUng = document.getElementById("des-batch-ungroup");
+      const bExp = document.getElementById("des-batch-expand");
+      const bDel = document.getElementById("des-batch-del");
+      if (bGrp) bGrp.addEventListener("click", () => this.batchAction("group"));
+      if (bUng) bUng.addEventListener("click", () => this.batchAction("ungroup"));
+      if (bExp) bExp.addEventListener("click", () => this.batchAction("expand"));
+      if (bDel) bDel.addEventListener("click", () => this.batchAction("delete"));
+      const valBadge = document.getElementById("des-val-badge");
+      if (valBadge) {
+        valBadge.addEventListener("click", () => {
+          const issues = this.validateForm();
+          if (issues.length === 0) {
+            if (this.hooks.onStatus) this.hooks.onStatus("Form validation: 0 issues.");
+          } else {
+            const first = issues[0];
+            if (first.index >= 0) {
+              this.selectedIndex = first.index;
+              this.selectedIndices = new Set([first.index]);
+              this.inspectorMode = "widget";
+              this.render();
+            }
+            if (this.hooks.onStatus) this.hooks.onStatus("Form validation (" + issues.length + "): " + issues.map((x) => x.message).join(" · "));
+          }
         });
       }
 
@@ -372,6 +399,7 @@
       } else if (this.selectedIndex < 0 && this.form.widgets.length > 0) {
         this.selectedIndex = 0;
       }
+      this.selectedIndices = this.selectedIndex >= 0 ? new Set([this.selectedIndex]) : new Set();
       this.selectedMenuIndex = this.form.menubar.length > 0 ? 0 : -1;
       this.selectedMenuItemIndex = 0;
       this.openMenuDropdown = -1;
@@ -395,8 +423,58 @@
       const w = Object.assign({ id, type, events: {} }, JSON.parse(JSON.stringify(spec.defaults)));
       this.form.widgets.push(w);
       this.selectedIndex = this.form.widgets.length - 1;
+      this.selectedIndices = new Set([this.selectedIndex]);
       this.inspectorMode = "widget";
       this._changed();
+    }
+
+    batchAction(kind) {
+      const idxs = Array.from(this.selectedIndices || []).filter((i) => i >= 0 && i < this.form.widgets.length).sort((a, b) => a - b);
+      if (idxs.length === 0) return;
+      if (kind === "group") {
+        const rg = "row_" + idxs[0];
+        idxs.forEach((i) => { this.form.widgets[i].rowGroup = rg; });
+        this._changed();
+      } else if (kind === "ungroup") {
+        idxs.forEach((i) => { delete this.form.widgets[i].rowGroup; });
+        this._changed();
+      } else if (kind === "expand") {
+        idxs.forEach((i) => { this.form.widgets[i].expand = this.form.widgets[i].expand ? 0 : 1; });
+        this._changed();
+      } else if (kind === "delete") {
+        for (let i = idxs.length - 1; i >= 0; i--) {
+          this.form.widgets.splice(idxs[i], 1);
+        }
+        this.selectedIndex = this.form.widgets.length > 0 ? Math.min(this.selectedIndex, this.form.widgets.length - 1) : -1;
+        this.selectedIndices = this.selectedIndex >= 0 ? new Set([this.selectedIndex]) : new Set();
+        this._changed();
+      }
+    }
+
+    validateForm() {
+      const issues = [];
+      const seenIds = new Set();
+      (this.form.widgets || []).forEach((w, idx) => {
+        const wid = String(w.id || "").trim();
+        if (!wid) {
+          issues.push({ index: idx, message: "Widget #" + (idx + 1) + " is missing an ID" });
+        } else {
+          if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(wid)) {
+            issues.push({ index: idx, message: "Invalid widget ID '" + wid + "'" });
+          }
+          if (seenIds.has(wid)) {
+            issues.push({ index: idx, message: "Duplicate widget ID '" + wid + "'" });
+          }
+          seenIds.add(wid);
+        }
+        const evs = collectWidgetEvents(w);
+        Object.keys(evs).forEach((k) => {
+          if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(evs[k]) && evs[k].indexOf("(") < 0) {
+            issues.push({ index: idx, message: wid + "." + k + " has invalid handler '" + evs[k] + "'" });
+          }
+        });
+      });
+      return issues;
     }
 
     moveWidget(idx, delta) {
@@ -605,6 +683,20 @@
       this._renderOutline();
       this._renderCanvas();
       this._renderInspector();
+      const bBar = document.getElementById("des-batch-bar");
+      const mCnt = (this.selectedIndices && this.selectedIndices.size > 1) ? this.selectedIndices.size : 0;
+      if (bBar) {
+        bBar.classList.toggle("hidden", mCnt === 0);
+        const bc = document.getElementById("des-batch-count");
+        if (bc) bc.textContent = mCnt + " selected";
+      }
+      const vBadge = document.getElementById("des-val-badge");
+      if (vBadge) {
+        const issues = this.validateForm();
+        vBadge.textContent = issues.length === 0 ? "✓ Valid" : ("⚠ " + issues.length + " issue" + (issues.length === 1 ? "" : "s"));
+        vBadge.classList.toggle("invalid", issues.length > 0);
+        vBadge.title = issues.length === 0 ? "No form validation issues" : issues.map((x) => x.message).join("\n");
+      }
     }
 
     _renderOutline() {
@@ -658,9 +750,10 @@
 
     _buildWidgetNode(w, idx) {
       const node = document.createElement("div");
-      node.className = "w-node" + (this.inspectorMode === "widget" && idx === this.selectedIndex ? " selected" : "");
+      const isSel = this.inspectorMode === "widget" && (idx === this.selectedIndex || (this.selectedIndices && this.selectedIndices.has(idx)));
+      node.className = "w-node" + (isSel ? " selected" : "");
       node.draggable = true;
-      node.title = "Click to select · Double-click to edit handler · Drag to reorder";
+      node.title = "Click select · Shift/Cmd+Click multi-select · Double-click handler · Drag reorder";
       const lay = this.form.layout || "vertical";
       if ((lay === "grid2" || lay === "grid3") && !String(w.rowGroup || "").trim() && Number(w.colSpan) > 1) {
         node.style.gridColumn = "span " + Math.min(lay === "grid3" ? 3 : 2, Math.max(1, parseInt(w.colSpan, 10) || 1));
@@ -668,6 +761,13 @@
 
       node.addEventListener("click", (ev) => {
         ev.stopPropagation();
+        if (ev.shiftKey || ev.metaKey || ev.ctrlKey) {
+          if (!this.selectedIndices) this.selectedIndices = new Set();
+          if (this.selectedIndices.has(idx) && this.selectedIndices.size > 1) this.selectedIndices.delete(idx);
+          else this.selectedIndices.add(idx);
+        } else {
+          this.selectedIndices = new Set([idx]);
+        }
         this.selectedIndex = idx;
         this.inspectorMode = "widget";
         this.openMenuDropdown = -1;
