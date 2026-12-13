@@ -9,6 +9,9 @@ use ProjectGen;
 use Settings;
 use ProjectMeta;
 use FormHandlers;
+use Git;
+use TestRunner;
+use Debugger;
 
 my int $g_tests = 0;
 my int $g_fails = 0;
@@ -305,6 +308,76 @@ func main(int $argc, array @argv) int {
     ok(size($rlist) == 2 && "" . $rlist->[0]->{"name"} eq "proj_cli", "Settings::record_recent_to deduplicates and orders MRU");
     my scalar $after_rm = Settings::remove_recent_from($rec_path, $tmp_ws . "/proj_cli");
     ok(size($after_rm) == 1 && "" . $after_rm->[0]->{"name"} eq "proj_libui", "Settings::remove_recent_from removes entry cleanly");
+
+    /* 11. Build Configs, Profiler Parser & Process Control */
+    my scalar $cfg_dbg = Compiler::prepare_build_cfg($dup_src, "cli", $ui_dir, "debug");
+    my scalar $cfg_rel = Compiler::prepare_build_cfg($dup_src, "cli", $ui_dir, "release");
+    my scalar $cfg_prf = Compiler::prepare_build_cfg($dup_src, "cli", $ui_dir, "profile");
+    ok(index($cfg_dbg->{"cmd"}, "-g -O0") >= 0 && index($cfg_rel->{"cmd"}, "-O2") >= 0 && index($cfg_prf->{"cmd"}, "-p -O1") >= 0, "Compiler::prepare_build_cfg emits debug/release/profile flags");
+
+    my str $fake_prof = "║ 100.0%     0.0020     0.0020         5   compute                                      ║\n║ Total: 0.0020 seconds, 5 function calls, 1 unique functions            ║\n";
+    my scalar $pp = Compiler::parse_profile_output($fake_prof);
+    ok(size($pp->{"rows"}) == 1 && "" . $pp->{"rows"}->[0]->{"func"} eq "compute" && int($pp->{"rows"}->[0]->{"calls"}) == 5, "Compiler::parse_profile_output parses strada -p table");
+
+    my int $spid2 = Compiler::spawn_detached($tmp_ws, $bres->{"binary"}, $tmp_ws . "/detach2.log");
+    ok($spid2 > 0 && Compiler::process_is_alive($spid2) == 1 && Compiler::process_stop($spid2) == 1 && Compiler::process_is_alive($spid2) == 0, "Compiler::process_is_alive & process_stop terminate detached child");
+
+    /* 12. Symbol Navigation & Workspace Replace */
+    my str $nav_dir = $tmp_ws . "/nav_ws";
+    Workspace::create_dir($nav_dir);
+    Workspace::write_file($nav_dir . "/math_util.strada", "package MathUtil;\nfunc square_val(int \$x) int {\n    return \$x * \$x;\n}\n");
+    Workspace::write_file($nav_dir . "/main.strada", "use MathUtil;\nfunc main() int {\n    say(\"\" . MathUtil::square_val(6));\n    return 0;\n}\n");
+    my scalar $fdef = Analyzer::find_definition($nav_dir, "MathUtil::square_val");
+    ok($fdef->{"found"} == 1 && int($fdef->{"line"}) == 2 && index($fdef->{"path"}, "math_util.strada") >= 0, "Analyzer::find_definition jumps to function definition across files");
+    my scalar $frefs = Analyzer::find_references($nav_dir, "square_val");
+    ok(size($frefs->{"matches"}) == 2, "Analyzer::find_references locates definition and call site");
+    my scalar $rep_res = Workspace::replace_in_files($nav_dir, "square_val", "cube_val");
+    ok($rep_res->{"ok"} == 1 && int($rep_res->{"files_changed"}) == 2 && int($rep_res->{"replacements"}) == 2, "Workspace::replace_in_files updates symbol across files");
+
+    /* 13. Git Source Control */
+    my str $grepo = $tmp_ws . "/git_ws";
+    Workspace::create_dir($grepo);
+    core::system("git -C " . Compiler::shell_quote($grepo) . " init >/dev/null 2>&1");
+    core::system("git -C " . Compiler::shell_quote($grepo) . " config user.email test@strada.local");
+    core::system("git -C " . Compiler::shell_quote($grepo) . " config user.name Tester");
+    Workspace::write_file($grepo . "/a.strada", "func main() int {\n    return 0;\n}\n");
+    my scalar $gst1 = Git::status($grepo);
+    ok($gst1->{"is_repo"} == 1 && size($gst1->{"files"}) == 1, "Git::status detects untracked file in repo");
+    my scalar $gdiff1 = Git::diff($grepo, "a.strada", 0);
+    ok($gdiff1->{"ok"} == 1 && index($gdiff1->{"diff"}, "+func main()") >= 0, "Git::diff formats synthetic diff for untracked file");
+    Git::stage_all($grepo);
+    my scalar $gcom = Git::commit($grepo, "Initial commit");
+    my scalar $glog = Git::log_recent($grepo, 5);
+    ok($gcom->{"ok"} == 1 && size($glog->{"commits"}) == 1 && "" . $glog->{"commits"}->[0]->{"subject"} eq "Initial commit", "Git::commit & log_recent record commit history");
+
+    /* 14. TestRunner TAP Discovery & Execution */
+    my str $tws = $tmp_ws . "/tap_ws";
+    Workspace::create_dir($tws . "/t");
+    Workspace::write_file($tws . "/t/test_math.strada", "func main() int {\n    say(\"ok 1 - one equals one\");\n    say(\"ok 2 - two equals two\");\n    say(\"1..2\");\n    return 0;\n}\n");
+    my scalar $tdisc = TestRunner::discover($tws);
+    ok(size($tdisc->{"files"}) == 1, "TestRunner::discover finds t/*.strada test");
+    my scalar $trun = TestRunner::run_test_file($tws, $tws . "/t/test_math.strada", $ui_dir);
+    ok($trun->{"ok"} == 1 && int($trun->{"passed"}) == 2 && int($trun->{"failed"}) == 0, "TestRunner::run_test_file executes and parses TAP suite");
+
+    /* 15. LLDB Source-Level Debugger */
+    my str $dbg_ws = $tmp_ws . "/dbg_ws";
+    Workspace::create_dir($dbg_ws);
+    my str $dbg_src = $dbg_ws . "/dbg_sample.strada";
+    Workspace::write_file($dbg_src, "func add(int \$a, int \$b) int {\n    my int \$sum = \$a + \$b;\n    return \$sum;\n}\nfunc main() int {\n    my int \$r = add(3, 4);\n    say(\"r=\" . \$r);\n    return 0;\n}\n");
+    my scalar $dstart = Debugger::start($dbg_src, "cli", $ui_dir, [ { "file" => $dbg_src, "line" => 6 } ]);
+    ok($dstart->{"ok"} == 1 && int($dstart->{"active"}) == 1 && int($dstart->{"line"}) == 6, "Debugger::start stops at .strada breakpoint line 6");
+    my scalar $dstep = Debugger::step_over();
+    my int $found_r7 = 0;
+    my scalar $dlocs = $dstep->{"locals"};
+    for (my int $li = 0; $li < size($dlocs); $li = $li + 1) {
+        if ("" . $dlocs->[$li]->{"name"} eq "r" && "" . $dlocs->[$li]->{"value"} eq "7") {
+            $found_r7 = 1;
+            last;
+        }
+    }
+    ok(int($dstep->{"active"}) == 1 && int($dstep->{"line"}) == 7 && $found_r7 == 1, "Debugger::step_over advances to line 7 and inspects local r = 7");
+    my scalar $dstop = Debugger::stop();
+    ok($dstop->{"ok"} == 1 && Debugger::is_active() == 0, "Debugger::stop terminates lldb cleanly");
 
     core::system("rm -rf " . Compiler::shell_quote($tmp_ws));
     say("1.." . $g_tests);

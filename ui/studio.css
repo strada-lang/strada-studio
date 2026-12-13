@@ -144,11 +144,21 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
 /* ---------------- Main Workbench ---------------- */
 .workbench {
   display: grid;
-  grid-template-columns: 46px 260px 1fr;
+  grid-template-columns: 46px var(--sidebar-w, 260px) 4px 1fr;
   min-height: 0; min-width: 0;
 }
-.workbench.sidebar-collapsed { grid-template-columns: 46px 0px 1fr; }
-.workbench.sidebar-collapsed .sidebar { overflow: hidden; border-right: 0; }
+.workbench.sidebar-collapsed { grid-template-columns: 46px 0px 0px 1fr; }
+.workbench.sidebar-collapsed .sidebar,
+.workbench.sidebar-collapsed .resizer-v { overflow: hidden; border-right: 0; width: 0; }
+.resizer-v { background: var(--border); cursor: col-resize; transition: background 0.12s; }
+.resizer-v:hover, .resizer-v.dragging { background: var(--accent); }
+.resizer-h { background: var(--border); cursor: row-resize; transition: background 0.12s; }
+.resizer-h:hover, .resizer-h.dragging { background: var(--accent); }
+.act-badge {
+  position: absolute; right: 2px; bottom: 2px; min-width: 14px; height: 14px; padding: 0 3px;
+  border-radius: 7px; background: var(--accent); color: #fff; font-size: 9px; font-weight: 700;
+  display: grid; place-items: center;
+}
 
 .activity-bar {
   display: flex; flex-direction: column; align-items: center;
@@ -305,9 +315,9 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
 
 /* ---------------- Center Workspace ---------------- */
 .center-pane {
-  display: grid; grid-template-rows: 1fr 210px; min-height: 0; min-width: 0;
+  display: grid; grid-template-rows: 1fr 4px var(--panel-h, 210px); min-height: 0; min-width: 0;
 }
-.center-pane.bottom-collapsed { grid-template-rows: 1fr 30px; }
+.center-pane.bottom-collapsed { grid-template-rows: 1fr 0px 30px; }
 
 .editor-area {
   display: flex; flex-direction: column; min-height: 0; min-width: 0; position: relative;
@@ -354,7 +364,14 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
   text-align: right; color: var(--text-faint);
 }
 .gutter-line {
-  padding: 0 10px 0 4px; height: var(--editor-line-height); position: relative;
+  padding: 0 10px 0 4px; height: var(--editor-line-height); position: relative; cursor: pointer;
+}
+.gutter-line:hover { color: var(--text); }
+.gutter-line.has-bp::before {
+  content: "●"; position: absolute; left: 4px; top: 0; color: var(--red); font-size: 11px;
+}
+.gutter-line.is-dbg::after {
+  content: "▶"; position: absolute; left: 13px; top: 0; color: var(--amber); font-size: 9px;
 }
 .gutter-line.active { color: var(--text); font-weight: 600; }
 .gutter-line.has-err { color: var(--red); background: rgba(239, 68, 68, 0.14); }
@@ -393,6 +410,7 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
 
 .code-line { display: block; min-height: var(--editor-line-height); }
 .code-line.active-line { background: var(--active-line); }
+.code-line.debug-line { background: rgba(245, 158, 11, 0.22); box-shadow: inset 2px 0 0 var(--amber); }
 .code-line.diag-err { background: rgba(239, 68, 68, 0.1); text-decoration: wavy underline var(--red); }
 .code-line.diag-warn { background: rgba(245, 158, 11, 0.08); text-decoration: wavy underline var(--amber); }
 
@@ -849,3 +867,64 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
 }
 
 .hidden { display: none !important; }
+
+/* ---------------- Visual Studio IDE Panels (Git, Debug, Tests, Diff, Profiler, Breadcrumbs) ---------------- */
+.breadcrumbs {
+  font-family: var(--font-mono); font-size: 11px; color: var(--text-dim);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 55%;
+}
+.status-pill {
+  padding: 1px 7px; border-radius: 4px; background: rgba(0,0,0,0.22); font-size: 11px;
+  cursor: pointer; font-family: var(--font-mono);
+}
+.status-pill:hover { background: rgba(0,0,0,0.36); }
+.git-hdr {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 6px 10px; border-bottom: 1px solid var(--border);
+}
+.git-branch { font-family: var(--font-mono); font-size: 11.5px; font-weight: 700; color: var(--teal); }
+.git-commit-box { padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; border-bottom: 1px solid var(--border); }
+.git-commit-box textarea {
+  width: 100%; resize: vertical; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--border);
+  background: var(--bg); font-size: 12px; outline: none;
+}
+.git-commit-box textarea:focus { border-color: var(--accent); }
+.git-list, .git-log-list, .dbg-list { display: flex; flex-direction: column; overflow: auto; }
+.git-row {
+  display: flex; align-items: center; gap: 6px; padding: 4px 10px; cursor: pointer; font-size: 12px;
+}
+.git-row:hover { background: var(--surface-hover); }
+.git-st { font-family: var(--font-mono); font-size: 10.5px; font-weight: 700; width: 16px; text-align: center; }
+.git-st.M { color: var(--amber); }
+.git-st.A, .git-st.U { color: var(--green); }
+.git-st.D { color: var(--red); }
+
+.dbg-toolbar { display: flex; gap: 4px; padding: 6px 8px; border-bottom: 1px solid var(--border); flex-shrink: 0; }
+.dbg-sec-hdr {
+  padding: 5px 10px; font-size: 10.5px; font-weight: 700; letter-spacing: 0.04em;
+  color: var(--text-dim); background: var(--bg-elevated); border-top: 1px solid var(--border); border-bottom: 1px solid var(--border);
+}
+.dbg-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  padding: 4px 10px; font-family: var(--font-mono); font-size: 11.5px; cursor: pointer;
+}
+.dbg-row:hover { background: var(--surface-hover); }
+.dbg-console-out {
+  margin: 0; padding: 6px 8px; height: 95px; overflow: auto; background: var(--bg);
+  font-family: var(--font-mono); font-size: 11px; white-space: pre-wrap; color: var(--text-dim);
+}
+
+.diff-stage { flex: 1; display: flex; flex-direction: column; min-height: 0; background: var(--bg); }
+.diff-hdr {
+  display: flex; align-items: center; justify-content: space-between; padding: 6px 12px;
+  background: var(--surface); border-bottom: 1px solid var(--border);
+}
+.diff-body { flex: 1; margin: 0; padding: 10px 14px; overflow: auto; font-family: var(--font-mono); font-size: 12px; line-height: 1.5; }
+.diff-line { display: block; padding: 0 6px; white-space: pre; }
+.diff-add { background: rgba(16, 185, 129, 0.16); color: #6ee7b7; }
+.diff-del { background: rgba(239, 68, 68, 0.16); color: #fca5a5; }
+.diff-hunk { color: var(--accent); background: rgba(59, 130, 246, 0.1); }
+
+.prof-table { width: 100%; border-collapse: collapse; font-family: var(--font-mono); font-size: 12px; }
+.prof-table th, .prof-table td { text-align: left; padding: 5px 10px; border-bottom: 1px solid var(--border); }
+.prof-table th { color: var(--text-dim); font-size: 11px; text-transform: uppercase; background: var(--bg-elevated); }

@@ -210,7 +210,7 @@
     return out;
   }
 
-  function highlightStrada(text, activeLine, diagMap) {
+  function highlightStrada(text, activeLine, diagMap, debugLine) {
     const lines = text.split("\n");
     const state = { inComment: false, inPod: false };
     const html = new Array(lines.length);
@@ -223,6 +223,7 @@
       const sev = raw ? (typeof raw === "string" ? raw : raw.severity) : null;
       let cls = "code-line";
       if (ln === activeLine) cls += " active-line";
+      if (debugLine && ln === debugLine) cls += " debug-line";
       if (sev === "error") cls += " diag-err";
       else if (sev === "warning") cls += " diag-warn";
       const rendered = highlightLine(lines[idx], state);
@@ -231,17 +232,113 @@
     return html.join("");
   }
 
-  function highlightPlain(text, activeLine) {
+  function highlightPlain(text, activeLine, debugLine) {
     const lines = text.split("\n");
     return lines.map((l, idx) => {
-      const cls = (idx + 1 === activeLine) ? "code-line active-line" : "code-line";
+      const ln = idx + 1;
+      let cls = "code-line";
+      if (ln === activeLine) cls += " active-line";
+      if (debugLine && ln === debugLine) cls += " debug-line";
       return '<span class="' + cls + '">' + (escHtml(l) || " ") + "</span>";
     }).join("");
+  }
+
+  function formatStrada(text, tabSize) {
+    const indentUnit = " ".repeat(Math.max(2, Math.min(8, Number(tabSize) || 4)));
+    const lines = String(text ?? "").replace(/\r\n/g, "\n").split("\n");
+    const out = [];
+    let depth = 0;
+    let inBlockCmt = false;
+
+    for (let li = 0; li < lines.length; li++) {
+      const raw = lines[li].replace(/\s+$/, "");
+      const trimmed = raw.trim();
+      if (trimmed.length === 0) {
+        if (out.length === 0 || out[out.length - 1] !== "") out.push("");
+        continue;
+      }
+
+      if (inBlockCmt) {
+        out.push(indentUnit.repeat(Math.max(0, depth)) + trimmed);
+        if (trimmed.indexOf("*/") >= 0) inBlockCmt = false;
+        continue;
+      }
+
+      let leadingClose = 0;
+      for (let ci = 0; ci < trimmed.length; ci++) {
+        if (trimmed[ci] === "}") leadingClose++;
+        else break;
+      }
+      const lineDepth = Math.max(0, depth - leadingClose);
+      out.push(indentUnit.repeat(lineDepth) + trimmed);
+
+      // Update brace balance ignoring strings & comments
+      let opens = 0;
+      let closes = 0;
+      let inStr = "";
+      for (let i = 0; i < trimmed.length; i++) {
+        const ch = trimmed[i];
+        if (inStr) {
+          if (ch === "\\") { i++; continue; }
+          if (ch === inStr) inStr = "";
+          continue;
+        }
+        if (ch === "#") break;
+        if (ch === "/" && trimmed[i + 1] === "*") {
+          const endC = trimmed.indexOf("*/", i + 2);
+          if (endC < 0) { inBlockCmt = true; break; }
+          i = endC + 1;
+          continue;
+        }
+        if (ch === '"' || ch === "'") { inStr = ch; continue; }
+        if (ch === "{") opens++;
+        else if (ch === "}") closes++;
+      }
+      depth = Math.max(0, depth + opens - closes);
+    }
+
+    while (out.length > 0 && out[out.length - 1] === "") out.pop();
+    return out.join("\n") + "\n";
+  }
+
+  function findMatchingBracket(text, pos) {
+    const s = String(text ?? "");
+    const opens = { "(": ")", "[": "]", "{": "}" };
+    const closes = { ")": "(", "]": "[", "}": "{" };
+    let idx = -1;
+    if (pos >= 0 && pos < s.length && (opens[s[pos]] || closes[s[pos]])) idx = pos;
+    else if (pos > 0 && pos - 1 < s.length && (opens[s[pos - 1]] || closes[s[pos - 1]])) idx = pos - 1;
+    if (idx < 0) return null;
+
+    const ch = s[idx];
+    if (opens[ch]) {
+      const target = opens[ch];
+      let d = 0;
+      let inStr = "";
+      for (let i = idx; i < s.length; i++) {
+        const c = s[i];
+        if (inStr) { if (c === "\\") { i++; continue; } if (c === inStr) inStr = ""; continue; }
+        if (c === '"' || c === "'") { inStr = c; continue; }
+        if (c === ch) d++;
+        else if (c === target && --d === 0) return { open: idx, close: i, char: ch, matchChar: target };
+      }
+    } else {
+      const target = closes[ch];
+      let d = 0;
+      for (let i = idx; i >= 0; i--) {
+        const c = s[i];
+        if (c === ch) d++;
+        else if (c === target && --d === 0) return { open: i, close: idx, char: target, matchChar: ch };
+      }
+    }
+    return null;
   }
 
   global.StradaLang = {
     highlightStrada,
     highlightPlain,
+    formatStrada,
+    findMatchingBracket,
     escHtml
   };
 })(window);

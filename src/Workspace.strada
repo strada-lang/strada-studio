@@ -132,14 +132,25 @@ func create_file(str $path, str $content) scalar {
 }
 
 func create_dir(str $path) scalar {
-    if (core::is_dir($path) == 1) {
-        return { "ok" => 1, "path" => $path };
+    my str $clean = Workspace::clean_path($path);
+    if (length($clean) == 0) {
+        return { "ok" => 0, "error" => "Empty directory path" };
     }
-    my int $rc = core::mkdir($path, 493);
-    if ($rc != 0 && core::is_dir($path) != 1) {
-        return { "ok" => 0, "error" => "Failed to create directory: " . $path };
+    if (core::is_dir($clean) == 1) {
+        return { "ok" => 1, "path" => $clean };
     }
-    return { "ok" => 1, "path" => $path };
+    my str $parent = "" . (core::dirname($clean) // "");
+    if (length($parent) > 0 && $parent ne $clean && core::is_dir($parent) != 1) {
+        my scalar $pr = Workspace::create_dir($parent);
+        if ($pr->{"ok"} != 1) {
+            return $pr;
+        }
+    }
+    my int $rc = core::mkdir($clean, 493);
+    if ($rc != 0 && core::is_dir($clean) != 1) {
+        return { "ok" => 0, "error" => "Failed to create directory: " . $clean };
+    }
+    return { "ok" => 1, "path" => $clean };
 }
 
 func delete_path(str $path) scalar {
@@ -338,4 +349,53 @@ func duplicate_path(str $src_path) scalar {
         return { "ok" => 0, "error" => "Failed to write duplicate: " . $dst };
     }
     return { "ok" => 1, "path" => $dst, "name" => core::basename($dst) };
+}
+
+func _replace_walk(str $cur, str $q, str $rep, scalar $stats, scalar $paths, int $depth) void {
+    if ($depth > 6) { return; }
+    my scalar $raw = core::readdir($cur);
+    if (!defined($raw)) { return; }
+    my array @entries = sort($raw);
+    foreach my str $name (@entries) {
+        if (Workspace::should_skip_name($name)) { next; }
+        my str $full = Workspace::join_path($cur, $name);
+        if (core::is_dir($full) == 1) {
+            Workspace::_replace_walk($full, $q, $rep, $stats, $paths, $depth + 1);
+        } elsif (Workspace::_is_searchable_file($name)) {
+            my scalar $txt = core::slurp($full);
+            if (!defined($txt)) { next; }
+            my str $content = "" . $txt;
+            if (index($content, $q) < 0) { next; }
+            my int $cnt = 0;
+            my int $pos = 0;
+            my int $qlen = length($q);
+            while (1) {
+                my int $hit = index($content, $q, $pos);
+                if ($hit < 0) { last; }
+                $cnt = $cnt + 1;
+                $pos = $hit + $qlen;
+            }
+            my str $updated = replace_all($content, $q, $rep);
+            core::spew($full, $updated);
+            $stats->{"files"} = $stats->{"files"} + 1;
+            $stats->{"reps"} = $stats->{"reps"} + $cnt;
+            push($paths, $full);
+        }
+    }
+}
+
+func replace_in_files(str $root, str $query, str $replacement) scalar {
+    if (length($query) == 0) {
+        return { "ok" => 0, "error" => "Empty search query", "files_changed" => 0, "replacements" => 0, "paths" => [] };
+    }
+    my str $clean = Workspace::clean_path($root);
+    my hash %stats = ("files" => 0, "reps" => 0);
+    my array @paths = ();
+    Workspace::_replace_walk($clean, $query, $replacement, \%stats, \@paths, 0);
+    return {
+        "ok"            => 1,
+        "files_changed" => $stats{"files"},
+        "replacements"  => $stats{"reps"},
+        "paths"         => \@paths
+    };
 }

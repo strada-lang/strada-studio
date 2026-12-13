@@ -41,10 +41,18 @@
       </div>
 
       <div class="topbar-right">
+        <select id="build-config" class="tb-select" title="Build Configuration">
+          <option value="debug">Debug</option>
+          <option value="release">Release</option>
+          <option value="profile">Profile</option>
+        </select>
+        <button id="format-btn" class="tb-btn" title="Format Document (Shift+Alt+F)">✨ Format</button>
         <button id="save-btn" class="tb-btn" title="Save Active File (Ctrl/Cmd+S)">Save</button>
         <button id="check-btn" class="tb-btn" title="Run strada --check">Check</button>
         <button id="build-btn" class="tb-btn primary" title="Compile Project (Ctrl/Cmd+B)">Build</button>
+        <button id="debug-btn" class="tb-btn" style="border-color:var(--amber);color:var(--amber);" title="Start LLDB Source Debugger">🐞 Debug</button>
         <button id="run-btn" class="tb-btn run" title="Build & Run (F5 / Cmd+R)">▶ Run</button>
+        <button id="stop-btn" class="tb-btn hidden" style="background:var(--red);border-color:var(--red);color:#fff;" title="Stop Running Process / Debug">■ Stop</button>
         <button id="palette-btn" class="tb-btn" title="Command Palette (Cmd/Ctrl+Shift+P)">⌘</button>
         <button id="theme-btn" class="tb-btn" title="Toggle Dark/Light Theme">☀ Light</button>
       </div>
@@ -55,7 +63,10 @@
       <!-- Activity Bar -->
       <nav class="activity-bar">
         <button class="act-btn active" data-side="explorer" title="Explorer">📁</button>
-        <button class="act-btn" data-side="search" title="Search Workspace">🔍</button>
+        <button class="act-btn" data-side="search" title="Search &amp; Replace">🔍</button>
+        <button class="act-btn" data-side="git" title="Source Control (Git)">⎇<span id="git-badge" class="act-badge hidden">0</span></button>
+        <button class="act-btn" data-side="debug" title="Run &amp; Debug (LLDB)">🐞</button>
+        <button class="act-btn" data-side="tests" title="Test Explorer (TAP)">✓</button>
         <button class="act-btn" data-side="outline" title="Symbol Outline">⌥</button>
         <button class="act-btn" data-side="syntax" title="Strada Syntax Helper">?</button>
         <div class="act-spacer"></div>
@@ -110,7 +121,65 @@
             <input id="search-input" type="text" placeholder="Search in workspace..." />
             <button id="search-go-btn" class="tb-btn">Go</button>
           </div>
+          <div class="search-box" style="padding-top:4px;">
+            <input id="replace-ws-input" type="text" placeholder="Replace across files..." />
+            <button id="replace-ws-btn" class="tb-btn">All</button>
+          </div>
           <div id="search-results"></div>
+        </div>
+
+        <div id="side-git" class="sidebar-body hidden">
+          <div class="git-hdr">
+            <span id="git-branch-lbl" class="git-branch">No Git Repo</span>
+            <div style="display:flex;gap:4px;">
+              <button id="git-stage-all-btn" class="icon-btn" title="Stage All Changes">+</button>
+              <button id="git-refresh-btn" class="icon-btn" title="Refresh Git Status">↻</button>
+            </div>
+          </div>
+          <div id="git-commit-box" class="git-commit-box">
+            <textarea id="git-msg" rows="2" placeholder="Commit message (Cmd+Enter to commit)..."></textarea>
+            <button id="git-commit-btn" class="tb-btn primary" type="button" style="width:100%;justify-content:center;">Commit Staged</button>
+          </div>
+          <div id="git-changes-list" class="git-list"></div>
+          <div class="explorer-sec-hdr" style="cursor:default;margin-top:4px;">RECENT COMMITS</div>
+          <div id="git-log-list" class="git-log-list"></div>
+        </div>
+
+        <div id="side-debug" class="sidebar-body hidden">
+          <div class="dbg-toolbar">
+            <button id="dbg-start-btn" class="tb-btn run" type="button" style="padding:3px 7px;font-size:11px;" title="Start / Continue (F5)">▶</button>
+            <button id="dbg-over-btn" class="tb-btn" type="button" style="padding:3px 7px;font-size:11px;" title="Step Over (F10)">⤵</button>
+            <button id="dbg-into-btn" class="tb-btn" type="button" style="padding:3px 7px;font-size:11px;" title="Step Into (F11)">↓</button>
+            <button id="dbg-out-btn" class="tb-btn" type="button" style="padding:3px 7px;font-size:11px;" title="Step Out (Shift+F11)">↑</button>
+            <button id="dbg-stop-btn" class="tb-btn" type="button" style="padding:3px 7px;font-size:11px;color:var(--red);" title="Stop Debugger">■</button>
+          </div>
+          <div id="dbg-state-pill" class="dbg-sec-hdr">IDLE</div>
+          <div class="dbg-sec-hdr">CALL STACK</div>
+          <div id="dbg-stack" class="dbg-list"></div>
+          <div class="dbg-sec-hdr">LOCALS</div>
+          <div id="dbg-locals" class="dbg-list"></div>
+          <div class="dbg-sec-hdr">WATCH</div>
+          <div class="search-box" style="padding:4px 8px;">
+            <input id="dbg-watch-in" type="text" placeholder="$var expression + Enter" />
+            <button id="dbg-watch-add" class="tb-btn" style="padding:2px 7px;">+</button>
+          </div>
+          <div id="dbg-watch-list" class="dbg-list"></div>
+          <div class="dbg-sec-hdr">BREAKPOINTS <span style="font-weight:400;opacity:0.7;">(click gutter)</span></div>
+          <div id="dbg-bps" class="dbg-list"></div>
+          <div class="dbg-sec-hdr">LLDB CONSOLE</div>
+          <pre id="dbg-console-out" class="dbg-console-out"></pre>
+          <div class="search-box" style="padding:4px 8px;border-top:1px solid var(--border);">
+            <input id="dbg-console-in" type="text" placeholder="(lldb) bt, p $x, expr..." />
+          </div>
+        </div>
+
+        <div id="side-tests" class="sidebar-body hidden">
+          <div class="dbg-toolbar">
+            <button id="tests-run-all-btn" class="tb-btn run" type="button" style="flex:1;justify-content:center;padding:4px 8px;font-size:11.5px;">▶ Run All Tests</button>
+            <button id="tests-refresh-btn" class="tb-btn" type="button" style="padding:4px 8px;font-size:11.5px;" title="Discover Tests">↻</button>
+          </div>
+          <div id="test-summary" class="dbg-sec-hdr">No tests run yet</div>
+          <div id="test-list" class="dbg-list" style="flex:1;"></div>
         </div>
 
         <div id="side-outline" class="sidebar-body hidden">
@@ -125,13 +194,15 @@
         </div>
       </aside>
 
+      <div id="sidebar-resizer" class="resizer-v" title="Drag to resize sidebar"></div>
+
       <!-- Center Pane: Editor / Designer + Bottom Panel -->
       <div id="center-pane" class="center-pane">
         <main class="editor-area">
           <div id="tabs-bar" class="tabs-bar"></div>
 
           <div id="editor-subbar" class="subbar hidden">
-            <span id="active-path-label" style="font-family:var(--font-mono);color:var(--text-faint);"></span>
+            <span id="editor-breadcrumbs" class="breadcrumbs"></span>
             <span id="hint-banner" class="hint-banner">Strada Studio</span>
             <button id="back-to-form-btn" class="tb-btn hidden" style="padding:2px 8px;font-size:11px;" title="Switch to Form Designer (Shift+F7)">◈ View Form</button>
             <button id="toggle-form-source-btn" class="tb-btn hidden" style="padding:2px 8px;font-size:11px;">{ } Edit JSON</button>
@@ -164,6 +235,18 @@
             <div id="welcome-recent" class="welcome-recent hidden"></div>
           </div>
 
+          <!-- Git Diff Viewer Stage -->
+          <div id="diff-stage" class="diff-stage hidden">
+            <div class="diff-hdr">
+              <span id="diff-title" style="font-family:var(--font-mono);font-weight:700;">Diff</span>
+              <div style="display:flex;gap:6px;">
+                <button id="diff-open-file-btn" class="tb-btn" type="button" style="padding:2px 8px;font-size:11px;">Open File</button>
+                <button id="diff-close-btn" class="tb-btn" type="button" style="padding:2px 8px;font-size:11px;">✕ Close Diff</button>
+              </div>
+            </div>
+            <pre id="diff-body" class="diff-body"></pre>
+          </div>
+
           <!-- Code Editor Stage -->
           <div id="code-stage" class="code-stage hidden">
             <div id="code-gutter" class="gutter"></div>
@@ -193,7 +276,14 @@
                     <option value="mobile">Mobile (iOS / Android)</option>
                   </select>
                 </div>
-                <div style="display:flex;align-items:center;gap:6px;">
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                  <button id="des-undo-btn" class="tb-btn" type="button" title="Undo Form Change (Cmd+Z)">↶</button>
+                  <button id="des-redo-btn" class="tb-btn" type="button" title="Redo Form Change (Shift+Cmd+Z)">↷</button>
+                  <div id="des-layout-seg" class="segmented" title="Quick Form Layout">
+                    <button type="button" class="active" data-layout="vertical">Stack</button>
+                    <button type="button" data-layout="grid2">Grid 2</button>
+                    <button type="button" data-layout="horizontal">Row</button>
+                  </div>
                   <button id="des-menus-btn" class="tb-btn" type="button" title="Edit Application Menubar">☰ Menus</button>
                   <button id="des-view-code" class="tb-btn" type="button" title="Edit Form Events in Full Strada Code Editor (F7)">&lt;/&gt; View Code</button>
                   <button id="des-toggle-ui" class="tb-btn" type="button" title="Toggle Generated UI Preview Pane">UI Preview</button>
@@ -336,12 +426,16 @@
           </div>
         </main>
 
+        <div id="panel-resizer" class="resizer-h" title="Drag to resize bottom panel"></div>
+
         <!-- Bottom Panel -->
         <section class="bottom-panel">
           <div class="panel-tabs">
             <div class="panel-tab-list">
               <button class="panel-tab active" data-panel="problems">Problems <span id="prob-count" class="panel-count">0</span></button>
-              <button class="panel-tab" data-panel="output">Build Output</button>
+              <button class="panel-tab" data-panel="refs">References <span id="refs-count" class="panel-count">0</span></button>
+              <button class="panel-tab" data-panel="output">Build &amp; App Output</button>
+              <button class="panel-tab" data-panel="profiler">Profiler</button>
               <button class="panel-tab" data-panel="terminal">Terminal</button>
               <button class="panel-tab" data-panel="docs">Strada Docs</button>
             </div>
@@ -353,7 +447,9 @@
 
           <div class="panel-body">
             <div id="pane-problems"></div>
+            <div id="pane-refs" class="hidden"></div>
             <pre id="pane-output" class="log-pre hidden"><code id="panel-output-pre"></code></pre>
+            <div id="pane-profiler" class="hidden"></div>
             <div id="pane-terminal" class="term-wrap hidden">
               <pre id="term-out" class="term-out"></pre>
               <div class="term-in-row">
@@ -375,6 +471,9 @@
     <footer class="statusbar">
       <div class="status-group">
         <span id="st-mode" class="mode-pill">IDE</span>
+        <span id="st-git" class="status-pill hidden" title="Source Control (Git)">⎇ main</span>
+        <span id="st-cfg" class="status-pill" title="Active Build Configuration">Debug</span>
+        <span id="st-proc" class="status-pill hidden" title="Click to Stop Running Process">● PID 0</span>
         <span id="st-vim-msg" style="font-family:var(--font-mono);"></span>
         <span id="st-msg">Ready</span>
       </div>
@@ -465,6 +564,14 @@
     <div class="modal">
       <input id="palette-input" type="text" placeholder="Type a command..." style="padding:8px 10px;border-radius:6px;border:1px solid var(--border);background:var(--bg);font-size:13px;outline:none;" />
       <div id="palette-list" class="palette-list"></div>
+    </div>
+  </div>
+
+  <!-- Quick Open File Modal (Cmd+P) -->
+  <div id="quickopen-modal" class="modal-bg hidden">
+    <div class="modal" style="width:520px;">
+      <input id="quickopen-input" type="text" placeholder="Go to file by name (Cmd+P)..." style="padding:8px 10px;border-radius:6px;border:1px solid var(--border);background:var(--bg);font-family:var(--font-mono);font-size:12.5px;outline:none;" />
+      <div id="quickopen-list" class="palette-list"></div>
     </div>
   </div>
 

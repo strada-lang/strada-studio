@@ -268,9 +268,92 @@
       return pos;
     }
 
+    _moveLine(delta) {
+      const v = this._val();
+      const lines = v.split("\n");
+      const pos = this.ta.selectionStart || 0;
+      const before = v.slice(0, pos);
+      const li = before.split("\n").length - 1;
+      const col = pos - (before.lastIndexOf("\n") + 1);
+      const target = li + delta;
+      if (target < 0 || target >= lines.length) return;
+      const tmp = lines[li];
+      lines[li] = lines[target];
+      lines[target] = tmp;
+      const next = lines.join("\n");
+      let off = 0;
+      for (let i = 0; i < target; i++) off += lines[i].length + 1;
+      off += Math.min(col, lines[target].length);
+      this._setVal(next, off, off);
+    }
+
+    _duplicateLine() {
+      const v = this._val();
+      const pos = this.ta.selectionStart || 0;
+      const { start, end } = this._lineBounds(pos);
+      const lineText = v.slice(start, end);
+      const next = v.slice(0, end) + "\n" + lineText + v.slice(end);
+      const newPos = pos + lineText.length + 1;
+      this._setVal(next, newPos, newPos);
+    }
+
+    _deleteLine() {
+      const v = this._val();
+      const pos = this.ta.selectionStart || 0;
+      const { start, end } = this._lineBounds(pos);
+      const delStart = (end < v.length) ? start : Math.max(0, start - 1);
+      const delEnd = (end < v.length) ? end + 1 : end;
+      const next = v.slice(0, delStart) + v.slice(delEnd);
+      const newPos = Math.min(start, next.length);
+      this._setVal(next, newPos, newPos);
+    }
+
     handleKeyDown(ev) {
       const mod = ev.metaKey || ev.ctrlKey;
       const kl = ev.key.toLowerCase();
+
+      // Visual Studio Navigation & Refactoring
+      if (ev.key === "F12") {
+        ev.preventDefault();
+        if (ev.shiftKey) { if (this.hooks.onFindRefs) this.hooks.onFindRefs(); }
+        else { if (this.hooks.onGoToDef) this.hooks.onGoToDef(); }
+        return true;
+      }
+      if (ev.key === "F2" && !mod && !ev.altKey) {
+        ev.preventDefault();
+        if (this.hooks.onRenameSym) this.hooks.onRenameSym();
+        return true;
+      }
+      if (ev.shiftKey && ev.altKey && kl === "f") {
+        ev.preventDefault();
+        if (this.hooks.onFormat) this.hooks.onFormat();
+        return true;
+      }
+      if (ev.shiftKey && ev.altKey && ev.key === "ArrowDown") {
+        ev.preventDefault();
+        this._duplicateLine();
+        return true;
+      }
+      if (ev.altKey && !ev.shiftKey && !mod && (ev.key === "ArrowUp" || ev.key === "ArrowDown")) {
+        ev.preventDefault();
+        this._moveLine(ev.key === "ArrowUp" ? -1 : 1);
+        return true;
+      }
+      if (mod && ev.shiftKey && kl === "k") {
+        ev.preventDefault();
+        this._deleteLine();
+        return true;
+      }
+      if (mod && !ev.shiftKey && kl === "p" && !(this.mode === "emacs" && ev.ctrlKey && !ev.metaKey)) {
+        ev.preventDefault();
+        if (this.hooks.onQuickOpen) this.hooks.onQuickOpen();
+        return true;
+      }
+      if (mod && !ev.shiftKey && kl === "g" && !(this.mode === "emacs" && ev.ctrlKey && !ev.metaKey)) {
+        ev.preventDefault();
+        if (this.hooks.onGoToLine) this.hooks.onGoToLine();
+        return true;
+      }
 
       // Undo / Redo across modes (Cmd/Ctrl+Z, Shift+Cmd/Ctrl+Z, Cmd/Ctrl+Y)
       if (mod && !ev.shiftKey && kl === "z" && !(this.mode === "emacs" && ev.ctrlKey && !ev.metaKey)) {

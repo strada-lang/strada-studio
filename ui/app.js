@@ -32,7 +32,21 @@
     treeFilter: "",
     openEditorsCollapsed: false,
     importedIconImg: null,
-    importedIconImg: null,
+    buildConfig: "debug",
+    runningPid: 0,
+    logOffset: 0,
+    logTimer: null,
+    breakpoints: [], // { file, line }
+    watches: [],     // { expr, value }
+    dbg: { active: false, file: "", line: 0, frames: [], locals: [] },
+    git: { is_repo: false, branch: "", files: [], commits: [] },
+    diffView: null,
+    tests: { files: [], resultsByFile: {} },
+    refs: [],
+    refsSymbol: "",
+    termCwd: "",
+    quickOpenItems: [],
+    quickOpenIdx: 0,
     settingsCat: "all",
     settingsPath: "~/.strada-studio/settings.json",
     settings: {
@@ -109,8 +123,9 @@
     document.querySelectorAll(".panel-tab").forEach((b) => {
       b.classList.toggle("active", b.dataset.panel === name);
     });
-    ["problems", "output", "terminal", "docs"].forEach((p) => {
-      $("pane-" + p).classList.toggle("hidden", p !== name);
+    ["problems", "refs", "output", "profiler", "terminal", "docs"].forEach((p) => {
+      const el = $("pane-" + p);
+      if (el) el.classList.toggle("hidden", p !== name);
     });
     if (name === "terminal") {
       setTimeout(() => $("term-input").focus(), 20);
@@ -138,20 +153,26 @@
     document.querySelectorAll(".act-btn[data-side]").forEach((b) => {
       b.classList.toggle("active", !state.sidebarCollapsed && b.dataset.side === state.sidebarView);
     });
-    const titles = { explorer: "Explorer", search: "Search", outline: "Outline", syntax: "Syntax Helper" };
+    const titles = {
+      explorer: "Explorer",
+      search: "Search & Replace",
+      git: "Source Control",
+      debug: "Run & Debug",
+      tests: "Test Explorer",
+      outline: "Outline",
+      syntax: "Syntax Helper"
+    };
     $("sidebar-title").textContent = titles[state.sidebarView] || "Explorer";
-    ["explorer", "search", "outline", "syntax"].forEach((v) => {
-      $("side-" + v).classList.toggle("hidden", v !== state.sidebarView);
+    ["explorer", "search", "git", "debug", "tests", "outline", "syntax"].forEach((v) => {
+      const el = $("side-" + v);
+      if (el) el.classList.toggle("hidden", v !== state.sidebarView);
     });
-    if (state.sidebarView === "search") {
-      setTimeout(() => $("search-input").focus(), 20);
-    }
-    if (state.sidebarView === "outline") {
-      refreshOutline();
-    }
-    if (state.sidebarView === "syntax") {
-      renderSyntaxHelper();
-    }
+    if (state.sidebarView === "search") setTimeout(() => $("search-input").focus(), 20);
+    if (state.sidebarView === "git") refreshGit();
+    if (state.sidebarView === "debug") renderDebugSidebar();
+    if (state.sidebarView === "tests") discoverTests();
+    if (state.sidebarView === "outline") refreshOutline();
+    if (state.sidebarView === "syntax") renderSyntaxHelper();
   }
 
   // ------------------------------------------------------------------
@@ -372,6 +393,8 @@
 
     state.info.workspace = res.root;
     state.selectedDir = res.root;
+    state.termCwd = res.root;
+    state.diffView = null;
     state.tree = res.tree || [];
     state.hasProject = !!res.has_project;
     state.projectMeta = res.project_meta || null;
@@ -399,6 +422,8 @@
     renderWelcomeRecent();
     renderOpenEditors();
     renderTree();
+    refreshGit();
+    discoverTests();
 
     if (options.autoOpen !== false && state.tabs.length === 0) {
       if (state.hasProject && state.projectMeta && state.projectMeta.main_file) {
@@ -669,6 +694,7 @@
       return;
     }
     state.activeIdx = idx;
+    state.diffView = null;
     const tab = state.tabs[idx];
     if (tab.history) tab.history.breakGroup();
     if (tab.isForm && tab.viewMode === "designer" && designer) {
@@ -790,11 +816,23 @@
     renderOpenEditors();
   }
 
+  function renderBreadcrumbs(tab) {
+    const bc = $("editor-breadcrumbs");
+    if (!bc) return;
+    if (!tab) { bc.textContent = ""; return; }
+    const proj = (state.projectMeta && state.hasProject ? state.projectMeta.name : "") || state.info.workspace.replace(/^.*\//, "");
+    const rel = normalizeRelPath(tab.path);
+    const parts = rel.split("/").filter(Boolean);
+    bc.textContent = [proj].concat(parts).join(" › ");
+    bc.title = tab.path;
+  }
+
   function renderStage() {
     const tab = activeTab();
     const empty = $("empty-stage");
     const codeStage = $("code-stage");
     const desStage = $("designer-stage");
+    const diffStage = $("diff-stage");
     const setStage = $("settings-stage");
     const projStage = $("project-stage");
     const subbar = $("editor-subbar");
@@ -804,6 +842,7 @@
       empty.classList.add("hidden");
       codeStage.classList.add("hidden");
       desStage.classList.add("hidden");
+      if (diffStage) diffStage.classList.add("hidden");
       projStage.classList.add("hidden");
       subbar.classList.add("hidden");
       if (vbBar) vbBar.classList.add("hidden");
@@ -819,6 +858,7 @@
       empty.classList.add("hidden");
       codeStage.classList.add("hidden");
       desStage.classList.add("hidden");
+      if (diffStage) diffStage.classList.add("hidden");
       subbar.classList.add("hidden");
       if (vbBar) vbBar.classList.add("hidden");
       projStage.classList.remove("hidden");
@@ -827,6 +867,26 @@
     }
     projStage.classList.add("hidden");
     $("project-act-btn").classList.remove("active");
+
+    if (state.diffView && diffStage) {
+      empty.classList.add("hidden");
+      codeStage.classList.add("hidden");
+      desStage.classList.add("hidden");
+      subbar.classList.add("hidden");
+      if (vbBar) vbBar.classList.add("hidden");
+      diffStage.classList.remove("hidden");
+      $("diff-title").textContent = (state.diffView.staged ? "[Staged] " : "[Working] ") + state.diffView.rel;
+      const lines = String(state.diffView.text || "(No diff)").split("\n");
+      $("diff-body").innerHTML = lines.map((ln) => {
+        let cls = "diff-line";
+        if (ln.startsWith("+") && !ln.startsWith("+++")) cls += " diff-add";
+        else if (ln.startsWith("-") && !ln.startsWith("---")) cls += " diff-del";
+        else if (ln.startsWith("@@")) cls += " diff-hunk";
+        return '<span class="' + cls + '">' + (esc(ln) || " ") + "</span>";
+      }).join("");
+      return;
+    }
+    if (diffStage) diffStage.classList.add("hidden");
 
     if (!tab) {
       empty.classList.remove("hidden");
@@ -840,7 +900,7 @@
 
     empty.classList.add("hidden");
     subbar.classList.remove("hidden");
-    $("active-path-label").textContent = tab.path;
+    renderBreadcrumbs(tab);
 
     const formToggle = $("toggle-form-source-btn");
     const backBtn = $("back-to-form-btn");
@@ -910,6 +970,18 @@
     return map;
   }
 
+  function debugLineForTab(tab) {
+    if (!tab || !state.dbg.active || !state.dbg.line || !state.dbg.file) return 0;
+    const dbgBase = String(state.dbg.file).replace(/^.*\//, "");
+    if (tab.path === state.dbg.file || tab.name === dbgBase) return state.dbg.line;
+    return 0;
+  }
+
+  function hasBreakpoint(filePath, lineNum) {
+    const base = String(filePath || "").replace(/^.*\//, "");
+    return state.breakpoints.some((b) => b.line === lineNum && (b.file === filePath || b.file.replace(/^.*\//, "") === base));
+  }
+
   function renderEditor() {
     const tab = activeTab();
     if (!tab || (tab.isForm && tab.viewMode === "designer")) return;
@@ -920,17 +992,18 @@
     const text = ta.value;
     const { line } = getCursorLineCol();
     const diagMap = buildDiagMap(tab.diagList);
+    const dbgLine = debugLineForTab(tab);
 
     const isStrada = tab.path.endsWith(".strada");
     let html;
     if (isStrada) {
       try {
-        html = global.StradaLang.highlightStrada(text, line, diagMap);
+        html = global.StradaLang.highlightStrada(text, line, diagMap, dbgLine);
       } catch (_) {
-        html = global.StradaLang.highlightPlain(text, line);
+        html = global.StradaLang.highlightPlain(text, line, dbgLine);
       }
     } else {
-      html = global.StradaLang.highlightPlain(text, line);
+      html = global.StradaLang.highlightPlain(text, line, dbgLine);
     }
 
     backdrop.innerHTML = html + "\n";
@@ -941,9 +1014,11 @@
       const d = diagMap[i];
       let cls = "gutter-line";
       if (i === line) cls += " active";
+      if (hasBreakpoint(tab.path, i)) cls += " has-bp";
+      if (dbgLine === i) cls += " is-dbg";
       if (d) cls += d.severity === "warning" ? " has-warn" : " has-err";
-      const title = d ? ' title="' + esc(d.message) + '"' : "";
-      gHtml += '<div class="' + cls + '"' + title + ">" + i + "</div>";
+      const title = d ? ' title="' + esc(d.message) + '"' : ' title="Click to toggle breakpoint"';
+      gHtml += '<div class="' + cls + '" data-ln="' + i + '"' + title + ">" + i + "</div>";
     }
     gutter.innerHTML = gHtml;
 
@@ -963,7 +1038,7 @@
     const { line, col, pos } = getCursorLineCol();
     $("st-cursor").textContent = "Ln " + line + ", Col " + col;
 
-    // Show diagnostic hint if current line has one, otherwise hover signature hint
+    // Show diagnostic hint if current line has one, otherwise hover signature or bracket match
     const diag = (tab.diagList || []).find((d) => d.line === line);
     if (diag) {
       $("hint-banner").textContent = "⚠ Line " + line + ": " + diag.message;
@@ -972,9 +1047,15 @@
     }
 
     $("hint-banner").style.color = "var(--teal)";
+    const bm = global.StradaLang.findMatchingBracket ? global.StradaLang.findMatchingBracket(ta.value, pos) : null;
     const sym = extractSymbolAt(ta.value, pos);
     if (!sym) {
-      $("hint-banner").textContent = "Strada Studio · Ctrl/Cmd+Space for completions";
+      if (bm) {
+        const matchLine = ta.value.slice(0, bm.open === pos || bm.open === pos - 1 ? bm.close : bm.open).split("\n").length;
+        $("hint-banner").textContent = "Matches '" + (bm.open === pos || bm.open === pos - 1 ? bm.matchChar : bm.char) + "' on line " + matchLine;
+      } else {
+        $("hint-banner").textContent = "Strada Studio · F12 Def · Shift+F12 Refs · F2 Rename · Shift+Alt+F Format";
+      }
       return;
     }
     const info = await window.code_hover(sym);
@@ -1362,6 +1443,175 @@
     return $("engine-select").value || "";
   }
 
+  function selectedBuildConfig() {
+    const el = $("build-config");
+    return (el && el.value) || state.buildConfig || "debug";
+  }
+
+  function updateProcControls() {
+    const active = state.runningPid > 1 || state.dbg.active;
+    const stopBtn = $("stop-btn");
+    const procPill = $("st-proc");
+    if (stopBtn) stopBtn.classList.toggle("hidden", !active);
+    if (procPill) {
+      procPill.classList.toggle("hidden", !active);
+      procPill.textContent = state.dbg.active
+        ? ("🐞 Debugging" + (state.dbg.line ? (":" + state.dbg.line) : ""))
+        : ("● PID " + state.runningPid);
+    }
+  }
+
+  function startAppLogPoller() {
+    clearInterval(state.logTimer);
+    state.logTimer = setInterval(async () => {
+      if (!state.runningPid || state.runningPid <= 1) {
+        clearInterval(state.logTimer);
+        state.logTimer = null;
+        return;
+      }
+      if (window.app_log_tail) {
+        const lt = await window.app_log_tail(state.logOffset);
+        if (lt && lt.ok) {
+          state.logOffset = lt.next_offset || state.logOffset;
+          if (lt.chunk) appendOutput(lt.chunk.replace(/\n$/, ""));
+        }
+      }
+      if (window.process_status) {
+        const ps = await window.process_status(state.runningPid);
+        if (ps && !ps.alive) {
+          state.runningPid = 0;
+          clearInterval(state.logTimer);
+          state.logTimer = null;
+          updateProcControls();
+          setStatus("App exited.");
+        }
+      }
+    }, 700);
+  }
+
+  async function stopRunningApp() {
+    if (state.dbg.active) {
+      await dbgStep("stop");
+      return;
+    }
+    if (state.runningPid > 1 && window.process_stop) {
+      const pid = state.runningPid;
+      await window.process_stop(pid);
+      state.runningPid = 0;
+      clearInterval(state.logTimer);
+      state.logTimer = null;
+      updateProcControls();
+      appendOutput("=== Stopped process " + pid + " ===");
+      setStatus("Stopped process " + pid);
+    }
+  }
+
+  function renderProfiler(parsed) {
+    const pane = $("pane-profiler");
+    if (!pane) return;
+    const rows = (parsed && parsed.rows) || [];
+    if (rows.length === 0) {
+      pane.innerHTML = '<div style="color:var(--text-faint);font-size:12px;">No profiler samples captured. Select "Profile" build config and Run a CLI/profiled program.</div>';
+      return;
+    }
+    let html = (parsed.summary ? ('<div style="font-family:var(--font-mono);font-size:11.5px;color:var(--teal);margin-bottom:6px;">' + esc(parsed.summary) + "</div>") : "") +
+      '<table class="prof-table"><thead><tr><th>% Self</th><th>Self (s)</th><th>Total (s)</th><th>Calls</th><th>Function</th></tr></thead><tbody>';
+    rows.forEach((r) => {
+      html += "<tr><td>" + esc(r.pct) + "</td><td>" + esc(r.self_s) + "</td><td>" + esc(r.total_s) +
+        "</td><td>" + esc(String(r.calls)) + "</td><td>" + esc(r.func) + "</td></tr>";
+    });
+    html += "</tbody></table>";
+    pane.innerHTML = html;
+  }
+
+  async function handleRunResult(res, alsoRun, targetLabel, cfg) {
+    if (!res) {
+      appendOutput("RPC error calling compiler.");
+      return;
+    }
+    appendOutput("Engine: " + (res.engine || "auto") + " [" + cfg + "]");
+    if (res.output) appendOutput(res.output);
+    if (res.ok) {
+      if (res.launched && res.pid > 1) {
+        state.runningPid = res.pid;
+        state.logOffset = 0;
+        updateProcControls();
+        startAppLogPoller();
+      }
+      if (alsoRun && cfg === "profile" && window.profile_parse && res.output) {
+        const pr = await window.profile_parse(res.output);
+        if (pr && pr.rows && pr.rows.length > 0) {
+          renderProfiler(pr);
+          switchBottomTab("profiler");
+        }
+      }
+      setStatus((alsoRun ? "Launched " : "Built ") + (res.binary || targetLabel));
+    } else {
+      setStatus("Build failed (exit " + res.code + ")");
+      await runCheckNow();
+    }
+  }
+
+  async function resolveProjectOrActiveTarget() {
+    const tab = activeTab();
+    if (!tab) {
+      if (state.hasProject && state.projectMeta && state.projectMeta.main_file) {
+        await saveAll();
+        return {
+          path: joinPath(state.info.workspace, state.projectMeta.main_file),
+          engine: state.projectMeta.engine || selectedEngine(),
+          label: state.projectMeta.name || state.projectMeta.main_file
+        };
+      }
+      return null;
+    }
+    if (tab.isForm) {
+      const form = designer ? designer.form : JSON.parse(tab.content || "{}");
+      tab.content = designer ? designer.toJSON() : tab.content;
+      await window.fs_write(tab.path, tab.content);
+      tab.savedContent = tab.content;
+      tab.dirty = false;
+      renderTabs();
+      const hPath = formHandlersPathFor(tab.path, form);
+      let hText = await flushOpenHandlersTab(hPath);
+      if (!hText && window.form_handlers_load) {
+        const hl = await window.form_handlers_load(tab.path, form);
+        if (hl && hl.ok) hText = hl.content || "";
+      }
+      const sres = await window.form_sync_files(tab.path, form, hText);
+      await refreshTree();
+      if (sres && sres.ok) updateOpenTabContent(sres.ui_path, sres.code || "");
+      const rp = (sres && sres.ui_path) || joinPath(state.info.workspace, (form.name || "MainForm") + ".strada");
+      return { path: rp, engine: form.engine || selectedEngine(), label: rp.replace(/^.*\//, "") };
+    }
+
+    if (tab.dirty) await saveTab();
+    if (tab.name.endsWith("Handlers.strada")) {
+      const matchingForm = findMatchingFormForHandlers(tab.path);
+      if (matchingForm) {
+        const synced = await syncFormPairFromHandlers(tab.path, tab.content, matchingForm);
+        if (synced && synced.sres && synced.sres.ui_path) {
+          return {
+            path: synced.sres.ui_path,
+            engine: (synced.formObj && synced.formObj.engine) || selectedEngine(),
+            label: synced.sres.ui_path.replace(/^.*\//, "")
+          };
+        }
+      }
+    } else if (state.hasProject && state.projectMeta && state.projectMeta.main_file) {
+      const hasMain = /(?:^|\n)\s*func\s+main\s*\(/.test(tab.content || "");
+      if (!hasMain) {
+        await saveAll();
+        return {
+          path: joinPath(state.info.workspace, state.projectMeta.main_file),
+          engine: state.projectMeta.engine || selectedEngine(),
+          label: state.projectMeta.name || state.projectMeta.main_file
+        };
+      }
+    }
+    return { path: tab.path, engine: selectedEngine(), label: tab.name };
+  }
+
   async function runProject(alsoRun) {
     if (!state.hasProject || !state.projectMeta || !state.projectMeta.main_file) {
       setStatus("No strada-project.json startup entry configured.");
@@ -1387,81 +1637,32 @@
     }
 
     const eng = state.projectMeta.engine || selectedEngine();
+    const cfg = selectedBuildConfig();
     switchBottomTab("output");
-    appendOutput((alsoRun ? "=== Build & Run Project: " : "=== Build Project: ") + (state.projectMeta.name || entryRel) + " ===", true);
+    appendOutput((alsoRun ? "=== Build & Run Project: " : "=== Build Project: ") + (state.projectMeta.name || entryRel) + " (" + cfg + ") ===", true);
     setStatus((alsoRun ? "Running " : "Building ") + (state.projectMeta.name || entryRel) + "...");
 
     const res = alsoRun
-      ? await window.code_run(entryAbs, eng)
-      : await window.code_build(entryAbs, eng);
-    if (!res) {
-      appendOutput("RPC error calling compiler.");
-      return;
-    }
-    appendOutput("Engine: " + (res.engine || eng || "auto"));
-    if (res.output) appendOutput(res.output);
-    if (res.ok) setStatus((alsoRun ? "Launched " : "Built ") + (res.binary || entryRel));
-    else setStatus("Project build failed (exit " + res.code + ")");
+      ? await window.code_run(entryAbs, eng, cfg)
+      : await window.code_build(entryAbs, eng, cfg);
+    await handleRunResult(res, alsoRun, entryRel, cfg);
   }
 
   async function runBuild(alsoRun) {
-    const tab = activeTab();
-    if (!tab) {
-      if (state.hasProject) {
-        await runProject(alsoRun);
-        return;
-      }
+    const tgt = await resolveProjectOrActiveTarget();
+    if (!tgt) {
       setStatus("Open a .strada file or Form Designer first.");
       return;
     }
-    if (tab.isForm) {
-      await runDesignerPreview();
-      return;
-    }
-    if (tab.dirty) await saveTab();
-
-    let targetPath = tab.path;
-    let eng = selectedEngine();
-    let targetLabel = tab.name;
-
-    if (tab.name.endsWith("Handlers.strada")) {
-      const matchingForm = findMatchingFormForHandlers(tab.path);
-      if (matchingForm) {
-        const synced = await syncFormPairFromHandlers(tab.path, tab.content, matchingForm);
-        if (synced && synced.sres && synced.sres.ui_path) {
-          targetPath = synced.sres.ui_path;
-          targetLabel = synced.sres.ui_path.replace(/^.*\//, "");
-          if (synced.formObj && synced.formObj.engine) eng = synced.formObj.engine;
-        }
-      }
-    } else if (state.hasProject && state.projectMeta && state.projectMeta.main_file) {
-      const hasMain = /(?:^|\n)\s*func\s+main\s*\(/.test(tab.content || "");
-      if (!hasMain) {
-        await runProject(alsoRun);
-        return;
-      }
-    }
-
+    const cfg = selectedBuildConfig();
     switchBottomTab("output");
-    appendOutput((alsoRun ? "=== Build & Run: " : "=== Build: ") + targetLabel + " ===", true);
+    appendOutput((alsoRun ? "=== Build & Run: " : "=== Build: ") + tgt.label + " (" + cfg + ") ===", true);
     setStatus(alsoRun ? "Building & running..." : "Building...");
 
     const res = alsoRun
-      ? await window.code_run(targetPath, eng)
-      : await window.code_build(targetPath, eng);
-
-    if (!res) {
-      appendOutput("RPC error calling compiler.");
-      return;
-    }
-    appendOutput("Engine: " + (res.engine || "auto"));
-    if (res.output) appendOutput(res.output);
-    if (res.ok) {
-      setStatus((alsoRun ? "Launched " : "Built ") + (res.binary || targetLabel));
-    } else {
-      setStatus("Build failed (exit " + res.code + ")");
-      await runCheckNow();
-    }
+      ? await window.code_run(tgt.path, tgt.engine, cfg)
+      : await window.code_build(tgt.path, tgt.engine, cfg);
+    await handleRunResult(res, alsoRun, tgt.label, cfg);
   }
 
   // ------------------------------------------------------------------
@@ -1883,13 +2084,9 @@
     switchBottomTab("output");
     appendOutput("=== Build & Run Form [" + form.engine + "]: " + runPath + " ===", true);
     setStatus("Compiling & launching " + form.engine + " app...");
-    const res = await window.code_run(runPath, form.engine);
-    if (res && res.output) appendOutput(res.output);
-    if (res && res.ok) {
-      setStatus("Launched " + form.engine + " app: " + (res.binary || ""));
-    } else {
-      setStatus("Build failed (check Output panel).");
-    }
+    const cfg = selectedBuildConfig();
+    const res = await window.code_run(runPath, form.engine, cfg);
+    await handleRunResult(res, true, runPath.replace(/^.*\//, ""), cfg);
   }
 
   async function openNewForm() {
@@ -2251,6 +2448,555 @@
     });
   }
 
+  async function runWorkspaceReplace() {
+    const q = $("search-input").value;
+    const rep = $("replace-ws-input").value;
+    if (!q) { setStatus("Enter a search term first."); return; }
+    const ok = await showConfirmDialog("Replace Across Workspace", 'Replace all occurrences of "' + q + '" with "' + rep + '" across workspace files?', "Replace All", true);
+    if (!ok) return;
+    await saveAll();
+    const res = await window.fs_replace_all(state.info.workspace, q, rep);
+    if (res && res.ok) {
+      for (const p of res.paths || []) {
+        const r = await window.fs_read(p);
+        if (r && r.ok) updateOpenTabContent(p, r.content || "");
+      }
+      await runWorkspaceSearch();
+      setStatus("Replaced " + (res.replacements || 0) + " occurrence(s) in " + (res.files_changed || 0) + " file(s).");
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // Visual Studio Code Navigation, Refactoring, Format & Quick Open
+  // ------------------------------------------------------------------
+  function getSymbolUnderCursor() {
+    const tab = activeTab();
+    if (!tab || tab.isForm) return "";
+    const ta = $("code-input");
+    return extractSymbolAt(ta.value, ta.selectionStart || 0);
+  }
+
+  async function goToDefinition() {
+    const sym = getSymbolUnderCursor();
+    if (!sym || !window.code_find_def) {
+      setStatus("Place cursor on a symbol to Go to Definition (F12).");
+      return;
+    }
+    await saveAll();
+    const res = await window.code_find_def(state.info.workspace, sym);
+    if (res && res.found && res.path) {
+      await openFile(res.path, res.line || 1);
+      setStatus("Definition: " + sym + " (" + (res.rel || res.path) + ":" + res.line + ")");
+    } else {
+      const h = await window.code_hover(sym);
+      if (h && h.found) {
+        setStatus("Built-in " + h.label + ": " + (h.signature || ""));
+      } else {
+        setStatus("No workspace definition found for '" + sym + "'.");
+      }
+    }
+  }
+
+  async function findAllReferences(explicitSym) {
+    const sym = explicitSym || getSymbolUnderCursor();
+    if (!sym || !window.code_find_refs) {
+      setStatus("Place cursor on a symbol to Find References (Shift+F12).");
+      return;
+    }
+    await saveAll();
+    const res = await window.code_find_refs(state.info.workspace, sym);
+    const matches = (res && res.matches) || [];
+    state.refs = matches;
+    state.refsSymbol = sym;
+    const cnt = $("refs-count");
+    if (cnt) cnt.textContent = String(matches.length);
+    const pane = $("pane-refs");
+    if (pane) {
+      pane.innerHTML = "";
+      if (matches.length === 0) {
+        pane.innerHTML = '<div style="color:var(--text-faint);font-size:12px;">No references found for "' + esc(sym) + '".</div>';
+      } else {
+        matches.forEach((m) => {
+          const row = document.createElement("div");
+          row.className = "diag-row";
+          row.innerHTML =
+            '<span class="diag-sev" style="background:var(--accent-soft);color:var(--accent);">ref</span>' +
+            '<span style="color:var(--teal);">' + esc(m.rel || m.path) + ":" + m.line + "</span>" +
+            '<span style="color:var(--text-dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + esc(m.text) + "</span>";
+          row.addEventListener("click", () => openFile(m.path, m.line));
+          pane.appendChild(row);
+        });
+      }
+    }
+    switchBottomTab("refs");
+    setStatus("Found " + matches.length + " reference(s) to " + sym);
+  }
+
+  async function renameSymbol() {
+    const sym = getSymbolUnderCursor();
+    if (!sym) { setStatus("Place cursor on a symbol to Rename (F2)."); return; }
+    const bare = sym.indexOf("::") >= 0 ? sym.slice(sym.lastIndexOf("::") + 2) : sym;
+    const next = await showInputDialog("Rename Symbol Across Workspace", bare, "Rename all occurrences of '" + bare + "' to:");
+    if (!next || !next.trim() || next.trim() === bare) return;
+    await saveAll();
+    const res = await window.fs_replace_all(state.info.workspace, bare, next.trim());
+    if (res && res.ok) {
+      for (const p of res.paths || []) {
+        const r = await window.fs_read(p);
+        if (r && r.ok) updateOpenTabContent(p, r.content || "");
+      }
+      refreshGit();
+      setStatus("Renamed '" + bare + "' -> '" + next.trim() + "' (" + (res.replacements || 0) + " edits).");
+    }
+  }
+
+  function formatDocument() {
+    const tab = activeTab();
+    if (!tab || tab.isForm || !tab.path.endsWith(".strada") || !global.StradaLang.formatStrada) {
+      setStatus("Format Document applies to .strada files.");
+      return;
+    }
+    const ta = $("code-input");
+    const ts = (state.settings && state.settings.tab_size) || 4;
+    const formatted = global.StradaLang.formatStrada(ta.value, ts);
+    if (formatted === ta.value) {
+      setStatus("Document already formatted.");
+      return;
+    }
+    ta.value = formatted;
+    handleCodeChanged("programmatic");
+    setStatus("Formatted " + tab.name);
+  }
+
+  async function promptGoToLine() {
+    const tab = activeTab();
+    if (!tab || tab.isForm) return;
+    const cur = getCursorLineCol().line;
+    const ans = await showInputDialog("Go to Line", String(cur), "Enter 1-based line number:");
+    if (!ans) return;
+    const ln = parseInt(ans.trim(), 10);
+    if (ln > 0) jumpToLine(ln);
+  }
+
+  function flattenWorkspaceFiles(nodes, out) {
+    for (const n of nodes || []) {
+      if (n.is_dir) flattenWorkspaceFiles(n.children || [], out);
+      else out.push({ path: n.path, name: n.name, rel: n.rel || normalizeRelPath(n.path) });
+    }
+  }
+
+  function openQuickOpen() {
+    $("quickopen-modal").classList.remove("hidden");
+    $("quickopen-input").value = "";
+    state.quickOpenIdx = 0;
+    filterQuickOpen();
+    setTimeout(() => $("quickopen-input").focus(), 20);
+  }
+
+  function closeQuickOpen() {
+    $("quickopen-modal").classList.add("hidden");
+  }
+
+  function filterQuickOpen() {
+    const all = [];
+    flattenWorkspaceFiles(state.tree, all);
+    const q = $("quickopen-input").value.trim().toLowerCase();
+    state.quickOpenItems = all.filter((f) => !q || f.rel.toLowerCase().includes(q) || f.name.toLowerCase().includes(q)).slice(0, 60);
+    state.quickOpenIdx = Math.min(state.quickOpenIdx, Math.max(0, state.quickOpenItems.length - 1));
+    const list = $("quickopen-list");
+    list.innerHTML = "";
+    state.quickOpenItems.forEach((f, idx) => {
+      const row = document.createElement("div");
+      row.className = "palette-item" + (idx === state.quickOpenIdx ? " selected" : "");
+      row.innerHTML = "<span>" + esc(f.name) + '</span><span style="color:var(--text-faint);font-family:var(--font-mono);font-size:11px;">' + esc(f.rel) + "</span>";
+      row.addEventListener("click", () => { closeQuickOpen(); openFile(f.path); });
+      list.appendChild(row);
+    });
+  }
+
+  // ------------------------------------------------------------------
+  // Source Control (Git)
+  // ------------------------------------------------------------------
+  async function refreshGit() {
+    if (!window.git_status || !state.info.workspace) return;
+    const st = await window.git_status(state.info.workspace);
+    const stPill = $("st-git");
+    const badge = $("git-badge");
+    const branchLbl = $("git-branch-lbl");
+    const changesEl = $("git-changes-list");
+    const logEl = $("git-log-list");
+    const commitBox = $("git-commit-box");
+
+    if (!st || !st.is_repo) {
+      state.git = { is_repo: false, branch: "", files: [], commits: [] };
+      if (stPill) stPill.classList.add("hidden");
+      if (badge) badge.classList.add("hidden");
+      if (branchLbl) branchLbl.textContent = "No Git Repo";
+      if (commitBox) commitBox.classList.add("hidden");
+      if (changesEl) changesEl.innerHTML = '<div style="padding:10px;color:var(--text-faint);font-size:12px;">Open a Git repository folder to track changes, diffs, and commits.</div>';
+      if (logEl) logEl.innerHTML = "";
+      return;
+    }
+
+    const files = st.files || [];
+    state.git = { is_repo: true, branch: st.branch || "main", files, commits: [] };
+    if (stPill) {
+      stPill.classList.remove("hidden");
+      stPill.textContent = "⎇ " + state.git.branch + (files.length ? (" (" + files.length + ")") : "");
+    }
+    if (badge) {
+      badge.classList.toggle("hidden", files.length === 0);
+      badge.textContent = String(files.length);
+    }
+    if (branchLbl) branchLbl.textContent = "⎇ " + state.git.branch;
+    if (commitBox) commitBox.classList.remove("hidden");
+
+    if (changesEl) {
+      changesEl.innerHTML = "";
+      if (files.length === 0) {
+        changesEl.innerHTML = '<div style="padding:8px 10px;color:var(--text-faint);font-size:11.5px;">Working tree clean.</div>';
+      } else {
+        files.forEach((f) => {
+          const row = document.createElement("div");
+          row.className = "git-row";
+          const stChar = esc(f.status || "M");
+          row.innerHTML =
+            '<span class="git-st ' + stChar + '">' + stChar + "</span>" +
+            '<span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="' + esc(f.path) + '">' + esc(f.path) + "</span>" +
+            (f.staged
+              ? '<button type="button" class="icon-btn git-unstage" title="Unstage">−</button>'
+              : '<button type="button" class="icon-btn git-stage" title="Stage">+</button>') +
+            '<button type="button" class="icon-btn git-discard" title="Discard Changes">↺</button>';
+          row.addEventListener("click", (ev) => {
+            if (ev.target.closest("button")) return;
+            openGitDiff(f.path, !!f.staged);
+          });
+          const sb = row.querySelector(".git-stage");
+          if (sb) sb.addEventListener("click", async () => { await window.git_stage(state.info.workspace, f.path); refreshGit(); });
+          const ub = row.querySelector(".git-unstage");
+          if (ub) ub.addEventListener("click", async () => { await window.git_unstage(state.info.workspace, f.path); refreshGit(); });
+          const db = row.querySelector(".git-discard");
+          if (db) db.addEventListener("click", async () => {
+            const ok = await showConfirmDialog("Discard Changes", "Discard working changes in " + f.path + "?", "Discard", true);
+            if (!ok) return;
+            await window.git_discard(state.info.workspace, f.path);
+            await refreshTree();
+            refreshGit();
+          });
+          changesEl.appendChild(row);
+        });
+      }
+    }
+
+    if (logEl && window.git_log) {
+      const lr = await window.git_log(state.info.workspace, 12);
+      const commits = (lr && lr.commits) || [];
+      logEl.innerHTML = "";
+      commits.forEach((c) => {
+        const el = document.createElement("div");
+        el.className = "git-row";
+        el.innerHTML =
+          '<span style="font-family:var(--font-mono);color:var(--accent);font-size:10.5px;">' + esc(c.hash) + "</span>" +
+          '<span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + esc(c.subject) + "</span>";
+        el.title = c.subject + " — " + c.author + " (" + c.when + ")";
+        logEl.appendChild(el);
+      });
+    }
+  }
+
+  async function openGitDiff(relPath, staged) {
+    if (!window.git_diff) return;
+    const res = await window.git_diff(state.info.workspace, relPath, staged ? 1 : 0);
+    state.diffView = { rel: relPath, staged: !!staged, text: (res && res.diff) || "(No diff available)" };
+    renderStage();
+  }
+
+  // ------------------------------------------------------------------
+  // LLDB Source-Level Debugger
+  // ------------------------------------------------------------------
+  async function toggleBreakpoint(filePath, lineNum) {
+    const base = String(filePath || "").replace(/^.*\//, "");
+    const idx = state.breakpoints.findIndex((b) => b.line === lineNum && (b.file === filePath || b.file.replace(/^.*\//, "") === base));
+    if (idx >= 0) {
+      state.breakpoints.splice(idx, 1);
+      if (state.dbg.active && window.dbg_bp_remove) await window.dbg_bp_remove(filePath, lineNum);
+    } else {
+      state.breakpoints.push({ file: filePath, line: lineNum });
+      if (state.dbg.active && window.dbg_bp_set) await window.dbg_bp_set(filePath, lineNum);
+    }
+    renderEditor();
+    renderDebugSidebar();
+  }
+
+  async function dbgEvalAllWatches() {
+    if (!state.dbg.active || !window.dbg_eval) return;
+    for (const w of state.watches) {
+      const r = await window.dbg_eval(w.expr);
+      w.value = (r && r.output) ? r.output.replace(/\n/g, " ") : "";
+    }
+  }
+
+  async function applyDebugStopState(res) {
+    if (!res) return;
+    const consoleOut = $("dbg-console-out");
+    if (res.output && consoleOut) {
+      consoleOut.textContent += (consoleOut.textContent ? "\n" : "") + res.output;
+      consoleOut.scrollTop = consoleOut.scrollHeight;
+    }
+    state.dbg.active = !!res.active;
+    state.dbg.file = res.file || "";
+    state.dbg.line = Number(res.line) || 0;
+    state.dbg.frames = res.frames || [];
+    state.dbg.locals = res.locals || [];
+    updateProcControls();
+
+    if (state.dbg.active && state.dbg.file && state.dbg.line > 0) {
+      const base = String(state.dbg.file).replace(/^.*\//, "");
+      const matchAbs = state.dbg.file.startsWith("/") ? state.dbg.file : findFirstFileInTree(state.tree, (n) => n.name === base);
+      if (matchAbs) await openFile(matchAbs, state.dbg.line);
+      else jumpToLine(state.dbg.line);
+      await dbgEvalAllWatches();
+    } else if (!state.dbg.active) {
+      renderEditor();
+      setStatus("Debug session ended.");
+    }
+    renderDebugSidebar();
+  }
+
+  function renderDebugSidebar() {
+    const pill = $("dbg-state-pill");
+    if (pill) {
+      pill.textContent = state.dbg.active
+        ? ("PAUSED @ " + (state.dbg.file ? state.dbg.file.replace(/^.*\//, "") : "") + ":" + (state.dbg.line || 0))
+        : "IDLE";
+      pill.style.color = state.dbg.active ? "var(--amber)" : "var(--text-dim)";
+    }
+
+    const stackEl = $("dbg-stack");
+    if (stackEl) {
+      stackEl.innerHTML = "";
+      (state.dbg.frames || []).forEach((fr) => {
+        const row = document.createElement("div");
+        row.className = "dbg-row";
+        row.innerHTML = '<span style="color:var(--tok-fn);">' + esc(fr.func || "?") + '</span><span style="color:var(--text-faint);">' + esc((fr.file || "").replace(/^.*\//, "") + (fr.line ? (":" + fr.line) : "")) + "</span>";
+        if (fr.file && fr.line > 0) {
+          const base = fr.file.replace(/^.*\//, "");
+          row.addEventListener("click", async () => {
+            const p = fr.file.startsWith("/") ? fr.file : findFirstFileInTree(state.tree, (n) => n.name === base);
+            if (p) await openFile(p, fr.line);
+          });
+        }
+        stackEl.appendChild(row);
+      });
+    }
+
+    const locEl = $("dbg-locals");
+    if (locEl) {
+      locEl.innerHTML = "";
+      (state.dbg.locals || []).forEach((v) => {
+        const row = document.createElement("div");
+        row.className = "dbg-row";
+        row.innerHTML = '<span style="color:var(--tok-sigil);">' + esc(v.name) + '</span><span style="color:var(--text);overflow:hidden;text-overflow:ellipsis;">' + esc(v.value) + "</span>";
+        row.title = v.type + " " + v.name + " = " + v.value;
+        locEl.appendChild(row);
+      });
+    }
+
+    const watchEl = $("dbg-watch-list");
+    if (watchEl) {
+      watchEl.innerHTML = "";
+      state.watches.forEach((w, idx) => {
+        const row = document.createElement("div");
+        row.className = "dbg-row";
+        row.innerHTML = '<span style="color:var(--teal);">' + esc(w.expr) + '</span><span style="color:var(--text-dim);flex:1;overflow:hidden;text-overflow:ellipsis;text-align:right;">' + esc(w.value || "") + '</span><button type="button" class="icon-btn">×</button>';
+        row.querySelector("button").addEventListener("click", () => { state.watches.splice(idx, 1); renderDebugSidebar(); });
+        watchEl.appendChild(row);
+      });
+    }
+
+    const bpEl = $("dbg-bps");
+    if (bpEl) {
+      bpEl.innerHTML = "";
+      state.breakpoints.forEach((b, idx) => {
+        const row = document.createElement("div");
+        row.className = "dbg-row";
+        row.innerHTML = '<span style="color:var(--red);">●</span><span style="flex:1;">' + esc(b.file.replace(/^.*\//, "") + ":" + b.line) + '</span><button type="button" class="icon-btn">×</button>';
+        row.addEventListener("click", (ev) => { if (!ev.target.closest("button")) openFile(b.file, b.line); });
+        row.querySelector("button").addEventListener("click", async () => {
+          state.breakpoints.splice(idx, 1);
+          if (state.dbg.active && window.dbg_bp_remove) await window.dbg_bp_remove(b.file, b.line);
+          renderEditor();
+          renderDebugSidebar();
+        });
+        bpEl.appendChild(row);
+      });
+    }
+  }
+
+  async function startDebugging() {
+    if (state.dbg.active) {
+      await dbgStep("continue");
+      return;
+    }
+    const tgt = await resolveProjectOrActiveTarget();
+    if (!tgt) {
+      setStatus("Open a .strada file or Project to debug.");
+      return;
+    }
+    if (state.sidebarView !== "debug" || state.sidebarCollapsed) {
+      state.sidebarCollapsed = false;
+      state.sidebarView = "debug";
+      $("workbench").classList.remove("sidebar-collapsed");
+      document.querySelectorAll(".act-btn[data-side]").forEach((b) => b.classList.toggle("active", b.dataset.side === "debug"));
+      ["explorer", "search", "git", "debug", "tests", "outline", "syntax"].forEach((v) => {
+        const el = $("side-" + v);
+        if (el) el.classList.toggle("hidden", v !== "debug");
+      });
+      $("sidebar-title").textContent = "Run & Debug";
+    }
+    $("dbg-console-out").textContent = "Starting LLDB for " + tgt.label + "...\n";
+    setStatus("Starting LLDB debugger...");
+    const res = await window.dbg_start(tgt.path, tgt.engine, state.breakpoints);
+    await applyDebugStopState(res);
+  }
+
+  async function dbgStep(action) {
+    if (!window.dbg_step_over) return;
+    let res = null;
+    if (action === "over") res = await window.dbg_step_over();
+    else if (action === "into") res = await window.dbg_step_into();
+    else if (action === "out") res = await window.dbg_step_out();
+    else if (action === "continue") res = await window.dbg_continue();
+    else if (action === "stop") {
+      res = await window.dbg_stop();
+      state.dbg = { active: false, file: "", line: 0, frames: [], locals: [] };
+      updateProcControls();
+      renderEditor();
+      renderDebugSidebar();
+      setStatus("Debug session stopped.");
+      return;
+    }
+    await applyDebugStopState(res);
+  }
+
+  // ------------------------------------------------------------------
+  // Test Explorer (TAP)
+  // ------------------------------------------------------------------
+  async function discoverTests() {
+    if (!window.test_discover || !state.info.workspace) return;
+    const res = await window.test_discover(state.info.workspace);
+    state.tests.files = (res && res.files) || [];
+    renderTestsSidebar();
+  }
+
+  async function runSingleTest(filePath) {
+    setStatus("Running test: " + filePath.replace(/^.*\//, "") + "...");
+    const res = await window.test_run_file(filePath);
+    let parsed = { passed: 0, failed: 0, total: 0, cases: [] };
+    if (res && res.output && window.test_parse_tap) {
+      parsed = await window.test_parse_tap(res.output);
+    }
+    const passed = !!(res && res.ok && parsed.failed === 0);
+    state.tests.resultsByFile[filePath] = {
+      ok: passed,
+      passed: parsed.passed || 0,
+      failed: parsed.failed || (passed ? 0 : 1),
+      cases: parsed.cases || [],
+      output: (res && res.output) || ""
+    };
+    renderTestsSidebar();
+    switchBottomTab("output");
+    appendOutput("=== Test: " + filePath + " ===\n" + ((res && res.output) || ""), false);
+    setStatus("Test " + (passed ? "PASSED" : "FAILED") + ": " + filePath.replace(/^.*\//, ""));
+  }
+
+  async function runAllTests() {
+    await saveAll();
+    await discoverTests();
+    for (const f of state.tests.files) {
+      await runSingleTest(f.path);
+    }
+  }
+
+  function renderTestsSidebar() {
+    const sum = $("test-summary");
+    const list = $("test-list");
+    if (!list) return;
+    let totalP = 0;
+    let totalF = 0;
+    list.innerHTML = "";
+    if (state.tests.files.length === 0) {
+      if (sum) sum.textContent = "No t/*.strada test files found";
+      list.innerHTML = '<div style="padding:10px;color:var(--text-faint);font-size:12px;">Create a test file under t/test_*.strada to run TAP tests here.</div>';
+      return;
+    }
+    state.tests.files.forEach((f) => {
+      const r = state.tests.resultsByFile[f.path];
+      if (r) { totalP += r.passed; totalF += r.failed; }
+      const icon = !r ? "○" : (r.ok ? '<span style="color:var(--green);">✓</span>' : '<span style="color:var(--red);">✗</span>');
+      const row = document.createElement("div");
+      row.className = "dbg-row";
+      row.innerHTML =
+        "<span>" + icon + " " + esc(f.rel || f.name) + "</span>" +
+        '<div style="display:flex;align-items:center;gap:6px;">' +
+        (r ? ('<span style="font-size:10px;color:var(--text-faint);">' + r.passed + "/" + (r.passed + r.failed) + "</span>") : "") +
+        '<button type="button" class="icon-btn" title="Run Test File">▶</button></div>';
+      row.addEventListener("click", (ev) => { if (!ev.target.closest("button")) openFile(f.path); });
+      row.querySelector("button").addEventListener("click", () => runSingleTest(f.path));
+      list.appendChild(row);
+      if (r && r.cases && r.cases.length > 0 && r.failed > 0) {
+        r.cases.filter((c) => !c.ok).slice(0, 10).forEach((c) => {
+          const cr = document.createElement("div");
+          cr.className = "dbg-row";
+          cr.style.paddingLeft = "22px";
+          cr.style.color = "var(--red)";
+          cr.textContent = "✗ " + c.num + ": " + c.name;
+          list.appendChild(cr);
+        });
+      }
+    });
+    if (sum) sum.textContent = (totalP + totalF) > 0 ? (totalP + " passed, " + totalF + " failed") : (state.tests.files.length + " test file(s) discovered");
+  }
+
+  function initSplitters() {
+    const sRes = $("sidebar-resizer");
+    if (sRes) {
+      sRes.addEventListener("mousedown", (ev) => {
+        ev.preventDefault();
+        sRes.classList.add("dragging");
+        const onMove = (me) => {
+          const w = Math.max(180, Math.min(520, me.clientX - 46));
+          document.documentElement.style.setProperty("--sidebar-w", w + "px");
+        };
+        const onUp = () => {
+          sRes.classList.remove("dragging");
+          document.removeEventListener("mousemove", onMove);
+          document.removeEventListener("mouseup", onUp);
+        };
+        document.addEventListener("mousemove", onMove);
+        document.addEventListener("mouseup", onUp);
+      });
+    }
+    const pRes = $("panel-resizer");
+    if (pRes) {
+      pRes.addEventListener("mousedown", (ev) => {
+        ev.preventDefault();
+        pRes.classList.add("dragging");
+        const onMove = (me) => {
+          const h = Math.max(90, Math.min(window.innerHeight - 180, window.innerHeight - me.clientY - 26));
+          document.documentElement.style.setProperty("--panel-h", h + "px");
+        };
+        const onUp = () => {
+          pRes.classList.remove("dragging");
+          document.removeEventListener("mousemove", onMove);
+          document.removeEventListener("mouseup", onUp);
+        };
+        document.addEventListener("mousemove", onMove);
+        document.addEventListener("mouseup", onUp);
+      });
+    }
+  }
+
   async function execTerminal() {
     const inp = $("term-input");
     const cmd = inp.value.trim();
@@ -2259,8 +3005,26 @@
     state.termHistory.unshift(cmd);
     state.termHistIdx = -1;
     const out = $("term-out");
+    if (cmd === "clear" || cmd === "cls") {
+      out.textContent = "";
+      return;
+    }
+    const cwd = state.termCwd || state.info.workspace;
     out.textContent += "$ " + cmd + "\n";
-    const res = await window.term_exec(state.info.workspace, cmd);
+    if (/^cd(?:\s+.*)?$/.test(cmd)) {
+      const arg = cmd.slice(2).trim() || "~";
+      const r = await window.term_exec(cwd, "cd " + arg + " && pwd");
+      const np = r && r.ok ? String(r.output || "").trim().split("\n").pop() : "";
+      if (np) {
+        state.termCwd = np;
+        $("term-cwd").textContent = np.replace(/^.*\//, "") || "/";
+      } else {
+        out.textContent += (r && r.output ? r.output : "cd: directory not found") + "\n";
+      }
+      out.scrollTop = out.scrollHeight;
+      return;
+    }
+    const res = await window.term_exec(cwd, cmd);
     if (res && res.output) out.textContent += res.output + "\n";
     out.scrollTop = out.scrollHeight;
   }
@@ -2339,6 +3103,16 @@
     { label: "File: Save All", key: "", run: () => saveAll() },
     { label: "Edit: Undo", key: "Ctrl/Cmd+Z", run: () => undoActiveTab() },
     { label: "Edit: Redo", key: "Shift+Cmd+Z", run: () => redoActiveTab() },
+    { label: "Edit: Format Document", key: "Shift+Alt+F", run: () => formatDocument() },
+    { label: "Navigate: Quick Open File...", key: "Cmd/Ctrl+P", run: () => openQuickOpen() },
+    { label: "Navigate: Go to Line...", key: "Cmd/Ctrl+G", run: () => promptGoToLine() },
+    { label: "Navigate: Go to Definition", key: "F12", run: () => goToDefinition() },
+    { label: "Navigate: Find All References", key: "Shift+F12", run: () => findAllReferences() },
+    { label: "Refactor: Rename Symbol Across Workspace...", key: "F2", run: () => renameSymbol() },
+    { label: "Debug: Start / Continue LLDB", key: "F5", run: () => startDebugging() },
+    { label: "Debug: Stop Running App / Debugger", key: "Shift+F5", run: () => stopRunningApp() },
+    { label: "Test: Discover & Run All TAP Tests", key: "", run: () => runAllTests() },
+    { label: "Git: Refresh Source Control", key: "", run: () => refreshGit() },
     { label: "Preferences: Open Settings", key: "Cmd+,", run: () => openSettings() },
     { label: "Project: Settings & App Icon Studio", key: "", run: () => openProjectSettings() },
     { label: "Build: Check Syntax & Types", key: "", run: () => runCheckNow() },
@@ -2701,6 +3475,12 @@
         const t = activeTab();
         if (t && t.history) t.history.breakGroup();
       },
+      onGoToDef: () => goToDefinition(),
+      onFindRefs: () => findAllReferences(),
+      onRenameSym: () => renameSymbol(),
+      onFormat: () => formatDocument(),
+      onQuickOpen: () => openQuickOpen(),
+      onGoToLine: () => promptGoToLine(),
       onSave: () => saveTab(),
       onBuild: () => runBuild(false),
       onRun: () => runBuild(true),
@@ -2801,20 +3581,46 @@
     $("editor-scroll").addEventListener("scroll", () => {
       $("code-gutter").scrollTop = $("editor-scroll").scrollTop;
     });
+    $("code-gutter").addEventListener("click", (ev) => {
+      const row = ev.target.closest(".gutter-line");
+      const tab = activeTab();
+      if (!row || !tab || tab.isForm) return;
+      const ln = parseInt(row.dataset.ln, 10);
+      if (ln > 0) toggleBreakpoint(tab.path, ln);
+    });
   }
 
   // ------------------------------------------------------------------
   // Global UI Event Wiring & Bootstrap
   // ------------------------------------------------------------------
   function bindEvents() {
+    initSplitters();
+
     // Topbar
     $("new-proj-btn").addEventListener("click", openNewProjectModal);
     $("new-form-btn").addEventListener("click", openNewForm);
     $("open-ws-btn").addEventListener("click", openFolderModal);
+    $("build-config").addEventListener("change", (ev) => {
+      state.buildConfig = ev.target.value || "debug";
+      const pill = $("st-cfg");
+      if (pill) pill.textContent = state.buildConfig[0].toUpperCase() + state.buildConfig.slice(1);
+    });
+    $("format-btn").addEventListener("click", formatDocument);
     $("save-btn").addEventListener("click", () => saveTab());
     $("check-btn").addEventListener("click", () => runCheckNow());
     $("build-btn").addEventListener("click", () => runBuild(false));
+    $("debug-btn").addEventListener("click", startDebugging);
     $("run-btn").addEventListener("click", () => runBuild(true));
+    $("stop-btn").addEventListener("click", stopRunningApp);
+    $("st-proc").addEventListener("click", stopRunningApp);
+    $("st-git").addEventListener("click", () => toggleSidebarView("git"));
+    $("st-cfg").addEventListener("click", () => {
+      const order = ["debug", "release", "profile"];
+      const next = order[(order.indexOf(selectedBuildConfig()) + 1) % order.length];
+      $("build-config").value = next;
+      state.buildConfig = next;
+      $("st-cfg").textContent = next[0].toUpperCase() + next.slice(1);
+    });
     $("palette-btn").addEventListener("click", openPalette);
     $("theme-btn").addEventListener("click", () => setTheme(state.theme === "dark" ? "light" : "dark"));
 
@@ -2924,10 +3730,94 @@
       });
     });
 
-    // Search
+    // Search & Replace
     $("search-go-btn").addEventListener("click", runWorkspaceSearch);
+    $("replace-ws-btn").addEventListener("click", runWorkspaceReplace);
     $("search-input").addEventListener("keydown", (ev) => {
       if (ev.key === "Enter") runWorkspaceSearch();
+    });
+
+    // Git Source Control
+    $("git-refresh-btn").addEventListener("click", refreshGit);
+    $("git-stage-all-btn").addEventListener("click", async () => { await window.git_stage_all(state.info.workspace); refreshGit(); });
+    $("git-commit-btn").addEventListener("click", async () => {
+      const msg = $("git-msg").value.trim();
+      if (!msg) return;
+      const res = await window.git_commit(state.info.workspace, msg);
+      if (res && res.ok) {
+        $("git-msg").value = "";
+        setStatus("Committed changes");
+      } else {
+        await showAlertDialog("Git Commit Failed", (res && res.output) || "Stage changes and verify git user/message.");
+      }
+      refreshGit();
+    });
+    $("git-msg").addEventListener("keydown", (ev) => {
+      if ((ev.metaKey || ev.ctrlKey) && ev.key === "Enter") { ev.preventDefault(); $("git-commit-btn").click(); }
+    });
+    $("diff-close-btn").addEventListener("click", () => { state.diffView = null; renderStage(); });
+    $("diff-open-file-btn").addEventListener("click", () => {
+      if (state.diffView && state.diffView.rel) {
+        const p = joinPath(state.info.workspace, state.diffView.rel);
+        state.diffView = null;
+        openFile(p);
+      }
+    });
+
+    // Debugger Sidebar Controls
+    $("dbg-start-btn").addEventListener("click", startDebugging);
+    $("dbg-over-btn").addEventListener("click", () => dbgStep("over"));
+    $("dbg-into-btn").addEventListener("click", () => dbgStep("into"));
+    $("dbg-out-btn").addEventListener("click", () => dbgStep("out"));
+    $("dbg-stop-btn").addEventListener("click", () => dbgStep("stop"));
+    $("dbg-watch-add").addEventListener("click", async () => {
+      const e = $("dbg-watch-in").value.trim();
+      if (!e) return;
+      $("dbg-watch-in").value = "";
+      state.watches.push({ expr: e, value: "" });
+      await dbgEvalAllWatches();
+      renderDebugSidebar();
+    });
+    $("dbg-watch-in").addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") { ev.preventDefault(); $("dbg-watch-add").click(); }
+    });
+    $("dbg-console-in").addEventListener("keydown", async (ev) => {
+      if (ev.key === "Enter") {
+        const cmd = $("dbg-console-in").value.trim();
+        if (!cmd) return;
+        $("dbg-console-in").value = "";
+        const res = await window.dbg_cmd(cmd);
+        const out = $("dbg-console-out");
+        out.textContent += "(lldb) " + cmd + "\n" + ((res && res.output) || "") + "\n";
+        out.scrollTop = out.scrollHeight;
+      }
+    });
+
+    // Test Explorer
+    $("tests-run-all-btn").addEventListener("click", runAllTests);
+    $("tests-refresh-btn").addEventListener("click", discoverTests);
+
+    // Quick Open Modal
+    $("quickopen-modal").addEventListener("click", (ev) => {
+      if (ev.target === $("quickopen-modal")) closeQuickOpen();
+    });
+    $("quickopen-input").addEventListener("input", () => { state.quickOpenIdx = 0; filterQuickOpen(); });
+    $("quickopen-input").addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape") { closeQuickOpen(); return; }
+      if (ev.key === "ArrowDown" && state.quickOpenItems.length) {
+        ev.preventDefault();
+        state.quickOpenIdx = (state.quickOpenIdx + 1) % state.quickOpenItems.length;
+        filterQuickOpen();
+      } else if (ev.key === "ArrowUp" && state.quickOpenItems.length) {
+        ev.preventDefault();
+        state.quickOpenIdx = (state.quickOpenIdx - 1 + state.quickOpenItems.length) % state.quickOpenItems.length;
+        filterQuickOpen();
+      } else if (ev.key === "Enter" && state.quickOpenItems[state.quickOpenIdx]) {
+        ev.preventDefault();
+        const item = state.quickOpenItems[state.quickOpenIdx];
+        closeQuickOpen();
+        openFile(item.path);
+      }
     });
 
     // Bottom panel tabs
@@ -3054,7 +3944,15 @@
       if (ev.key === "Escape") hideContextMenu();
       if (ev.key === "F5") {
         ev.preventDefault();
-        runBuild(true);
+        if (ev.shiftKey) stopRunningApp();
+        else if (state.dbg.active) dbgStep("continue");
+        else runBuild(true);
+      } else if (ev.key === "F10" && state.dbg.active) {
+        ev.preventDefault();
+        dbgStep("over");
+      } else if (ev.key === "F11" && state.dbg.active) {
+        ev.preventDefault();
+        dbgStep(ev.shiftKey ? "out" : "into");
       } else if (ev.key === "F7") {
         ev.preventDefault();
         const tab = activeTab();
@@ -3068,6 +3966,12 @@
       } else if ((ev.metaKey || ev.ctrlKey) && ev.shiftKey && ev.key.toLowerCase() === "p") {
         ev.preventDefault();
         openPalette();
+      } else if ((ev.metaKey || ev.ctrlKey) && !ev.shiftKey && ev.key.toLowerCase() === "p") {
+        ev.preventDefault();
+        openQuickOpen();
+      } else if ((ev.metaKey || ev.ctrlKey) && !ev.shiftKey && ev.key.toLowerCase() === "g") {
+        ev.preventDefault();
+        promptGoToLine();
       } else if ((ev.metaKey || ev.ctrlKey) && ev.key === ",") {
         ev.preventDefault();
         if (state.settingsOpen) closeSettings();
@@ -3120,6 +4024,10 @@
           { label: "Select All", key: "Cmd+A", run: () => { ta.focus(); ta.select(); } },
           { sep: true },
           { label: "Auto-Suggest", key: "Ctrl+Space", run: () => { ta.focus(); maybeOpenAutocomplete(true); } },
+          { label: "Go to Definition", key: "F12", run: () => goToDefinition() },
+          { label: "Find All References", key: "Shift+F12", run: () => findAllReferences() },
+          { label: "Rename Symbol", key: "F2", run: () => renameSymbol() },
+          { label: "Format Document", key: "Shift+Alt+F", run: () => formatDocument() },
           { label: "Find & Replace", key: "Cmd+F", run: () => { $("find-bar").classList.remove("hidden"); $("find-input").focus(); } },
           { sep: true },
           { label: "Save File", key: "Cmd+S", run: () => saveTab() },

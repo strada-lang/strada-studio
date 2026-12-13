@@ -144,6 +144,17 @@
       document.getElementById("des-toggle-ui").addEventListener("click", () => this.setUiPreview(!this.showUiPreview));
       document.getElementById("des-close-ui-btn").addEventListener("click", () => this.setUiPreview(false));
 
+      const undoBtn = document.getElementById("des-undo-btn");
+      if (undoBtn) undoBtn.addEventListener("click", () => this.undo());
+      const redoBtn = document.getElementById("des-redo-btn");
+      if (redoBtn) redoBtn.addEventListener("click", () => this.redo());
+      document.querySelectorAll("#des-layout-seg button").forEach((b) => {
+        b.addEventListener("click", () => {
+          this.form.layout = b.dataset.layout || "vertical";
+          this._changed();
+        });
+      });
+
       document.getElementById("des-export-btn").addEventListener("click", () => {
         if (this.hooks.onExportStrada) this.hooks.onExportStrada(this.form, this.generatedCode);
       });
@@ -363,6 +374,10 @@
 
     render() {
       document.getElementById("des-engine").value = this.form.engine || "libui";
+      const lay = this.form.layout || "vertical";
+      document.querySelectorAll("#des-layout-seg button").forEach((b) => {
+        b.classList.toggle("active", b.dataset.layout === lay);
+      });
       const menuBtn = document.getElementById("des-menus-btn");
       if (menuBtn) menuBtn.classList.toggle("active", this.inspectorMode === "menu");
       this._renderCanvas();

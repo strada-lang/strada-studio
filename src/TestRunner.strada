@@ -1,0 +1,103 @@
+package TestRunner;
+version "1.0.0";
+
+use Compiler;
+use Workspace;
+
+func _is_test_file(str $rel, str $name) int {
+    if (Workspace::path_ext($name) ne "strada") { return 0; }
+    if (index($rel, "t/") == 0 || index($rel, "test/") == 0 || index($rel, "tests/") == 0 ||
+        index($rel, "/t/") >= 0 || index($rel, "/test/") >= 0 || index($rel, "/tests/") >= 0) {
+        return 1;
+    }
+    if (index($name, "test_") == 0 || index($name, "_test.strada") >= 0) {
+        return 1;
+    }
+    return 0;
+}
+
+func _scan_tests(str $root, str $cur, scalar $out, int $depth) void {
+    if ($depth > 3 || size($out) >= 120) { return; }
+    my scalar $raw = core::readdir($cur);
+    if (!defined($raw)) { return; }
+    my int $rlen = length($root);
+    my array @entries = sort($raw);
+    foreach my str $name (@entries) {
+        if (Workspace::should_skip_name($name)) { next; }
+        my str $full = Workspace::join_path($cur, $name);
+        my str $rel = ($rlen > 0 && index($full, $root . "/") == 0)
+            ? substr($full, $rlen + 1, length($full) - $rlen - 1)
+            : $full;
+        if (core::is_dir($full) == 1) {
+            TestRunner::_scan_tests($root, $full, $out, $depth + 1);
+        } elsif (TestRunner::_is_test_file($rel, $name) == 1) {
+            push($out, { "path" => $full, "rel" => $rel, "name" => $name });
+        }
+    }
+}
+
+func discover(str $root) scalar {
+    my str $clean = Workspace::clean_path($root);
+    my array @files = ();
+    TestRunner::_scan_tests($clean, $clean, \@files, 0);
+    my int $has_mk = core::is_file(Workspace::join_path($clean, "Makefile")) == 1 ? 1 : 0;
+    return { "ok" => 1, "files" => \@files, "has_makefile" => $has_mk };
+}
+
+func parse_tap(str $raw) scalar {
+    my int $passed = 0;
+    my int $failed = 0;
+    my array @cases = ();
+    my array @lines = split("\n", $raw);
+    foreach my str $ln (@lines) {
+        if ($ln =~ /^(ok|not ok)\s+(\d+)\s*(?:-\s*)?(.*)$/) {
+            my int $is_ok = ($1 eq "ok") ? 1 : 0;
+            if ($is_ok) { $passed = $passed + 1; }
+            else { $failed = $failed + 1; }
+            push(@cases, {
+                "ok"   => $is_ok,
+                "num"  => int($2),
+                "name" => trim($3)
+            });
+        }
+    }
+    return {
+        "passed" => $passed,
+        "failed" => $failed,
+        "total"  => $passed + $failed,
+        "cases"  => \@cases
+    };
+}
+
+func run_test_file(str $root, str $file_path, str $strada_ui_dir) scalar {
+    my scalar $bres = Compiler::build_file($file_path, "auto", $strada_ui_dir);
+    if ($bres->{"ok"} != 1) {
+        return {
+            "ok"     => 0,
+            "code"   => $bres->{"code"},
+            "file"   => $file_path,
+            "passed" => 0,
+            "failed" => 1,
+            "total"  => 1,
+            "cases"  => [],
+            "output" => "Build failed:\n" . $bres->{"output"}
+        };
+    }
+    my str $bin = "" . $bres->{"binary"};
+    my str $dir = core::dirname($file_path);
+    my scalar $rres = Compiler::run_cmd_capture("cd " . Compiler::shell_quote($dir) . " && " . Compiler::shell_quote($bin) . " </dev/null 2>&1");
+    my str $out = "" . $rres->{"output"};
+    my scalar $tap = TestRunner::parse_tap($out);
+    my int $rc = int($rres->{"code"});
+    my int $ok = ($rc == 0 && int($tap->{"failed"}) == 0) ? 1 : 0;
+    return {
+        "ok"     => $ok,
+        "code"   => $rc,
+        "file"   => $file_path,
+        "passed" => $tap->{"passed"},
+        "failed" => $tap->{"failed"},
+        "total"  => $tap->{"total"},
+        "cases"  => $tap->{"cases"},
+        "output" => $out
+    };
+}

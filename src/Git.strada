@@ -1,0 +1,151 @@
+package Git;
+version "1.0.0";
+
+use Compiler;
+use Workspace;
+
+func _git_cmd(str $root, str $args) scalar {
+    my str $qroot = Compiler::shell_quote(Workspace::clean_path($root));
+    return Compiler::run_cmd_capture("git -C " . $qroot . " " . $args . " </dev/null 2>&1");
+}
+
+func is_repo(str $root) int {
+    if (core::is_dir($root) != 1) { return 0; }
+    my scalar $r = Git::_git_cmd($root, "rev-parse --is-inside-work-tree");
+    if ($r->{"code"} == 0 && index(lc("" . $r->{"output"}), "true") >= 0) {
+        return 1;
+    }
+    return 0;
+}
+
+func status(str $root) scalar {
+    if (Git::is_repo($root) != 1) {
+        return { "ok" => 1, "is_repo" => 0, "branch" => "", "files" => [] };
+    }
+    my scalar $res = Git::_git_cmd($root, "status --porcelain=v1 -b");
+    my str $raw = "" . $res->{"output"};
+    my array @lines = split("\n", $raw);
+    my str $branch = "main";
+    my array @files = ();
+
+    foreach my str $ln (@lines) {
+        if (length($ln) == 0) { next; }
+        if (index($ln, "## ") == 0) {
+            my str $b = substr($ln, 3, length($ln) - 3);
+            my int $dots = index($b, "...");
+            if ($dots >= 0) { $b = substr($b, 0, $dots); }
+            $branch = trim($b);
+            next;
+        }
+        if (length($ln) < 4) { next; }
+        my str $xy = substr($ln, 0, 2);
+        my str $path = substr($ln, 3, length($ln) - 3);
+        my int $arrow = index($path, " -> ");
+        if ($arrow >= 0) {
+            $path = substr($path, $arrow + 4, length($path) - $arrow - 4);
+        }
+        my str $x = substr($xy, 0, 1);
+        my str $y = substr($xy, 1, 1);
+        my int $staged = ($x ne " " && $x ne "?") ? 1 : 0;
+        my int $unstaged = ($y ne " " || $xy eq "??") ? 1 : 0;
+        push(@files, {
+            "code"     => $xy,
+            "staged"   => $staged,
+            "unstaged" => $unstaged,
+            "path"     => $path,
+            "status"   => ($xy eq "??" ? "U" : ($x ne " " ? $x : $y))
+        });
+    }
+
+    return {
+        "ok"      => 1,
+        "is_repo" => 1,
+        "branch"  => $branch,
+        "files"   => \@files
+    };
+}
+
+func diff(str $root, str $rel_path, int $staged) scalar {
+    if (Git::is_repo($root) != 1 || length($rel_path) == 0) {
+        return { "ok" => 0, "diff" => "" };
+    }
+    my str $qp = Compiler::shell_quote($rel_path);
+    my str $sub = $staged ? ("diff --cached -- " . $qp) : ("diff -- " . $qp);
+    my scalar $res = Git::_git_cmd($root, $sub);
+    my str $txt = "" . $res->{"output"};
+
+    if (length(trim($txt)) == 0 && $staged == 0) {
+        my str $abs = Workspace::join_path($root, $rel_path);
+        if (core::is_file($abs) == 1) {
+            my str $raw = "" . (core::slurp($abs) // "");
+            my array @ls = split("\n", $raw);
+            my str $syn = "--- /dev/null\n+++ b/" . $rel_path . "\n@@ -0,0 +1," . size(@ls) . " @@\n";
+            for (my int $i = 0; $i < size(@ls) && $i < 400; $i = $i + 1) {
+                $syn = $syn . "+" . $ls[$i] . "\n";
+            }
+            $txt = $syn;
+        }
+    }
+    return { "ok" => 1, "path" => $rel_path, "staged" => $staged, "diff" => $txt };
+}
+
+func stage(str $root, str $rel_path) scalar {
+    my scalar $r = Git::_git_cmd($root, "add -- " . Compiler::shell_quote($rel_path));
+    return { "ok" => ($r->{"code"} == 0 ? 1 : 0), "output" => $r->{"output"} };
+}
+
+func unstage(str $root, str $rel_path) scalar {
+    my scalar $r = Git::_git_cmd($root, "reset HEAD -- " . Compiler::shell_quote($rel_path));
+    return { "ok" => ($r->{"code"} == 0 ? 1 : 0), "output" => $r->{"output"} };
+}
+
+func stage_all(str $root) scalar {
+    my scalar $r = Git::_git_cmd($root, "add -A");
+    return { "ok" => ($r->{"code"} == 0 ? 1 : 0), "output" => $r->{"output"} };
+}
+
+func discard(str $root, str $rel_path) scalar {
+    my scalar $r = Git::_git_cmd($root, "checkout -- " . Compiler::shell_quote($rel_path));
+    if ($r->{"code"} != 0) {
+        my str $abs = Workspace::join_path($root, $rel_path);
+        if (core::is_file($abs) == 1) {
+            core::unlink($abs);
+            return { "ok" => 1, "output" => "Removed untracked file " . $rel_path };
+        }
+    }
+    return { "ok" => ($r->{"code"} == 0 ? 1 : 0), "output" => $r->{"output"} };
+}
+
+func commit(str $root, str $message) scalar {
+    my str $msg = trim($message);
+    if (length($msg) == 0) {
+        return { "ok" => 0, "output" => "Commit message is empty." };
+    }
+    my scalar $r = Git::_git_cmd($root, "commit -m " . Compiler::shell_quote($msg));
+    return { "ok" => ($r->{"code"} == 0 ? 1 : 0), "output" => $r->{"output"} };
+}
+
+func log_recent(str $root, int $limit) scalar {
+    if (Git::is_repo($root) != 1) {
+        return { "ok" => 1, "commits" => [] };
+    }
+    my int $lim = $limit > 0 ? $limit : 15;
+    my scalar $r = Git::_git_cmd($root, "log -n " . $lim . " --pretty=format:" . Compiler::shell_quote("%h\t%s\t%cr\t%an"));
+    my array @commits = ();
+    if ($r->{"code"} == 0) {
+        my array @lines = split("\n", "" . $r->{"output"});
+        foreach my str $ln (@lines) {
+            if (length(trim($ln)) == 0) { next; }
+            my array @parts = split("\t", $ln);
+            if (size(@parts) >= 2) {
+                push(@commits, {
+                    "hash"    => $parts[0],
+                    "subject" => $parts[1],
+                    "when"    => size(@parts) >= 3 ? $parts[2] : "",
+                    "author"  => size(@parts) >= 4 ? $parts[3] : ""
+                });
+            }
+        }
+    }
+    return { "ok" => 1, "commits" => \@commits };
+}

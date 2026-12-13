@@ -10,6 +10,9 @@ use FormHandlers;
 use ProjectGen;
 use Settings;
 use ProjectMeta;
+use Git;
+use TestRunner;
+use Debugger;
 
 __C__ {
 #include <pthread.h>
@@ -503,6 +506,11 @@ func main(int $argc, array @argv) int {
         return JSON::encode(Workspace::search_files(_arg_str($a, 0, $g_workspace), _arg_str($a, 1, "")));
     });
 
+    WebView::bind_sync($w, "fs_replace_all", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(Workspace::replace_in_files(_arg_str($a, 0, $g_workspace), _arg_str($a, 1, ""), _arg_str($a, 2, "")));
+    });
+
     # Code intelligence, diagnostics, build & run
     WebView::bind_sync($w, "code_check", func (str $req) str {
         my scalar $a = _decode_args($req);
@@ -519,9 +527,24 @@ func main(int $argc, array @argv) int {
         return JSON::encode(Analyzer::hover_info(_arg_str($a, 0, "")));
     });
 
+    WebView::bind_sync($w, "code_find_def", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(Analyzer::find_definition(_arg_str($a, 0, $g_workspace), _arg_str($a, 1, "")));
+    });
+
+    WebView::bind_sync($w, "code_find_refs", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(Analyzer::find_references(_arg_str($a, 0, $g_workspace), _arg_str($a, 1, "")));
+    });
+
+    WebView::bind_sync($w, "profile_parse", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(Compiler::parse_profile_output(_arg_str($a, 0, "")));
+    });
+
     WebView::bind($w, "code_build", func (str $id, str $req) void {
         my scalar $a = _decode_args($req);
-        my scalar $prep = Compiler::prepare_build(_arg_str($a, 0, ""), _arg_str($a, 1, "auto"), $g_strada_ui_dir);
+        my scalar $prep = Compiler::prepare_build_cfg(_arg_str($a, 0, ""), _arg_str($a, 1, "auto"), $g_strada_ui_dir, _arg_str($a, 2, "debug"));
         if ($prep->{"ok"} != 1) {
             WebView::return_result($w, $id, 0, JSON::encode($prep));
             return;
@@ -531,7 +554,7 @@ func main(int $argc, array @argv) int {
 
     WebView::bind($w, "code_run", func (str $id, str $req) void {
         my scalar $a = _decode_args($req);
-        my scalar $prep = Compiler::prepare_build(_arg_str($a, 0, ""), _arg_str($a, 1, "auto"), $g_strada_ui_dir);
+        my scalar $prep = Compiler::prepare_build_cfg(_arg_str($a, 0, ""), _arg_str($a, 1, "auto"), $g_strada_ui_dir, _arg_str($a, 2, "debug"));
         if ($prep->{"ok"} != 1) {
             WebView::return_result($w, $id, 0, JSON::encode($prep));
             return;
@@ -548,6 +571,134 @@ func main(int $argc, array @argv) int {
             $cli_cmd = "cd " . Compiler::shell_quote($dir) . " && " . Compiler::shell_quote($bin) . " </dev/null 2>&1";
         }
         _launch_async($w, $id, "" . $prep->{"cmd"}, $cli_cmd, $dir, $bin, $eng, $rmode);
+    });
+
+    WebView::bind_sync($w, "process_status", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode({ "alive" => Compiler::process_is_alive(_arg_int($a, 0, 0)) });
+    });
+
+    WebView::bind_sync($w, "process_stop", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode({ "ok" => Compiler::process_stop(_arg_int($a, 0, 0)) });
+    });
+
+    WebView::bind_sync($w, "app_log_tail", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(Compiler::read_log_tail("/tmp/strada-studio-app.log", _arg_int($a, 0, 0)));
+    });
+
+    # Git Source Control RPCs
+    WebView::bind_sync($w, "git_status", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(Git::status(_arg_str($a, 0, $g_workspace)));
+    });
+
+    WebView::bind_sync($w, "git_diff", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(Git::diff(_arg_str($a, 0, $g_workspace), _arg_str($a, 1, ""), _arg_int($a, 2, 0)));
+    });
+
+    WebView::bind_sync($w, "git_stage", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(Git::stage(_arg_str($a, 0, $g_workspace), _arg_str($a, 1, "")));
+    });
+
+    WebView::bind_sync($w, "git_unstage", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(Git::unstage(_arg_str($a, 0, $g_workspace), _arg_str($a, 1, "")));
+    });
+
+    WebView::bind_sync($w, "git_stage_all", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(Git::stage_all(_arg_str($a, 0, $g_workspace)));
+    });
+
+    WebView::bind_sync($w, "git_discard", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(Git::discard(_arg_str($a, 0, $g_workspace), _arg_str($a, 1, "")));
+    });
+
+    WebView::bind_sync($w, "git_commit", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(Git::commit(_arg_str($a, 0, $g_workspace), _arg_str($a, 1, "")));
+    });
+
+    WebView::bind_sync($w, "git_log", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(Git::log_recent(_arg_str($a, 0, $g_workspace), _arg_int($a, 1, 15)));
+    });
+
+    # Test Explorer RPCs
+    WebView::bind_sync($w, "test_discover", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(TestRunner::discover(_arg_str($a, 0, $g_workspace)));
+    });
+
+    WebView::bind_sync($w, "test_parse_tap", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(TestRunner::parse_tap(_arg_str($a, 0, "")));
+    });
+
+    WebView::bind($w, "test_run_file", func (str $id, str $req) void {
+        my scalar $a = _decode_args($req);
+        my str $fp = _arg_str($a, 0, "");
+        my scalar $prep = Compiler::prepare_build_cfg($fp, "auto", $g_strada_ui_dir, "debug");
+        if ($prep->{"ok"} != 1) {
+            WebView::return_result($w, $id, 0, JSON::encode($prep));
+            return;
+        }
+        my str $dir = "" . $prep->{"dir"};
+        my str $bin = "" . $prep->{"binary"};
+        my str $cli_cmd = "cd " . Compiler::shell_quote($dir) . " && " . Compiler::shell_quote($bin) . " </dev/null 2>&1";
+        _launch_async($w, $id, "" . $prep->{"cmd"}, $cli_cmd, $dir, $bin, "cli", 2);
+    });
+
+    # LLDB Source Debugger RPCs
+    WebView::bind_sync($w, "dbg_start", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        my scalar $bps = size($a) > 2 ? $a->[2] : [];
+        return JSON::encode(Debugger::start(_arg_str($a, 0, ""), _arg_str($a, 1, "auto"), $g_strada_ui_dir, $bps));
+    });
+
+    WebView::bind_sync($w, "dbg_step_over", func (str $req) str {
+        return JSON::encode(Debugger::step_over());
+    });
+
+    WebView::bind_sync($w, "dbg_step_into", func (str $req) str {
+        return JSON::encode(Debugger::step_into());
+    });
+
+    WebView::bind_sync($w, "dbg_step_out", func (str $req) str {
+        return JSON::encode(Debugger::step_out());
+    });
+
+    WebView::bind_sync($w, "dbg_continue", func (str $req) str {
+        return JSON::encode(Debugger::continue_run());
+    });
+
+    WebView::bind_sync($w, "dbg_eval", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(Debugger::eval_expr(_arg_str($a, 0, "")));
+    });
+
+    WebView::bind_sync($w, "dbg_cmd", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(Debugger::raw_command(_arg_str($a, 0, "")));
+    });
+
+    WebView::bind_sync($w, "dbg_bp_set", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(Debugger::set_breakpoint(_arg_str($a, 0, ""), _arg_int($a, 1, 0)));
+    });
+
+    WebView::bind_sync($w, "dbg_bp_remove", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(Debugger::remove_breakpoint(_arg_str($a, 0, ""), _arg_int($a, 1, 0)));
+    });
+
+    WebView::bind_sync($w, "dbg_stop", func (str $req) str {
+        return JSON::encode(Debugger::stop());
     });
 
     WebView::bind_sync($w, "code_build_ios", func (str $req) str {

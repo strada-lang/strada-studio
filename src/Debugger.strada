@@ -1,0 +1,589 @@
+package Debugger;
+version "1.0.0";
+
+use Compiler;
+use Workspace;
+
+__C__ {
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <errno.h>
+#include <signal.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <sys/select.h>
+
+static pid_t g_dbg_pid = -1;
+static int g_dbg_in_fd = -1;
+static int g_dbg_out_fd = -1;
+
+static void dbg_close_fds_c(void) {
+    if (g_dbg_in_fd >= 0) { close(g_dbg_in_fd); g_dbg_in_fd = -1; }
+    if (g_dbg_out_fd >= 0) { close(g_dbg_out_fd); g_dbg_out_fd = -1; }
+}
+
+static char *dbg_read_until_prompt_ex_c(int timeout_ms, int wait_stop) {
+    if (g_dbg_out_fd < 0) return strdup("");
+    size_t cap = 8192;
+    size_t len = 0;
+    char *buf = (char *)malloc(cap);
+    if (!buf) return strdup("");
+    buf[0] = '\0';
+
+    int elapsed = 0;
+    int stopped_seen = 0;
+    int post_stop_idle = 0;
+    const int slice_ms = 25;
+    const char *prompt = "(lldb) ";
+    const size_t plen = 7;
+
+    while (elapsed < timeout_ms) {
+        fd_set rfds;
+        FD_ZERO(&rfds);
+        FD_SET(g_dbg_out_fd, &rfds);
+        struct timeval tv;
+        tv.tv_sec = 0;
+        tv.tv_usec = slice_ms * 1000;
+        int rv = select(g_dbg_out_fd + 1, &rfds, NULL, NULL, &tv);
+        if (rv < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (rv == 0) {
+            elapsed += slice_ms;
+            if (stopped_seen) {
+                post_stop_idle += slice_ms;
+                if (post_stop_idle >= 75) break;
+                continue;
+            }
+            if (!wait_stop) {
+                if (len >= plen && memcmp(buf + len - plen, prompt, plen) == 0) break;
+                if (len >= 6 && memcmp(buf + len - 6, "(lldb)", 6) == 0) break;
+            } else {
+                if (strstr(buf, "exited with status") != NULL || strstr(buf, "exited abnormally") != NULL ||
+                    strstr(buf, "error:") != NULL) {
+                    break;
+                }
+            }
+            continue;
+        }
+        char tmp[2048];
+        ssize_t n = read(g_dbg_out_fd, tmp, sizeof(tmp));
+        if (n <= 0) {
+            if (n < 0 && errno == EINTR) continue;
+            break;
+        }
+        if (len + (size_t)n + 1 > cap) {
+            cap = (len + (size_t)n + 1024) * 2;
+            char *nb = (char *)realloc(buf, cap);
+            if (!nb) break;
+            buf = nb;
+        }
+        memcpy(buf + len, tmp, (size_t)n);
+        len += (size_t)n;
+        buf[len] = '\0';
+        post_stop_idle = 0;
+
+        if (!wait_stop) {
+            if (len >= plen && memcmp(buf + len - plen, prompt, plen) == 0) {
+                break;
+            }
+        } else {
+            if (strstr(buf, "stopped") != NULL) {
+                stopped_seen = 1;
+                if (strstr(buf, "frame #") != NULL &&
+                    ((len >= plen && memcmp(buf + len - plen, prompt, plen) == 0) ||
+                     strstr(buf, "stop reason") != NULL)) {
+                    /* Allow a tiny drain or exit immediately if trailing prompt arrived */
+                    if (len >= plen && memcmp(buf + len - plen, prompt, plen) == 0) break;
+                }
+            } else if (strstr(buf, "exited with status") != NULL || strstr(buf, "exited abnormally") != NULL) {
+                if (len >= plen && memcmp(buf + len - plen, prompt, plen) == 0) break;
+                stopped_seen = 1;
+            }
+        }
+    }
+    return buf;
+}
+
+static char *dbg_read_until_prompt_c(int timeout_ms) {
+    return dbg_read_until_prompt_ex_c(timeout_ms, 0);
+}
+
+static void dbg_stop_c(void) {
+    if (g_dbg_in_fd >= 0) {
+        const char *q = "process kill\nquit\n";
+        (void)write(g_dbg_in_fd, q, strlen(q));
+    }
+    dbg_close_fds_c();
+    if (g_dbg_pid > 1) {
+        kill(g_dbg_pid, SIGTERM);
+        int st = 0;
+        int waited = 0;
+        while (waited < 200) {
+            pid_t r = waitpid(g_dbg_pid, &st, WNOHANG);
+            if (r != 0) { g_dbg_pid = -1; return; }
+            usleep(20000);
+            waited += 20;
+        }
+        kill(g_dbg_pid, SIGKILL);
+        waitpid(g_dbg_pid, &st, 0);
+        g_dbg_pid = -1;
+    }
+}
+
+static int dbg_start_c(const char *bin, const char *cwd, char **init_out) {
+    dbg_stop_c();
+    if (!bin || !bin[0]) {
+        *init_out = strdup("Missing binary path");
+        return 0;
+    }
+    int p_in[2];
+    int p_out[2];
+    if (pipe(p_in) != 0) {
+        *init_out = strdup("pipe() failed");
+        return 0;
+    }
+    if (pipe(p_out) != 0) {
+        close(p_in[0]); close(p_in[1]);
+        *init_out = strdup("pipe() failed");
+        return 0;
+    }
+
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(p_in[0]); close(p_in[1]);
+        close(p_out[0]); close(p_out[1]);
+        *init_out = strdup("fork() failed");
+        return 0;
+    }
+    if (pid == 0) {
+        close(p_in[1]);
+        close(p_out[0]);
+        dup2(p_in[0], STDIN_FILENO);
+        dup2(p_out[1], STDOUT_FILENO);
+        dup2(p_out[1], STDERR_FILENO);
+        close(p_in[0]);
+        close(p_out[1]);
+        if (cwd && cwd[0]) {
+            if (chdir(cwd) != 0) { /* ignore */ }
+        }
+        long sc_max = sysconf(_SC_OPEN_MAX);
+        int maxfd = (sc_max > 3 && sc_max <= 1024) ? (int)sc_max : 1024;
+        for (int fd = 3; fd < maxfd; fd++) close(fd);
+        char *argv[4];
+        argv[0] = (char *)"lldb";
+        argv[1] = (char *)"--no-lldbinit";
+        argv[2] = (char *)bin;
+        argv[3] = NULL;
+        execvp("lldb", argv);
+        _exit(127);
+    }
+
+    close(p_in[0]);
+    close(p_out[1]);
+    g_dbg_pid = pid;
+    g_dbg_in_fd = p_in[1];
+    g_dbg_out_fd = p_out[0];
+
+    char *banner = dbg_read_until_prompt_c(5000);
+    const char *ac = "settings set auto-confirm true\n";
+    (void)write(g_dbg_in_fd, ac, strlen(ac));
+    char *ac_out = dbg_read_until_prompt_c(3000);
+    size_t bl = strlen(banner);
+    size_t al = strlen(ac_out);
+    char *comb = (char *)malloc(bl + al + 1);
+    if (comb) {
+        memcpy(comb, banner, bl);
+        memcpy(comb + bl, ac_out, al + 1);
+        free(banner);
+        free(ac_out);
+        *init_out = comb;
+    } else {
+        free(ac_out);
+        *init_out = banner;
+    }
+    return 1;
+}
+
+static char *dbg_send_c(const char *cmd, int timeout_ms) {
+    if (g_dbg_pid <= 1 || g_dbg_in_fd < 0) {
+        return strdup("Debugger is not running.");
+    }
+    /* Drain any leftover async output before issuing the new command */
+    while (g_dbg_out_fd >= 0) {
+        fd_set rfds;
+        FD_ZERO(&rfds);
+        FD_SET(g_dbg_out_fd, &rfds);
+        struct timeval ztv;
+        ztv.tv_sec = 0;
+        ztv.tv_usec = 0;
+        if (select(g_dbg_out_fd + 1, &rfds, NULL, NULL, &ztv) <= 0) break;
+        char drain[1024];
+        if (read(g_dbg_out_fd, drain, sizeof(drain)) <= 0) break;
+    }
+    size_t len = cmd ? strlen(cmd) : 0;
+    char *line = (char *)malloc(len + 2);
+    if (!line) return strdup("");
+    if (len > 0) memcpy(line, cmd, len);
+    line[len] = '\n';
+    line[len + 1] = '\0';
+    ssize_t w = 0;
+    while (w < (ssize_t)(len + 1)) {
+        ssize_t n = write(g_dbg_in_fd, line + w, (len + 1) - (size_t)w);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        w += n;
+    }
+    free(line);
+    int wait_stop = 0;
+    if (cmd && (strcmp(cmd, "run") == 0 || strcmp(cmd, "next") == 0 ||
+                strcmp(cmd, "step") == 0 || strcmp(cmd, "finish") == 0 ||
+                strcmp(cmd, "continue") == 0 || strncmp(cmd, "process launch", 14) == 0)) {
+        wait_stop = 1;
+    }
+    return dbg_read_until_prompt_ex_c(timeout_ms, wait_stop);
+}
+}
+
+func is_active() int {
+    my int $a = 0;
+    __C__ {
+        if (g_dbg_pid > 1) {
+            int st = 0;
+            if (waitpid(g_dbg_pid, &st, WNOHANG) == 0) {
+                a = strada_new_int(1);
+            } else {
+                dbg_close_fds_c();
+                g_dbg_pid = -1;
+            }
+        }
+    }
+    return $a;
+}
+
+func _send(str $cmd, int $timeout_ms) str {
+    my str $out = "";
+    __C__ {
+        char *c = strada_to_str(cmd);
+        int tm = (int)strada_to_int(timeout_ms);
+        if (tm <= 0) tm = 4000;
+        char *res = dbg_send_c(c, tm);
+        free(c);
+        strada_decref(out);
+        out = strada_new_str(res ? res : "");
+        free(res);
+    }
+    return $out;
+}
+
+func _strada_runtime_dir() str {
+    my scalar $r = Compiler::run_cmd_capture(Compiler::shell_quote(Compiler::strada_bin()) . " --embed-ldflags </dev/null 2>&1");
+    my str $out = trim("" . $r->{"output"});
+    my array @parts = split(/\s+/, $out);
+    if (size(@parts) > 0) {
+        my str $first = $parts[0];
+        if (index($first, ".o") >= 0 || index($first, ".a") >= 0) {
+            my str $dir = "" . (core::dirname($first) // "");
+            if (core::is_file($dir . "/strada_runtime.h") == 1) {
+                return $dir;
+            }
+        }
+    }
+    if (core::is_file("/usr/local/lib/strada/runtime/strada_runtime.h") == 1) {
+        return "/usr/local/lib/strada/runtime";
+    }
+    return "/Users/mflickin/build/strada-lang/runtime";
+}
+
+func build_debug_binary(str $file_path, str $engine_in, str $strada_ui_dir) scalar {
+    if (core::is_file($file_path) != 1) {
+        return { "ok" => 0, "output" => "File not found: " . $file_path, "binary" => "" };
+    }
+    my str $content = "" . (core::slurp($file_path) // "");
+    my str $engine = length($engine_in) > 0 && $engine_in ne "auto"
+                     ? $engine_in
+                     : Compiler::detect_engine($file_path, $content);
+
+    my str $dir = "" . core::dirname($file_path);
+    my str $base = "" . core::basename($file_path);
+    my str $stem = ($base =~ /^(.+)\.strada$/) ? $1 : $base;
+    my str $bin = Workspace::join_path($dir, $stem);
+    my str $cfile = Workspace::join_path($dir, $stem . ".c");
+    my str $objfile = Workspace::join_path($dir, $stem . ".o");
+    my str $strada = Compiler::shell_quote(Compiler::strada_bin());
+    my str $rt_dir = Debugger::_strada_runtime_dir();
+
+    # Check if local sibling .strada modules exist for `use Module;`
+    my str $extra_objs = "";
+    my str $prep_cmd = "";
+    my array @clines = split("\n", $content);
+    foreach my str $ln (@clines) {
+        if ($ln =~ /^\s*use\s+([A-Za-z_][A-Za-z0-9_]*)\s*;/) {
+            my str $mod = $1;
+            my str $mod_p = Workspace::join_path($dir, $mod . ".strada");
+            if (core::is_file($mod_p) == 1) {
+                my str $mod_o = Workspace::join_path($dir, $mod . ".o");
+                $prep_cmd = $prep_cmd . " && " . $strada . " -g --object " . Compiler::shell_quote($mod_p) . " -o " . Compiler::shell_quote($mod_o);
+                $extra_objs = $extra_objs . " " . Compiler::shell_quote($mod_o);
+            }
+        }
+    }
+
+    my str $eng_cflags = "";
+    my str $eng_ldflags = "";
+    my int $mac = Compiler::is_macos();
+    if ($engine eq "libui") {
+        my str $inc = Compiler::shell_quote($strada_ui_dir . "/libui/vendor/libui-ng");
+        my str $liba = Compiler::shell_quote($strada_ui_dir . "/libui/vendor/libui-ng/build/meson-out/libui.a");
+        $eng_cflags = "-I" . $inc;
+        $eng_ldflags = $mac
+            ? ($liba . " -Wl,-framework,Foundation -Wl,-framework,AppKit -lobjc")
+            : ($liba . " $(pkg-config --libs gtk+-3.0) -lm -ldl");
+    } elsif ($engine eq "gtk4") {
+        $eng_cflags = "$(pkg-config --cflags gtk4)";
+        $eng_ldflags = "$(pkg-config --libs gtk4 | sed -E 's/-framework[[:space:]]+([^[:space:]]+)/-Wl,-framework,\\1/g')";
+    } elsif ($engine eq "webview") {
+        my str $inc = Compiler::shell_quote($strada_ui_dir . "/webview/vendor/webview/core/include");
+        my str $liba = Compiler::shell_quote($strada_ui_dir . "/webview/build/libwebview.a");
+        $eng_cflags = "-DWEBVIEW_STATIC -I" . $inc;
+        $eng_ldflags = $mac
+            ? ($liba . " -Wl,-framework,WebKit -Wl,-framework,Cocoa -lc++ -ldl")
+            : ($liba . " $(pkg-config --libs gtk4 webkitgtk-6.0 2>/dev/null || pkg-config --libs gtk+-3.0 webkit2gtk-4.1) -lstdc++ -ldl");
+    }
+
+    my str $emit_c = "cd " . Compiler::shell_quote($dir) . " && " . $strada .
+                     " -c -g -O0 " . $eng_cflags . " " . Compiler::shell_quote($file_path) .
+                     " -o " . Compiler::shell_quote($bin) . $prep_cmd . " </dev/null 2>&1";
+    my scalar $r1 = Compiler::run_cmd_capture($emit_c);
+    if ($r1->{"code"} != 0 || core::is_file($cfile) != 1) {
+        return {
+            "ok"     => 0,
+            "engine" => $engine,
+            "binary" => $bin,
+            "output" => $r1->{"output"}
+        };
+    }
+
+    my str $embed_flags = trim("" . Compiler::run_cmd_capture(Compiler::shell_quote(Compiler::strada_bin()) . " --embed-ldflags </dev/null 2>&1")->{"output"});
+    my str $obj_cmd = "cd " . Compiler::shell_quote($dir) . " && cc -g -O0 -I" . Compiler::shell_quote($rt_dir) . " " .
+                      $eng_cflags . " -c " . Compiler::shell_quote($cfile) . " -o " . Compiler::shell_quote($objfile) . " </dev/null 2>&1";
+    my scalar $r2 = Compiler::run_cmd_capture($obj_cmd);
+    if ($r2->{"code"} != 0) {
+        return {
+            "ok"     => 0,
+            "engine" => $engine,
+            "binary" => $bin,
+            "dir"    => $dir,
+            "output" => $r1->{"output"} . $r2->{"output"}
+        };
+    }
+    my str $link_cmd = "cd " . Compiler::shell_quote($dir) . " && cc -g -O0 " .
+                       Compiler::shell_quote($objfile) . $extra_objs . " -o " . Compiler::shell_quote($bin) . " " .
+                       $embed_flags . " " . $eng_ldflags . " </dev/null 2>&1";
+    my scalar $r3 = Compiler::run_cmd_capture($link_cmd);
+    if ($r3->{"code"} == 0 && $mac == 1) {
+        Compiler::run_cmd_capture("dsymutil " . Compiler::shell_quote($bin) . " >/dev/null 2>&1 </dev/null");
+    }
+
+    return {
+        "ok"     => ($r3->{"code"} == 0 ? 1 : 0),
+        "engine" => $engine,
+        "binary" => $bin,
+        "dir"    => $dir,
+        "output" => $r1->{"output"} . $r2->{"output"} . $r3->{"output"}
+    };
+}
+
+func _parse_stop_state(str $bt_out, str $vars_out, str $raw_out) scalar {
+    my array @frames = ();
+    my str $cur_file = "";
+    my int $cur_line = 0;
+
+    my array @blines = split("\n", $bt_out);
+    foreach my str $ln (@blines) {
+        if ($ln =~ /frame\s+#(\d+):.*?`([^\s(]+).*?\bat\s+([^\s:]+):(\d+)/) {
+            my int $idx = int($1);
+            my str $fn = $2;
+            my str $fl = $3;
+            my int $lno = int($4);
+            push(@frames, { "index" => $idx, "func" => $fn, "file" => $fl, "line" => $lno });
+            if (length($cur_file) == 0 && index($fl, ".strada") >= 0) {
+                $cur_file = $fl;
+                $cur_line = $lno;
+            } elsif (length($cur_file) == 0) {
+                $cur_file = $fl;
+                $cur_line = $lno;
+            }
+        } elsif ($ln =~ /frame\s+#(\d+):.*?`([^\s(]+)/) {
+            push(@frames, { "index" => int($1), "func" => $2, "file" => "", "line" => 0 });
+        }
+    }
+
+    my array @locals = ();
+    my array @vlines = split("\n", $vars_out);
+    foreach my str $vl (@vlines) {
+        if ($vl =~ /^\(([^)]+)\)\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+)$/) {
+            my str $tp = trim($1);
+            my str $nm = trim($2);
+            my str $val = trim($3);
+            if (index($nm, "__") == 0) { next; }
+            if ($nm eq "_argc" || $nm eq "_argv") { next; }
+            push(@locals, { "type" => $tp, "name" => $nm, "value" => $val });
+        }
+    }
+
+    my int $exited = 0;
+    if (index($raw_out, "exited with status") >= 0 || index($raw_out, "no running process") >= 0) {
+        $exited = 1;
+    }
+
+    return {
+        "ok"     => 1,
+        "active" => ($exited ? 0 : 1),
+        "exited" => $exited,
+        "file"   => $cur_file,
+        "line"   => $cur_line,
+        "frames" => \@frames,
+        "locals" => \@locals,
+        "output" => $raw_out
+    };
+}
+
+func _inspect_current(str $step_out) scalar {
+    if (index($step_out, "exited with status") >= 0) {
+        Debugger::stop();
+        return {
+            "ok"     => 1,
+            "active" => 0,
+            "exited" => 1,
+            "file"   => "",
+            "line"   => 0,
+            "frames" => [],
+            "locals" => [],
+            "output" => $step_out
+        };
+    }
+    my str $bt = Debugger::_send("bt", 2500);
+    my str $vars = Debugger::_send("frame variable", 2500);
+    return Debugger::_parse_stop_state($bt, $vars, $step_out);
+}
+
+func start(str $file_path, str $engine_in, str $strada_ui_dir, scalar $breakpoints) scalar {
+    my scalar $bres = Debugger::build_debug_binary($file_path, $engine_in, $strada_ui_dir);
+    if ($bres->{"ok"} != 1) {
+        return {
+            "ok"     => 0,
+            "active" => 0,
+            "exited" => 0,
+            "output" => "Debug build failed:\n" . $bres->{"output"},
+            "frames" => [],
+            "locals" => []
+        };
+    }
+
+    my str $bin = "" . $bres->{"binary"};
+    my str $dir = "" . $bres->{"dir"};
+    my int $started = 0;
+    my str $init_out = "";
+    __C__ {
+        char *b = strada_to_str(bin);
+        char *d = strada_to_str(dir);
+        char *iout = NULL;
+        int ok = dbg_start_c(b, d, &iout);
+        free(b); free(d);
+        started = strada_new_int(ok);
+        strada_decref(init_out);
+        init_out = strada_new_str(iout ? iout : "");
+        free(iout);
+    }
+    if ($started != 1) {
+        return { "ok" => 0, "active" => 0, "output" => $init_out, "frames" => [], "locals" => [] };
+    }
+
+    my int $bp_count = 0;
+    if (defined($breakpoints) && ref($breakpoints) eq "ARRAY") {
+        my int $n = size($breakpoints);
+        for (my int $i = 0; $i < $n; $i = $i + 1) {
+            my scalar $bp = $breakpoints->[$i];
+            if (defined($bp) && ref($bp) eq "HASH") {
+                my str $bf = "" . ($bp->{"file"} // core::basename($file_path));
+                my int $bl = int($bp->{"line"} // 0);
+                if ($bl > 0) {
+                    $init_out = $init_out . Debugger::_send("breakpoint set --file " . core::basename($bf) . " --line " . $bl, 2500);
+                    $bp_count = $bp_count + 1;
+                }
+            }
+        }
+    }
+    if ($bp_count == 0) {
+        $init_out = $init_out . Debugger::_send("breakpoint set --name main", 2500);
+    }
+
+    Debugger::_send("settings set target.input-path /dev/null", 2500);
+    my str $run_out = Debugger::_send("run", 8000);
+    return Debugger::_inspect_current($bres->{"output"} . "\n" . $run_out);
+}
+
+func step_over() scalar {
+    if (Debugger::is_active() != 1) { return { "ok" => 0, "active" => 0, "output" => "Not debugging" }; }
+    return Debugger::_inspect_current(Debugger::_send("next", 5000));
+}
+
+func step_into() scalar {
+    if (Debugger::is_active() != 1) { return { "ok" => 0, "active" => 0, "output" => "Not debugging" }; }
+    return Debugger::_inspect_current(Debugger::_send("step", 5000));
+}
+
+func step_out() scalar {
+    if (Debugger::is_active() != 1) { return { "ok" => 0, "active" => 0, "output" => "Not debugging" }; }
+    return Debugger::_inspect_current(Debugger::_send("finish", 5000));
+}
+
+func continue_run() scalar {
+    if (Debugger::is_active() != 1) { return { "ok" => 0, "active" => 0, "output" => "Not debugging" }; }
+    return Debugger::_inspect_current(Debugger::_send("continue", 8000));
+}
+
+func set_breakpoint(str $file, int $line) scalar {
+    if (Debugger::is_active() != 1) { return { "ok" => 1, "deferred" => 1 }; }
+    my str $out = Debugger::_send("breakpoint set --file " . core::basename($file) . " --line " . $line, 2500);
+    return { "ok" => 1, "output" => $out };
+}
+
+func remove_breakpoint(str $file, int $line) scalar {
+    if (Debugger::is_active() != 1) { return { "ok" => 1 }; }
+    my str $out = Debugger::_send("breakpoint clear --file " . core::basename($file) . " --line " . $line, 2500);
+    return { "ok" => 1, "output" => $out };
+}
+
+func eval_expr(str $expr) scalar {
+    if (Debugger::is_active() != 1) { return { "ok" => 0, "output" => "(not debugging)" }; }
+    my str $t = trim($expr);
+    if (substr($t, 0, 1) eq "\$" || substr($t, 0, 1) eq "@" || substr($t, 0, 1) eq "%") {
+        $t = substr($t, 1, length($t) - 1);
+    }
+    my str $out = Debugger::_send("frame variable " . $t, 2500);
+    if (index($out, "no variable named") >= 0 || index($out, "error:") >= 0) {
+        $out = Debugger::_send("p " . $t, 2500);
+    }
+    return { "ok" => 1, "expr" => $expr, "output" => trim($out) };
+}
+
+func raw_command(str $cmd) scalar {
+    if (Debugger::is_active() != 1) { return { "ok" => 0, "output" => "Debugger is not active." }; }
+    my str $out = Debugger::_send($cmd, 4000);
+    return { "ok" => 1, "output" => $out };
+}
+
+func stop() scalar {
+    __C__ {
+        dbg_stop_c();
+    }
+    return { "ok" => 1, "active" => 0 };
+}

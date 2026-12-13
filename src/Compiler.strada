@@ -104,6 +104,102 @@ func spawn_detached(str $dir, str $bin, str $log_path) int {
     return $pid;
 }
 
+func process_is_alive(int $pid) int {
+    my int $alive = 0;
+    __C__ {
+        int p = (int)strada_to_int(pid);
+        if (p > 1 && kill(p, 0) == 0) {
+            alive = strada_new_int(1);
+        }
+    }
+    return $alive;
+}
+
+func process_stop(int $pid) int {
+    my int $stopped = 0;
+    __C__ {
+        int p = (int)strada_to_int(pid);
+        if (p > 1) {
+            if (kill(p, SIGTERM) == 0) {
+                for (int i = 0; i < 10; i++) {
+                    usleep(20000);
+                    if (kill(p, 0) != 0) {
+                        stopped = strada_new_int(1);
+                        break;
+                    }
+                }
+                if (kill(p, 0) == 0) {
+                    kill(p, SIGKILL);
+                    usleep(20000);
+                    stopped = strada_new_int(kill(p, 0) != 0 ? 1 : 0);
+                }
+            } else if (errno == ESRCH) {
+                stopped = strada_new_int(1);
+            }
+        }
+    }
+    return $stopped;
+}
+
+func read_log_tail(str $log_path, int $offset) scalar {
+    my int $ok = 0;
+    my str $chunk = "";
+    my int $next_off = 0;
+    __C__ {
+        char *lp = strada_to_str(log_path);
+        long off = (long)strada_to_int(offset);
+        if (off < 0) off = 0;
+        FILE *fp = (lp && lp[0]) ? fopen(lp, "rb") : NULL;
+        free(lp);
+        if (fp) {
+            ok = strada_new_int(1);
+            if (fseek(fp, 0, SEEK_END) == 0) {
+                long fsz = ftell(fp);
+                if (fsz < 0) fsz = 0;
+                if (off > fsz) off = 0;
+                if (fsz > off) {
+                    long to_read = fsz - off;
+                    if (to_read > 65536) to_read = 65536;
+                    if (fseek(fp, off, SEEK_SET) == 0) {
+                        char *buf = (char *)malloc((size_t)to_read + 1);
+                        if (buf) {
+                            size_t got = fread(buf, 1, (size_t)to_read, fp);
+                            buf[got] = '\0';
+                            strada_decref(chunk);
+                            chunk = strada_new_str_len(buf, got);
+                            free(buf);
+                            off += (long)got;
+                        }
+                    }
+                }
+                next_off = strada_new_int((int64_t)off);
+            }
+            fclose(fp);
+        }
+    }
+    return { "ok" => $ok, "chunk" => $chunk, "next_offset" => $next_off };
+}
+
+func parse_profile_output(str $raw) scalar {
+    my array @rows = ();
+    my str $summary = "";
+    my array @lines = split("\n", $raw);
+    foreach my str $ln (@lines) {
+        if ($ln =~ /^\s*║\s*([0-9.]+%)\s+([0-9.]+)\s+([0-9.]+)\s+(\d+)\s+([^\s║]+)/) {
+            push(@rows, {
+                "pct"     => $1,
+                "self_s"  => $2,
+                "total_s" => $3,
+                "calls"   => int($4),
+                "func"    => $5
+            });
+        } elsif ($ln =~ /Total:\s*(.+?)\s*║/) {
+            $summary = trim($1);
+        }
+    }
+    return { "ok" => 1, "rows" => \@rows, "summary" => $summary };
+}
+
 func shell_quote(str $s) str {
     my str $esc = replace_all($s, "'", "'\\''");
     return "'" . $esc . "'";
@@ -287,7 +383,7 @@ func _find_mobile_root(str $file_path) str {
     return "";
 }
 
-func prepare_build(str $file_path, str $engine_in, str $strada_ui_dir) scalar {
+func prepare_build_cfg(str $file_path, str $engine_in, str $strada_ui_dir, str $config_in) scalar {
     if (core::is_file($file_path) != 1) {
         return {
             "ok"     => 0,
@@ -296,13 +392,24 @@ func prepare_build(str $file_path, str $engine_in, str $strada_ui_dir) scalar {
             "binary" => "",
             "engine" => "",
             "dir"    => "",
-            "cmd"    => ""
+            "cmd"    => "",
+            "config" => $config_in
         };
     }
     my str $content = "" . (core::slurp($file_path) // "");
     my str $engine = length($engine_in) > 0 && $engine_in ne "auto"
                      ? $engine_in
                      : Compiler::detect_engine($file_path, $content);
+
+    my str $cfg = lc(trim($config_in));
+    my str $cflags = "-g -O0 -w";
+    if ($cfg eq "release") {
+        $cflags = "-O2";
+    } elsif ($cfg eq "profile") {
+        $cflags = "-p -O1";
+    } else {
+        $cfg = "debug";
+    }
 
     my str $dir = core::dirname($file_path);
     my str $bin = Compiler::_output_bin_path($file_path);
@@ -326,10 +433,10 @@ func prepare_build(str $file_path, str $engine_in, str $strada_ui_dir) scalar {
             ? $liba . " -Wl,-framework,Foundation -Wl,-framework,AppKit -lobjc"
             : $liba . " $(pkg-config --libs gtk+-3.0) -lm -ldl";
         $cmd = "cd " . Compiler::shell_quote($dir) . " && " . $strada .
-               " -I" . $inc . " " . $qfile . " -o " . $qbin . " " . $ldflags . " </dev/null 2>&1";
+               " " . $cflags . " -I" . $inc . " " . $qfile . " -o " . $qbin . " " . $ldflags . " </dev/null 2>&1";
     } elsif ($engine eq "gtk4") {
         $cmd = "cd " . Compiler::shell_quote($dir) . " && " . $strada .
-               " $(pkg-config --cflags gtk4) " . $qfile . " -o " . $qbin .
+               " " . $cflags . " $(pkg-config --cflags gtk4) " . $qfile . " -o " . $qbin .
                " $(pkg-config --libs gtk4 | sed -E 's/-framework[[:space:]]+([^[:space:]]+)/-Wl,-framework,\\1/g') </dev/null 2>&1";
     } elsif ($engine eq "webview") {
         my str $inc = Compiler::shell_quote($strada_ui_dir . "/webview/vendor/webview/core/include");
@@ -338,10 +445,10 @@ func prepare_build(str $file_path, str $engine_in, str $strada_ui_dir) scalar {
             ? $liba . " -Wl,-framework,WebKit -Wl,-framework,Cocoa -lc++ -ldl"
             : $liba . " $(pkg-config --libs gtk4 webkitgtk-6.0 2>/dev/null || pkg-config --libs gtk+-3.0 webkit2gtk-4.1) -lstdc++ -ldl";
         $cmd = "cd " . Compiler::shell_quote($dir) . " && " . $strada .
-               " -DWEBVIEW_STATIC -I" . $inc . " " . $qfile . " -o " . $qbin . " " . $ldflags . " </dev/null 2>&1";
+               " " . $cflags . " -DWEBVIEW_STATIC -I" . $inc . " " . $qfile . " -o " . $qbin . " " . $ldflags . " </dev/null 2>&1";
     } else {
         $cmd = "cd " . Compiler::shell_quote($dir) . " && " . $strada .
-               " " . $qfile . " -o " . $qbin . " </dev/null 2>&1";
+               " " . $cflags . " " . $qfile . " -o " . $qbin . " </dev/null 2>&1";
     }
 
     return {
@@ -349,8 +456,13 @@ func prepare_build(str $file_path, str $engine_in, str $strada_ui_dir) scalar {
         "engine" => $engine,
         "dir"    => $dir,
         "binary" => $bin,
-        "cmd"    => $cmd
+        "cmd"    => $cmd,
+        "config" => $cfg
     };
+}
+
+func prepare_build(str $file_path, str $engine_in, str $strada_ui_dir) scalar {
+    return Compiler::prepare_build_cfg($file_path, $engine_in, $strada_ui_dir, "debug");
 }
 
 func build_file(str $file_path, str $engine_in, str $strada_ui_dir) scalar {
