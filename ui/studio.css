@@ -353,9 +353,32 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
 
 /* ---------------- Code Editor ---------------- */
 .code-stage {
-  flex: 1; display: grid; grid-template-columns: 52px 1fr;
+  flex: 1; display: flex; flex-direction: row;
   position: relative; min-height: 0; overflow: hidden; background: var(--bg);
 }
+.editor-primary {
+  flex: 1; display: grid; grid-template-columns: 52px 1fr 76px;
+  min-width: 0; min-height: 0; position: relative; overflow: hidden;
+}
+.editor-primary.no-minimap { grid-template-columns: 52px 1fr; }
+.editor-minimap {
+  width: 76px; height: 100%; border-left: 1px solid var(--border);
+  background: var(--bg-elevated); cursor: pointer;
+}
+.split-pane {
+  flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0;
+  border-left: 2px solid var(--border-strong); background: var(--bg);
+}
+.split-hdr {
+  display: flex; align-items: center; gap: 6px; padding: 3px 8px;
+  background: var(--surface); border-bottom: 1px solid var(--border); flex-shrink: 0;
+}
+.split-body {
+  flex: 1; display: grid; grid-template-columns: 52px 1fr;
+  min-width: 0; min-height: 0; position: relative; overflow: hidden;
+}
+.tok-occ { background: rgba(102, 153, 255, 0.22); border-radius: 2px; box-shadow: inset 0 0 0 1px rgba(102, 153, 255, 0.38); }
+.gutter-bm { color: var(--accent); font-size: 9px; margin-right: 2px; }
 
 .gutter {
   background: var(--gutter-bg); border-right: 1px solid var(--border);
@@ -963,3 +986,50 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
 .prof-table { width: 100%; border-collapse: collapse; font-family: var(--font-mono); font-size: 12px; }
 .prof-table th, .prof-table td { text-align: left; padding: 5px 10px; border-bottom: 1px solid var(--border); }
 .prof-table th { color: var(--text-dim); font-size: 11px; text-transform: uppercase; background: var(--bg-elevated); }
+
+.git-branch-bar {
+  display: flex; align-items: center; gap: 6px; padding: 6px 10px;
+  border-bottom: 1px solid var(--border); background: var(--bg-elevated);
+}
+.out-link { color: var(--accent); text-decoration: underline; cursor: pointer; }
+.out-link:hover { color: var(--teal); }
+.task-tag {
+  display: inline-block; padding: 1px 6px; border-radius: 4px; font-family: var(--font-mono);
+  font-size: 10px; font-weight: 700; min-width: 48px; text-align: center;
+}
+.task-tag.TODO { background: rgba(59,130,246,0.18); color: var(--accent); }
+.task-tag.FIXME, .task-tag.BUG { background: rgba(239,68,68,0.18); color: var(--red); }
+.task-tag.HACK { background: rgba(245,158,11,0.18); color: var(--amber); }
+.task-tag.NOTE { background: rgba(75,225,192,0.16); color: var(--teal); }
+.make-task-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  padding: 3px 12px; font-family: var(--font-mono); font-size: 11.5px; cursor: pointer;
+}
+.make-task-row:hover { background: var(--surface-hover); }
+.tab-ctx-menu {
+  position: fixed; z-index: 60; min-width: 175px; padding: 4px;
+  background: var(--surface-2); border: 1px solid var(--border-strong);
+  border-radius: 7px; box-shadow: 0 12px 30px rgba(0,0,0,0.45);
+}
+.tab-ctx-item {
+  padding: 5px 10px; border-radius: 4px; font-size: 12px; color: var(--text); cursor: pointer;
+}
+.tab-ctx-item:hover { background: var(--accent-soft); }
+.tab-ctx-sep { border: 0; border-top: 1px solid var(--border); margin: 4px 0; }
+.shortcuts-grid {
+  display: grid; grid-template-columns: 1fr auto; gap: 6px 14px; overflow: auto;
+  max-height: 58vh; padding-right: 4px; font-size: 12px;
+}
+.sc-key {
+  font-family: var(--font-mono); font-size: 11px; padding: 2px 7px; border-radius: 4px;
+  background: var(--bg); border: 1px solid var(--border-strong); color: var(--teal); text-align: right;
+}
+.des-tb-search {
+  margin: 0 8px 6px 8px; padding: 4px 7px; border-radius: 5px;
+  border: 1px solid var(--border); background: var(--bg); font-size: 11.5px; outline: none;
+}
+.des-tb-cat {
+  grid-column: 1 / -1; font-size: 10px; font-weight: 700; text-transform: uppercase;
+  letter-spacing: 0.05em; color: var(--text-faint); padding: 4px 2px 2px 2px;
+}
+.w-node.drag-over { border-color: var(--teal) !important; box-shadow: 0 -2px 0 var(--teal); }

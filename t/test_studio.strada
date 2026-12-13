@@ -441,6 +441,64 @@ func main(int $argc, array @argv) int {
        Analyzer::hover_info("StradaGUI::run_app")->{"found"} == 1,
        "Analyzer::hover_info includes libui/gtk4 tables and StradaGUI");
 
+    /* 17. Visual Studio Parity Features: Git branches/blame, Tasks, Makefile, Immediate REPL, Launch Profiles, colSpan, Conditional BPs */
+    my str $vs_git = $tmp_ws . "/vs_git";
+    Workspace::create_dir($vs_git);
+    my scalar $gi_r = Git::init_repo($vs_git);
+    core::system("git -C " . Compiler::shell_quote($vs_git) . " config user.email test@example.com && git -C " . Compiler::shell_quote($vs_git) . " config user.name TestUser");
+    Workspace::write_file($vs_git . "/app.strada", "# TODO: wire handlers cleanly\nfunc main() int {\n    # FIXME: verify return code\n    return 0;\n}\n");
+    Workspace::write_file($vs_git . "/Makefile", "all: build\nbuild:\n\techo built\ntest:\n\techo ok\n");
+    Git::stage_all($vs_git);
+    Git::commit($vs_git, "Initial VS commit");
+
+    my scalar $vs_glog = Git::log_recent($vs_git, 5);
+    my str $chash = size($vs_glog->{"commits"}) > 0 ? ("" . $vs_glog->{"commits"}->[0]->{"hash"}) : "";
+    my scalar $gshow = Git::show_commit($vs_git, $chash);
+    my scalar $gblame = Git::blame($vs_git, "app.strada");
+    my scalar $gco = Git::checkout($vs_git, "feat/vs", 1);
+    my scalar $gbr = Git::branches($vs_git);
+    ok($gi_r->{"ok"} == 1 && $gbr->{"ok"} == 1 && $gbr->{"current"} eq "feat/vs" && size($gbr->{"branches"}) >= 2, "Git::branches & Git::checkout create/switch branches");
+    ok($gshow->{"ok"} == 1 && index($gshow->{"diff"}, "Initial VS commit") >= 0, "Git::show_commit inspects commit diff");
+    ok($gblame->{"ok"} == 1 && size($gblame->{"lines"}) >= 4 && $gblame->{"lines"}->[0]->{"author"} eq "TestUser", "Git::blame annotates file lines");
+
+    my scalar $tsks = Workspace::scan_tasks($vs_git);
+    my scalar $mks = Workspace::list_make_targets($vs_git);
+    ok($tsks->{"ok"} == 1 && size($tsks->{"tasks"}) == 2 && $tsks->{"tasks"}->[0]->{"tag"} eq "TODO", "Workspace::scan_tasks discovers TODO/FIXME annotations");
+    ok($mks->{"ok"} == 1 && $mks->{"has_makefile"} == 1 && size($mks->{"targets"}) == 3, "Workspace::list_make_targets parses Makefile targets");
+
+    my scalar $imm = Compiler::eval_immediate($vs_git, "say(6 * 7);", $ui_dir);
+    ok($imm->{"ok"} == 1 && index($imm->{"output"}, "42") >= 0, "Compiler::eval_immediate compiles and evaluates Strada code");
+
+    ProjectMeta::save($vs_git, {
+        "name" => "VsTest", "engine" => "cli", "main_file" => "app.strada",
+        "launch_args" => "--alpha --beta", "launch_env" => "MY_FLAG=1"
+    });
+    my scalar $vmeta = ProjectMeta::load($vs_git);
+    ok($vmeta->{"launch_args"} eq "--alpha --beta" && $vmeta->{"launch_env"} eq "MY_FLAG=1", "ProjectMeta preserves launch_args & launch_env");
+
+    my scalar $span_form = {
+        "name" => "SpanForm", "title" => "Span", "engine" => "libui", "layout" => "grid3",
+        "widgets" => [
+            { "id" => "lbl_w", "type" => "label", "text" => "Wide", "colSpan" => 2 },
+            { "id" => "btn_w", "type" => "button", "text" => "Ok", "colSpan" => 1 }
+        ]
+    };
+    my array @sp_engs = ("libui", "gtk4", "webview", "stradagui");
+    for (my int $si = 0; $si < size(@sp_engs); $si = $si + 1) {
+        my str $se = $sp_engs[$si];
+        $span_form->{"engine"} = $se;
+        my str $sc = FormCodeGen::generate($span_form, "", $ui_dir);
+        my scalar $schk = Compiler::check_code($vs_git . "/Span_" . $se . ".strada", $sc, $ui_dir);
+        ok($schk->{"ok"} == 1, "FormCodeGen colSpan layout (" . $se . ") passes strada --check");
+    }
+
+    my str $cond_src = $vs_git . "/cond_dbg.strada";
+    Workspace::write_file($cond_src, "func main(int \$argc, array \@argv) int {\n    my int \$i = 0;\n    while (\$i < 4) {\n        \$i = \$i + 1;\n    }\n    return 0;\n}\n");
+    Debugger::set_launch_args("--check");
+    my scalar $cdbg = Debugger::start($cond_src, "cli", $ui_dir, [{ "file" => "cond_dbg.strada", "line" => 4, "condition" => "i > 2" }]);
+    ok($cdbg->{"ok"} == 1 && int($cdbg->{"active"}) == 1, "Debugger::start accepts conditional breakpoints & launch_args");
+    Debugger::stop();
+
     core::system("rm -rf " . Compiler::shell_quote($tmp_ws));
     say("1.." . $g_tests);
     if ($g_fails > 0) {

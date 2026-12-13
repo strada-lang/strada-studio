@@ -3,23 +3,23 @@
   "use strict";
 
   const WIDGET_PALETTE = [
-    { type: "label",     icon: "Aa", label: "Label",      defaults: { text: "Label Text", style: "default" } },
-    { type: "button",    icon: "▣",  label: "Button",     defaults: { text: "Click Me", style: "primary", events: {} } },
-    { type: "entry",     icon: "⌨",  label: "Text Entry", defaults: { label: "Field", placeholder: "Enter text...", value: "" } },
-    { type: "password",  icon: "••", label: "Password",   defaults: { label: "Password", placeholder: "Secret...", value: "" } },
-    { type: "textarea",  icon: "¶",  label: "Multiline",  defaults: { label: "Notes", placeholder: "Write here...", value: "" } },
-    { type: "checkbox",  icon: "☑",  label: "Checkbox",   defaults: { text: "Enable option", checked: 1 } },
-    { type: "switch",    icon: "⊶",  label: "Switch",     defaults: { text: "Dark Mode", checked: 0 } },
-    { type: "slider",    icon: "⊶",  label: "Slider",     defaults: { label: "Value", min: 0, max: 100, value: 45 } },
-    { type: "spinbox",   icon: "±",  label: "Spinbox",    defaults: { label: "Count", min: 0, max: 100, value: 10 } },
-    { type: "progress",  icon: "▬",  label: "Progress",   defaults: { value: 65 } },
-    { type: "dropdown",  icon: "▾",  label: "Dropdown",   defaults: { label: "Choice", options: ["macOS", "Linux", "Windows"] } },
-    { type: "radio",     icon: "◉",  label: "Radio Group",defaults: { options: ["Option A", "Option B", "Option C"] } },
-    { type: "separator", icon: "―",  label: "Separator",  defaults: {} },
-    { type: "canvas",    icon: "◈",  label: "2D Canvas",  defaults: {} },
-    { type: "tabs",      icon: "▤",  label: "Tabs",       defaults: { tabs: ["General", "Details", "Settings"], tabContents: ["General content", "Details overview", "Settings panel"], events: {} } },
-    { type: "table",     icon: "⊞",  label: "Data Table", defaults: { label: "Items", columns: ["Name", "Role", "Status"], rows: [["Alice", "Engineer", "Active"], ["Bob", "Designer", "Review"], ["Carol", "Lead", "Active"]], editable: 0, events: {} } },
-    { type: "grid",      icon: "▦",  label: "Grid Panel", defaults: { label: "Grid", columns: 3, items: ["Cell 1", "Cell 2", "Cell 3", "Cell 4", "Cell 5", "Cell 6"], events: {} } }
+    { type: "label",     cat: "Display",    icon: "Aa", label: "Label",      defaults: { text: "Label Text", style: "default" } },
+    { type: "progress",  cat: "Display",    icon: "▬",  label: "Progress",   defaults: { value: 65 } },
+    { type: "separator", cat: "Display",    icon: "―",  label: "Separator",  defaults: {} },
+    { type: "canvas",    cat: "Display",    icon: "◈",  label: "2D Canvas",  defaults: {} },
+    { type: "button",    cat: "Inputs",     icon: "▣",  label: "Button",     defaults: { text: "Click Me", style: "primary", events: {} } },
+    { type: "entry",     cat: "Inputs",     icon: "⌨",  label: "Text Entry", defaults: { label: "Field", placeholder: "Enter text...", value: "" } },
+    { type: "password",  cat: "Inputs",     icon: "••", label: "Password",   defaults: { label: "Password", placeholder: "Secret...", value: "" } },
+    { type: "textarea",  cat: "Inputs",     icon: "¶",  label: "Multiline",  defaults: { label: "Notes", placeholder: "Write here...", value: "" } },
+    { type: "checkbox",  cat: "Inputs",     icon: "☑",  label: "Checkbox",   defaults: { text: "Enable option", checked: 1 } },
+    { type: "switch",    cat: "Inputs",     icon: "⊶",  label: "Switch",     defaults: { text: "Dark Mode", checked: 0 } },
+    { type: "slider",    cat: "Inputs",     icon: "⊶",  label: "Slider",     defaults: { label: "Value", min: 0, max: 100, value: 45 } },
+    { type: "spinbox",   cat: "Inputs",     icon: "±",  label: "Spinbox",    defaults: { label: "Count", min: 0, max: 100, value: 10 } },
+    { type: "dropdown",  cat: "Inputs",     icon: "▾",  label: "Dropdown",   defaults: { label: "Choice", options: ["macOS", "Linux", "Windows"] } },
+    { type: "radio",     cat: "Inputs",     icon: "◉",  label: "Radio Group",defaults: { options: ["Option A", "Option B", "Option C"] } },
+    { type: "tabs",      cat: "Containers", icon: "▤",  label: "Tabs",       defaults: { tabs: ["General", "Details", "Settings"], tabContents: ["General content", "Details overview", "Settings panel"], events: {} } },
+    { type: "table",     cat: "Containers", icon: "⊞",  label: "Data Table", defaults: { label: "Items", columns: ["Name", "Role", "Status"], rows: [["Alice", "Engineer", "Active"], ["Bob", "Designer", "Review"], ["Carol", "Lead", "Active"]], editable: 0, events: {} } },
+    { type: "grid",      cat: "Containers", icon: "▦",  label: "Grid Panel", defaults: { label: "Grid", columns: 3, items: ["Cell 1", "Cell 2", "Cell 3", "Cell 4", "Cell 5", "Cell 6"], events: {} } }
   ];
 
   const EVENT_SPECS = [
@@ -122,6 +122,8 @@
       this.showUiPreview = false;
       this.generatedCode = "";
       this.dragIndex = -1;
+      this._tbFilter = "";
+      this._previewTabIdx = {};
       this._restoringHistory = false;
       this.history = global.UndoHistory ? new global.UndoHistory(this.toJSON(), 0, 0) : null;
 
@@ -170,6 +172,36 @@
           if (this.hooks.onStatus) this.hooks.onStatus("Copied generated UI Strada code to clipboard.");
         }
       });
+
+      const tbSearch = document.getElementById("des-tb-search");
+      if (tbSearch) {
+        tbSearch.addEventListener("input", (e) => {
+          this._tbFilter = (e.target.value || "").trim().toLowerCase();
+          this._renderPalette();
+        });
+      }
+
+      const vp = document.getElementById("des-canvas-viewport");
+      if (vp) {
+        vp.tabIndex = 0;
+        vp.addEventListener("keydown", (ev) => {
+          const tag = ev.target && ev.target.tagName ? ev.target.tagName.toLowerCase() : "";
+          if (tag === "input" || tag === "textarea" || tag === "select") return;
+          if (this.inspectorMode !== "widget" || this.selectedIndex < 0) return;
+          const w = this.form.widgets[this.selectedIndex];
+          if (!w) return;
+          if (ev.key === "Delete" || ev.key === "Backspace") {
+            ev.preventDefault();
+            this.deleteWidget(this.selectedIndex);
+          } else if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === "d") {
+            ev.preventDefault();
+            this.duplicateWidget(this.selectedIndex);
+          } else if (ev.key === "Enter") {
+            ev.preventDefault();
+            this.openHandlerForWidget(w, defaultEventForType(w.type));
+          }
+        });
+      }
     }
 
     setUiPreview(show) {
@@ -237,7 +269,19 @@
     _renderPalette() {
       const grid = document.getElementById("des-toolbox-grid");
       grid.innerHTML = "";
+      const q = this._tbFilter || "";
+      let lastCat = "";
       WIDGET_PALETTE.forEach((item) => {
+        if (q && item.label.toLowerCase().indexOf(q) < 0 && item.type.toLowerCase().indexOf(q) < 0) {
+          return;
+        }
+        if (!q && item.cat && item.cat !== lastCat) {
+          const ch = document.createElement("div");
+          ch.className = "des-tb-cat";
+          ch.textContent = item.cat;
+          grid.appendChild(ch);
+          lastCat = item.cat;
+        }
         const btn = document.createElement("button");
         btn.className = "tool-item";
         btn.type = "button";
@@ -316,6 +360,21 @@
       this._changed();
     }
 
+    duplicateWidget(idx) {
+      if (idx < 0 || idx >= this.form.widgets.length) return;
+      const src = this.form.widgets[idx];
+      const clone = JSON.parse(JSON.stringify(src));
+      let n = 2;
+      let nid = (src.id || "widget") + "_" + n;
+      const used = new Set(this.form.widgets.map((w) => w.id));
+      while (used.has(nid)) { n++; nid = (src.id || "widget") + "_" + n; }
+      clone.id = nid;
+      this.form.widgets.splice(idx + 1, 0, clone);
+      this.selectedIndex = idx + 1;
+      this.inspectorMode = "widget";
+      this._changed();
+    }
+
     _changed() {
       if (this.history && !this._restoringHistory) {
         this.history.record(this.toJSON(), 0, 0, "form");
@@ -391,7 +450,11 @@
       const node = document.createElement("div");
       node.className = "w-node" + (this.inspectorMode === "widget" && idx === this.selectedIndex ? " selected" : "");
       node.draggable = true;
-      node.title = "Click to select · Double-click to edit handler in Full Strada Editor";
+      node.title = "Click to select · Double-click to edit handler · Drag to reorder";
+      const lay = this.form.layout || "vertical";
+      if ((lay === "grid2" || lay === "grid3") && !String(w.rowGroup || "").trim() && Number(w.colSpan) > 1) {
+        node.style.gridColumn = "span " + Math.min(lay === "grid3" ? 3 : 2, Math.max(1, parseInt(w.colSpan, 10) || 1));
+      }
 
       node.addEventListener("click", (ev) => {
         ev.stopPropagation();
@@ -407,10 +470,12 @@
         this.openHandlerForWidget(w, defaultEventForType(w.type));
       });
       node.addEventListener("dragstart", () => { this.dragIndex = idx; });
-      node.addEventListener("dragover", (ev) => ev.preventDefault());
+      node.addEventListener("dragover", (ev) => { ev.preventDefault(); node.classList.add("drag-over"); });
+      node.addEventListener("dragleave", () => node.classList.remove("drag-over"));
       node.addEventListener("drop", (ev) => {
         ev.preventDefault();
         ev.stopPropagation();
+        node.classList.remove("drag-over");
         const newType = ev.dataTransfer.getData("text/strada-widget");
         if (newType) {
           this.addWidget(newType);
@@ -441,6 +506,17 @@
 
       const body = document.createElement("div");
       body.innerHTML = this._renderWidgetMock(w);
+      if (w.type === "tabs") {
+        body.querySelectorAll(".mock-tab").forEach((tbEl) => {
+          tbEl.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            this._previewTabIdx[w.id] = parseInt(tbEl.dataset.ti, 10) || 0;
+            this.selectedIndex = idx;
+            this.inspectorMode = "widget";
+            this.render();
+          });
+        });
+      }
       const evs = collectWidgetEvents(w);
       const evKeys = Object.keys(evs);
       if (evKeys.length > 0) {
@@ -648,9 +724,10 @@
           const tlist = Array.isArray(w.tabs) ? w.tabs : String(w.tabs || "Tab 1,Tab 2").split(",").map((s) => s.trim()).filter(Boolean);
           const clist = Array.isArray(w.tabContents) ? w.tabContents : String(w.tabContents || "").split("\n");
           const first = tlist.length ? tlist : ["Tab 1"];
+          const selT = Math.min(first.length - 1, Math.max(0, Number(this._previewTabIdx[w.id]) || 0));
           return '<div class="mock-tabs"><div class="mock-tab-bar">' +
-            first.map((t, i) => '<div class="mock-tab' + (i === 0 ? " active" : "") + '">' + esc(t) + "</div>").join("") +
-            '</div><div class="mock-tab-body">' + esc(clist[0] || (first[0] + " page content")) + "</div></div>";
+            first.map((t, i) => '<div class="mock-tab' + (i === selT ? " active" : "") + '" data-ti="' + i + '">' + esc(t) + "</div>").join("") +
+            '</div><div class="mock-tab-body">' + esc(clist[selT] || (first[selT] + " page content")) + "</div></div>";
         }
         case "table": {
           const cols = Array.isArray(w.columns) ? w.columns : String(w.columns || "Name,Value").split(",").map((s) => s.trim()).filter(Boolean);
@@ -718,6 +795,15 @@
           '<div class="prop-row"><label>Horizontal Row Group (optional)</label><input id="wp-rg" placeholder="e.g. actions" value="' + esc(w.rowGroup || "") + '"></div>' +
           '<div class="prop-row" style="padding-bottom:5px;"><label><input id="wp-exp" type="checkbox"' + (w.expand ? " checked" : "") + "> Fill</label></div>" +
           "</div>";
+        if (layout === "grid2" || layout === "grid3") {
+          const maxSp = layout === "grid3" ? 3 : 2;
+          const sp = Math.min(maxSp, Math.max(1, parseInt(w.colSpan, 10) || 1));
+          html += '<div class="prop-row"><label>Grid Column Span</label><select id="wp-cspan">' +
+            '<option value="1"' + (sp === 1 ? " selected" : "") + ">1 Column</option>" +
+            '<option value="2"' + (sp === 2 ? " selected" : "") + ">2 Columns</option>" +
+            (maxSp >= 3 ? ('<option value="3"' + (sp === 3 ? " selected" : "") + ">3 Columns (Full Row)</option>") : "") +
+            "</select></div>";
+        }
         if (w.type === "label" || w.type === "button" || w.type === "checkbox" || w.type === "switch") {
           html += '<div class="prop-row"><label>Text</label><input id="wp-text" value="' + esc(w.text || "") + '"></div>';
         }
@@ -814,6 +900,8 @@
         bind("wp-rg", (e) => { w.rowGroup = e.target.value; this._changed(); });
         const expEl = document.getElementById("wp-exp");
         if (expEl) expEl.addEventListener("change", (e) => { w.expand = e.target.checked ? 1 : 0; this._changed(); });
+        const csEl = document.getElementById("wp-cspan");
+        if (csEl) csEl.addEventListener("change", (e) => { w.colSpan = parseInt(e.target.value, 10) || 1; this._changed(); });
         bind("wp-text", (e) => { w.text = e.target.value; this._changed(); });
         bind("wp-label", (e) => { w.label = e.target.value; this._changed(); });
         bind("wp-ph", (e) => { w.placeholder = e.target.value; this._changed(); });

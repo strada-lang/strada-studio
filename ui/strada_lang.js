@@ -52,7 +52,7 @@
     return '<span class="' + cls + '">' + escHtml(text) + "</span>";
   }
 
-  function highlightLine(line, state) {
+  function highlightLine(line, state, occWord) {
     let i = 0;
     const n = line.length;
     let out = "";
@@ -173,20 +173,23 @@
         if (m) {
           const word = m[0];
           const after = line[i + word.length];
+          const occ = (occWord && word === occWord) ? " tok-occ" : "";
           if (word.indexOf("::") >= 0) {
-            out += span("tok-ns", word);
+            out += span("tok-ns" + occ, word);
           } else if (KEYWORDS.has(word)) {
-            out += span("tok-kw", word);
+            out += span("tok-kw" + occ, word);
           } else if (STORAGE.has(word)) {
-            out += span("tok-storage", word);
+            out += span("tok-storage" + occ, word);
           } else if (TYPES.has(word)) {
-            out += span("tok-type", word);
+            out += span("tok-type" + occ, word);
           } else if (CONSTANTS.has(word)) {
-            out += span("tok-const", word);
+            out += span("tok-const" + occ, word);
           } else if (WORD_OPS.has(word)) {
-            out += span("tok-op", word);
+            out += span("tok-op" + occ, word);
           } else if (BUILTINS.has(word) || after === "(") {
-            out += span("tok-fn", word);
+            out += span("tok-fn" + occ, word);
+          } else if (occ) {
+            out += span("tok-occ", word);
           } else {
             out += escHtml(word);
           }
@@ -210,7 +213,7 @@
     return out;
   }
 
-  function highlightStrada(text, activeLine, diagMap, debugLine) {
+  function highlightStrada(text, activeLine, diagMap, debugLine, highlightWord) {
     const lines = text.split("\n");
     const state = { inComment: false, inPod: false };
     const html = new Array(lines.length);
@@ -226,7 +229,7 @@
       if (debugLine && ln === debugLine) cls += " debug-line";
       if (sev === "error") cls += " diag-err";
       else if (sev === "warning") cls += " diag-warn";
-      const rendered = highlightLine(lines[idx], state);
+      const rendered = highlightLine(lines[idx], state, highlightWord);
       html[idx] = '<span class="' + cls + '">' + (rendered || " ") + "</span>";
     }
     return html.join("");
@@ -334,11 +337,54 @@
     return null;
   }
 
+  function suggestQuickFixes(text, lineNum, diagMessage) {
+    const fixes = [];
+    const lines = String(text ?? "").split("\n");
+    const idx = Math.max(0, Math.min(lines.length - 1, (Number(lineNum) || 1) - 1));
+    const curLine = lines[idx] || "";
+    const trimmed = curLine.trim();
+    const msg = String(diagMessage || "");
+
+    if (trimmed.length > 0 && !/[;{},:(\\]$/.test(trimmed) && !trimmed.startsWith("#")) {
+      fixes.push({
+        title: "Insert missing ';' at end of line " + (idx + 1),
+        apply: (src) => {
+          const arr = String(src ?? "").split("\n");
+          if (idx < arr.length) arr[idx] = arr[idx].replace(/\s*$/, ";");
+          return arr.join("\n");
+        }
+      });
+    }
+
+    const pkgs = ["StradaGUI", "libui", "gtk4", "WebView", "MobileBridge", "JSON"];
+    pkgs.forEach((p) => {
+      const reUse = new RegExp("^\\s*use\\s+" + p + "\\s*;", "m");
+      if ((curLine.indexOf(p + "::") >= 0 || msg.indexOf(p) >= 0) && !reUse.test(text)) {
+        fixes.push({
+          title: "Add missing 'use " + p + ";' import",
+          apply: (src) => "use " + p + ";\n" + String(src ?? "")
+        });
+      }
+    });
+
+    const opens = (text.match(/\{/g) || []).length;
+    const closes = (text.match(/\}/g) || []).length;
+    if (opens > closes) {
+      fixes.push({
+        title: "Insert missing closing '}'",
+        apply: (src) => String(src ?? "").replace(/\n*$/, "\n}\n")
+      });
+    }
+
+    return fixes;
+  }
+
   global.StradaLang = {
     highlightStrada,
     highlightPlain,
     formatStrada,
     findMatchingBracket,
+    suggestQuickFixes,
     escHtml
   };
 })(window);

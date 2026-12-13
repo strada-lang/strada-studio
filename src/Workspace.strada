@@ -399,3 +399,78 @@ func replace_in_files(str $root, str $query, str $replacement) scalar {
         "paths"         => \@paths
     };
 }
+
+func _scan_tasks_walk(str $root, str $cur, scalar $out, int $depth, scalar $seen) void {
+    if ($depth > 6 || size($out) >= 400 || $seen->{"files"} >= 250) { return; }
+    my scalar $raw = core::readdir($cur);
+    if (!defined($raw)) { return; }
+    my array @entries = sort($raw);
+    foreach my str $name (@entries) {
+        if (Workspace::should_skip_name($name)) { next; }
+        my str $full = Workspace::join_path($cur, $name);
+        if (core::is_dir($full) == 1) {
+            Workspace::_scan_tasks_walk($root, $full, $out, $depth + 1, $seen);
+        } elsif (Workspace::_is_searchable_file($name)) {
+            $seen->{"files"} = $seen->{"files"} + 1;
+            my scalar $txt = core::slurp($full);
+            if (!defined($txt)) { next; }
+            my str $rel = $full;
+            if (index($full, $root . "/") == 0) {
+                $rel = substr($full, length($root) + 1, length($full) - length($root) - 1);
+            }
+            my array @lines = split("\n", "" . $txt);
+            my int $n = size(@lines);
+            for (my int $i = 0; $i < $n; $i = $i + 1) {
+                my str $ln = $lines[$i];
+                if ($ln =~ /\b(TODO|FIXME|HACK|BUG|NOTE)\b[:\s]*(.*)$/) {
+                    my str $tag = $1;
+                    my str $msg = trim($2);
+                    if (length($msg) > 140) { $msg = substr($msg, 0, 140); }
+                    push($out, {
+                        "file" => $full,
+                        "rel"  => $rel,
+                        "line" => $i + 1,
+                        "tag"  => $tag,
+                        "text" => $msg
+                    });
+                    if (size($out) >= 400) { return; }
+                }
+            }
+        }
+    }
+}
+
+func scan_tasks(str $root) scalar {
+    my str $clean = Workspace::clean_path($root);
+    if (core::is_dir($clean) != 1) {
+        return { "ok" => 1, "tasks" => [] };
+    }
+    my array @tasks = ();
+    my hash %seen = ("files" => 0);
+    Workspace::_scan_tasks_walk($clean, $clean, \@tasks, 0, \%seen);
+    return { "ok" => 1, "tasks" => \@tasks };
+}
+
+func list_make_targets(str $root) scalar {
+    my str $clean = Workspace::clean_path($root);
+    my str $mk = Workspace::join_path($clean, "Makefile");
+    if (core::is_file($mk) != 1) {
+        return { "ok" => 1, "has_makefile" => 0, "targets" => [] };
+    }
+    my str $raw = "" . (core::slurp($mk) // "");
+    my array @lines = split("\n", $raw);
+    my array @targets = ();
+    my hash %dup = ();
+    foreach my str $ln (@lines) {
+        if ($ln =~ /^([A-Za-z0-9_.-]+)\s*:(?!=)/) {
+            my str $t = $1;
+            if (substr($t, 0, 1) eq ".") { next; }
+            if ($t eq "Makefile") { next; }
+            if (!exists(\%dup, $t)) {
+                $dup{$t} = 1;
+                push(@targets, $t);
+            }
+        }
+    }
+    return { "ok" => 1, "has_makefile" => 1, "targets" => \@targets };
+}

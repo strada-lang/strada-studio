@@ -36,10 +36,20 @@
     runningPid: 0,
     logOffset: 0,
     logTimer: null,
-    breakpoints: [], // { file, line }
+    splitIdx: -1,
+    bookmarks: [],   // { file, line }
+    navHistory: [],  // { path, line }
+    navPos: -1,
+    navRestoring: false,
+    autoSaveTimer: null,
+    tasks: [],
+    makeTasks: [],
+    immHistory: [],
+    immHistIdx: -1,
+    breakpoints: [], // { file, line, condition? }
     watches: [],     // { expr, value }
     dbg: { active: false, file: "", line: 0, frames: [], locals: [] },
-    git: { is_repo: false, branch: "", files: [], commits: [] },
+    git: { is_repo: false, branch: "", branches: [], files: [], commits: [] },
     diffView: null,
     tests: { files: [], resultsByFile: {} },
     refs: [],
@@ -60,6 +70,8 @@
       auto_complete: 1,
       signature_help: 1,
       auto_close_brackets: 1,
+      auto_save: 0,
+      show_minimap: 1,
       default_engine: "libui",
       default_form_width: 520,
       default_form_height: 440,
@@ -108,12 +120,22 @@
     $("st-msg").textContent = msg || "Ready";
   }
 
+  function linkifyOutputHtml(raw) {
+    const safe = esc(raw);
+    return safe.replace(/([A-Za-z0-9_./\\-]+\.(?:strada|c|h)):(\d+)/g, (_, f, ln) => {
+      return '<span class="out-link" data-file="' + f + '" data-line="' + ln + '">' + f + ":" + ln + "</span>";
+    });
+  }
+
   function appendOutput(text, clearFirst) {
     const out = $("panel-output-pre");
-    if (clearFirst) out.textContent = "";
+    if (clearFirst) out.innerHTML = "";
     if (!text) return;
-    out.textContent += (out.textContent && !out.textContent.endsWith("\n") ? "\n" : "") + text;
-    out.scrollTop = out.scrollHeight;
+    const prev = out.textContent || "";
+    const prefix = (prev && !prev.endsWith("\n")) ? "\n" : "";
+    out.insertAdjacentHTML("beforeend", linkifyOutputHtml(prefix + text));
+    const pane = $("pane-output");
+    if (pane) pane.scrollTop = pane.scrollHeight;
   }
 
   function switchBottomTab(name) {
@@ -123,12 +145,14 @@
     document.querySelectorAll(".panel-tab").forEach((b) => {
       b.classList.toggle("active", b.dataset.panel === name);
     });
-    ["problems", "refs", "output", "profiler", "terminal", "docs"].forEach((p) => {
+    ["problems", "tasks", "refs", "output", "profiler", "immediate", "terminal", "docs"].forEach((p) => {
       const el = $("pane-" + p);
       if (el) el.classList.toggle("hidden", p !== name);
     });
     if (name === "terminal") {
       setTimeout(() => $("term-input").focus(), 20);
+    } else if (name === "immediate") {
+      setTimeout(() => $("imm-input").focus(), 20);
     }
   }
 
@@ -387,6 +411,9 @@
     if (prevRoot && res.root !== prevRoot) {
       state.tabs = [];
       state.activeIdx = -1;
+      state.splitIdx = -1;
+      state.navHistory = [];
+      state.navPos = -1;
       renderTabs();
       renderStage();
     }
@@ -424,8 +451,15 @@
     renderTree();
     refreshGit();
     discoverTests();
+    refreshMakeTasks();
+    refreshTasks();
 
-    if (options.autoOpen !== false && state.tabs.length === 0) {
+    let restoredAny = false;
+    if (options.autoOpen !== false && options.restoreSession !== false && state.tabs.length === 0) {
+      restoredAny = await restoreWorkspaceSession(res.root);
+    }
+
+    if (options.autoOpen !== false && !restoredAny && state.tabs.length === 0) {
       if (state.hasProject && state.projectMeta && state.projectMeta.main_file) {
         const entry = String(state.projectMeta.main_file);
         const entryAbs = joinPath(res.root, entry);
@@ -682,6 +716,84 @@
     });
     activateTab(state.tabs.length - 1);
     if (targetLine && !isForm) jumpToLine(targetLine);
+    saveWorkspaceSession();
+  }
+
+  function pushNavHistory(path, line) {
+    if (!path || state.navRestoring) return;
+    const ln = line || 1;
+    const cur = state.navHistory[state.navPos];
+    if (cur && cur.path === path && Math.abs(cur.line - ln) <= 2) return;
+    state.navHistory = state.navHistory.slice(0, state.navPos + 1);
+    state.navHistory.push({ path, line: ln });
+    if (state.navHistory.length > 60) state.navHistory.shift();
+    state.navPos = state.navHistory.length - 1;
+  }
+
+  async function navigateBack() {
+    if (state.navPos <= 0) { setStatus("At start of navigation history."); return; }
+    state.navPos--;
+    const it = state.navHistory[state.navPos];
+    state.navRestoring = true;
+    await openFile(it.path, it.line);
+    state.navRestoring = false;
+  }
+
+  async function navigateForward() {
+    if (state.navPos >= state.navHistory.length - 1) { setStatus("At end of navigation history."); return; }
+    state.navPos++;
+    const it = state.navHistory[state.navPos];
+    state.navRestoring = true;
+    await openFile(it.path, it.line);
+    state.navRestoring = false;
+  }
+
+  function saveWorkspaceSession() {
+    if (!state.info || !state.info.workspace) return;
+    try {
+      const key = "strada_studio_ws_" + state.info.workspace;
+      const cur = activeTab();
+      const sp = state.splitIdx >= 0 ? state.tabs[state.splitIdx] : null;
+      localStorage.setItem(key, JSON.stringify({
+        tabs: state.tabs.map((t) => t.path),
+        activePath: cur ? cur.path : "",
+        splitPath: sp ? sp.path : "",
+        bookmarks: state.bookmarks.slice(0, 100),
+        breakpoints: state.breakpoints.slice(0, 100)
+      }));
+    } catch (_) {}
+  }
+
+  async function restoreWorkspaceSession(root) {
+    try {
+      const raw = localStorage.getItem("strada_studio_ws_" + root);
+      if (!raw) return false;
+      const data = JSON.parse(raw);
+      if (!data || !Array.isArray(data.tabs) || data.tabs.length === 0) return false;
+      if (Array.isArray(data.bookmarks)) state.bookmarks = data.bookmarks;
+      if (Array.isArray(data.breakpoints)) state.breakpoints = data.breakpoints;
+      for (const p of data.tabs.slice(0, 14)) {
+        const res = await window.fs_read(p);
+        if (res && res.ok) {
+          const isForm = p.endsWith(".sform.json");
+          const initText = res.content || "";
+          state.tabs.push({
+            path: res.path, name: res.name, content: initText, savedContent: initText,
+            dirty: false, isForm, viewMode: isForm ? "designer" : "code",
+            history: global.UndoHistory ? new global.UndoHistory(initText, 0, 0) : null,
+            diagList: []
+          });
+        }
+      }
+      if (state.tabs.length === 0) return false;
+      const aIdx = data.activePath ? state.tabs.findIndex((t) => t.path === data.activePath) : 0;
+      const sIdx = data.splitPath ? state.tabs.findIndex((t) => t.path === data.splitPath) : -1;
+      state.splitIdx = sIdx >= 0 ? sIdx : -1;
+      activateTab(aIdx >= 0 ? aIdx : 0);
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 
   function activateTab(idx) {
@@ -708,11 +820,16 @@
     renderStage();
     renderProblems();
     if (!tab.isForm) {
+      pushNavHistory(tab.path, getCursorLineCol().line);
       renderEditor();
+      renderSplitEditor();
       updateCursorTelemetry();
       scheduleCheck(100);
       refreshOutline();
+    } else {
+      renderSplitEditor();
     }
+    saveWorkspaceSession();
     setStatus("Opened " + tab.name);
   }
 
@@ -724,6 +841,8 @@
       if (!ok) return;
     }
     state.tabs.splice(idx, 1);
+    if (state.splitIdx === idx) state.splitIdx = -1;
+    else if (state.splitIdx > idx) state.splitIdx--;
     renderOpenEditors();
     if (state.tabs.length === 0) {
       activateTab(-1);
@@ -731,6 +850,7 @@
       const next = Math.min(idx, state.tabs.length - 1);
       activateTab(next);
     }
+    saveWorkspaceSession();
   }
 
   async function saveTab(idx) {
@@ -811,9 +931,56 @@
           activateTab(idx);
         }
       });
+      el.addEventListener("contextmenu", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        showTabMenu(ev.clientX, ev.clientY, idx);
+      });
       bar.appendChild(el);
     });
     renderOpenEditors();
+  }
+
+  function hideTabMenu() {
+    const m = $("tab-ctx-menu");
+    if (m) m.classList.add("hidden");
+  }
+
+  function showTabMenu(x, y, idx) {
+    const m = $("tab-ctx-menu");
+    const tab = state.tabs[idx];
+    if (!m || !tab) return;
+    m.innerHTML = "";
+    const actions = [
+      { label: "Split Right", run: () => toggleSplitEditor(idx) },
+      { label: "Close Tab", run: () => closeTab(idx) },
+      { label: "Close Others", run: async () => { for (let i = state.tabs.length - 1; i >= 0; i--) { if (i !== idx) await closeTab(i, false); } } },
+      { label: "Close Saved", run: async () => { for (let i = state.tabs.length - 1; i >= 0; i--) { if (!state.tabs[i].dirty) await closeTab(i, true); } } },
+      { sep: true },
+      { label: "Copy Full Path", run: () => { if (navigator.clipboard) navigator.clipboard.writeText(tab.path); setStatus("Copied path: " + tab.path); } },
+      { label: "Reveal in Finder", run: () => { if (window.fs_reveal) window.fs_reveal(tab.path); } }
+    ];
+    actions.forEach((it) => {
+      if (it.sep) {
+        const hr = document.createElement("hr");
+        hr.className = "tab-ctx-sep";
+        m.appendChild(hr);
+        return;
+      }
+      const row = document.createElement("div");
+      row.className = "tab-ctx-item";
+      row.textContent = it.label;
+      row.addEventListener("mousedown", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        hideTabMenu();
+        it.run();
+      });
+      m.appendChild(row);
+    });
+    m.classList.remove("hidden");
+    m.style.left = Math.min(window.innerWidth - 190, Math.max(6, x)) + "px";
+    m.style.top = Math.min(window.innerHeight - 200, Math.max(6, y)) + "px";
   }
 
   function renderBreadcrumbs(tab) {
@@ -982,6 +1149,138 @@
     return state.breakpoints.some((b) => b.line === lineNum && (b.file === filePath || b.file.replace(/^.*\//, "") === base));
   }
 
+  function hasBookmark(filePath, lineNum) {
+    return state.bookmarks.some((b) => b.file === filePath && b.line === lineNum);
+  }
+
+  function toggleBookmark() {
+    const tab = activeTab();
+    if (!tab || tab.isForm) return;
+    const { line } = getCursorLineCol();
+    const idx = state.bookmarks.findIndex((b) => b.file === tab.path && b.line === line);
+    if (idx >= 0) {
+      state.bookmarks.splice(idx, 1);
+      setStatus("Removed bookmark at line " + line);
+    } else {
+      state.bookmarks.push({ file: tab.path, line });
+      setStatus("Added bookmark at line " + line);
+    }
+    renderEditor();
+    saveWorkspaceSession();
+  }
+
+  async function nextBookmark() {
+    if (state.bookmarks.length === 0) { setStatus("No bookmarks set (Cmd+F2 to add)."); return; }
+    const tab = activeTab();
+    const curLine = tab ? getCursorLineCol().line : 0;
+    const sorted = state.bookmarks.slice().sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line);
+    let pick = sorted[0];
+    if (tab) {
+      const same = sorted.find((b) => b.file === tab.path && b.line > curLine);
+      if (same) pick = same;
+    }
+    await openFile(pick.path, pick.line);
+  }
+
+  function toggleSplitEditor(targetIdx) {
+    const idx = targetIdx !== undefined ? targetIdx : (state.splitIdx >= 0 ? -1 : state.activeIdx);
+    if (idx < 0 || idx >= state.tabs.length) {
+      state.splitIdx = -1;
+    } else if (state.splitIdx === idx && targetIdx === undefined) {
+      state.splitIdx = -1;
+    } else {
+      state.splitIdx = idx;
+    }
+    renderSplitEditor();
+    saveWorkspaceSession();
+  }
+
+  function renderSplitEditor() {
+    const pane = $("split-pane");
+    if (!pane) return;
+    const spTab = state.splitIdx >= 0 ? state.tabs[state.splitIdx] : null;
+    if (!spTab || (spTab.isForm && spTab.viewMode === "designer")) {
+      pane.classList.add("hidden");
+      return;
+    }
+    pane.classList.remove("hidden");
+    const sel = $("split-tab-sel");
+    if (sel) {
+      sel.innerHTML = state.tabs.map((t, i) => '<option value="' + i + '"' + (i === state.splitIdx ? " selected" : "") + ">" + esc(t.name) + "</option>").join("");
+    }
+    const ta = $("split-input");
+    const backdrop = $("split-backdrop");
+    const gutter = $("split-gutter");
+    if (ta.value !== spTab.content) ta.value = spTab.content || "";
+    const text = ta.value;
+    const diagMap = buildDiagMap(spTab.diagList);
+    const dbgLine = debugLineForTab(spTab);
+    let html;
+    if (spTab.path.endsWith(".strada")) {
+      try { html = global.StradaLang.highlightStrada(text, 0, diagMap, dbgLine, ""); }
+      catch (_) { html = global.StradaLang.highlightPlain(text, 0, dbgLine); }
+    } else {
+      html = global.StradaLang.highlightPlain(text, 0, dbgLine);
+    }
+    backdrop.innerHTML = html + "\n";
+    const lc = text.split("\n").length;
+    let gh = "";
+    for (let i = 1; i <= lc; i++) gh += '<div class="gutter-line">' + i + "</div>";
+    gutter.innerHTML = gh;
+    ta.style.height = "auto";
+    ta.style.height = Math.max($("split-scroll").clientHeight, backdrop.scrollHeight + 40) + "px";
+    ta.style.width = Math.max($("split-scroll").clientWidth, backdrop.scrollWidth + 40) + "px";
+  }
+
+  function renderMinimap(tab, text, activeLine, diagMap) {
+    const cv = $("editor-minimap");
+    if (!cv || (state.settings && Number(state.settings.show_minimap) === 0)) return;
+    const rect = cv.getBoundingClientRect();
+    const w = Math.max(60, Math.round(rect.width || 76));
+    const h = Math.max(120, Math.round(rect.height || 400));
+    if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
+    const ctx = cv.getContext("2d");
+    if (!ctx) return;
+    ctx.clearRect(0, 0, w, h);
+    const lines = text.split("\n");
+    const step = Math.min(3, Math.max(1, h / Math.max(1, lines.length)));
+    const isLight = state.theme === "light";
+    for (let i = 0; i < lines.length; i++) {
+      const y = Math.floor(i * step);
+      const ln = i + 1;
+      const d = diagMap[ln];
+      const trimLen = Math.min(w - 8, lines[i].trim().length);
+      if (ln === activeLine) {
+        ctx.fillStyle = "rgba(102, 153, 255, 0.25)";
+        ctx.fillRect(0, y, w, Math.max(2, step));
+      }
+      if (d) {
+        ctx.fillStyle = d.severity === "warning" ? "#f59e0b" : "#ef4444";
+        ctx.fillRect(w - 6, y, 5, Math.max(2, step));
+      }
+      if (hasBreakpoint(tab.path, ln)) {
+        ctx.fillStyle = "#ef4444";
+        ctx.fillRect(1, y, 4, Math.max(2, step));
+      } else if (hasBookmark(tab.path, ln)) {
+        ctx.fillStyle = "#6699ff";
+        ctx.fillRect(1, y, 4, Math.max(2, step));
+      }
+      if (trimLen > 0) {
+        ctx.fillStyle = isLight ? "rgba(30,41,59,0.28)" : "rgba(203,213,225,0.22)";
+        ctx.fillRect(8, y, Math.max(4, trimLen), Math.max(1, step - 0.5));
+      }
+    }
+  }
+
+  function extractIdentAtPos(text, pos) {
+    let a = pos;
+    let b = pos;
+    while (a > 0 && /[A-Za-z0-9_]/.test(text[a - 1])) a--;
+    while (b < text.length && /[A-Za-z0-9_]/.test(text[b])) b++;
+    const w = text.slice(a, b);
+    return (w && w.length >= 2 && /^[A-Za-z_]/.test(w)) ? w : "";
+  }
+
   function renderEditor() {
     const tab = activeTab();
     if (!tab || (tab.isForm && tab.viewMode === "designer")) return;
@@ -990,15 +1289,16 @@
     const backdrop = $("code-backdrop");
     const gutter = $("code-gutter");
     const text = ta.value;
-    const { line } = getCursorLineCol();
+    const { line, pos } = getCursorLineCol();
     const diagMap = buildDiagMap(tab.diagList);
     const dbgLine = debugLineForTab(tab);
+    const occWord = extractIdentAtPos(text, pos);
 
     const isStrada = tab.path.endsWith(".strada");
     let html;
     if (isStrada) {
       try {
-        html = global.StradaLang.highlightStrada(text, line, diagMap, dbgLine);
+        html = global.StradaLang.highlightStrada(text, line, diagMap, dbgLine, occWord);
       } catch (_) {
         html = global.StradaLang.highlightPlain(text, line, dbgLine);
       }
@@ -1017,8 +1317,9 @@
       if (hasBreakpoint(tab.path, i)) cls += " has-bp";
       if (dbgLine === i) cls += " is-dbg";
       if (d) cls += d.severity === "warning" ? " has-warn" : " has-err";
-      const title = d ? ' title="' + esc(d.message) + '"' : ' title="Click to toggle breakpoint"';
-      gHtml += '<div class="' + cls + '" data-ln="' + i + '"' + title + ">" + i + "</div>";
+      const bmMark = hasBookmark(tab.path, i) ? '<span class="gutter-bm">⚑</span>' : "";
+      const title = d ? ' title="' + esc(d.message) + '"' : ' title="Click to toggle breakpoint · Right-click for condition"';
+      gHtml += '<div class="' + cls + '" data-ln="' + i + '"' + title + ">" + bmMark + i + "</div>";
     }
     gutter.innerHTML = gHtml;
 
@@ -1029,6 +1330,7 @@
     ta.style.height = h + "px";
     ta.style.width = w + "px";
     gutter.scrollTop = $("editor-scroll").scrollTop;
+    renderMinimap(tab, text, line, diagMap);
   }
 
   async function updateCursorTelemetry() {
@@ -1038,10 +1340,15 @@
     const { line, col, pos } = getCursorLineCol();
     $("st-cursor").textContent = "Ln " + line + ", Col " + col;
 
-    // Show diagnostic hint if current line has one, otherwise hover signature or bracket match
+    // Show diagnostic hint + Quick Fix bulb if current line has a diagnostic
     const diag = (tab.diagList || []).find((d) => d.line === line);
+    const qfBtn = $("quickfix-btn");
+    const fixes = (tab.path.endsWith(".strada") && global.StradaLang.suggestQuickFixes)
+      ? global.StradaLang.suggestQuickFixes(ta.value, line, diag ? diag.message : "")
+      : [];
+    if (qfBtn) qfBtn.classList.toggle("hidden", fixes.length === 0);
     if (diag) {
-      $("hint-banner").textContent = "⚠ Line " + line + ": " + diag.message;
+      $("hint-banner").textContent = "⚠ Line " + line + ": " + diag.message + (fixes.length ? "  (Cmd+. for Quick Fix)" : "");
       $("hint-banner").style.color = diag.severity === "warning" ? "var(--amber)" : "var(--red)";
       return;
     }
@@ -1049,6 +1356,24 @@
     $("hint-banner").style.color = "var(--teal)";
     const bm = global.StradaLang.findMatchingBracket ? global.StradaLang.findMatchingBracket(ta.value, pos) : null;
     const sym = extractSymbolAt(ta.value, pos);
+
+    // Live runtime variable inspection during active debug session
+    if (state.dbg.active && sym) {
+      const bare = sym.replace(/^[$@%]/, "");
+      const loc = (state.dbg.locals || []).find((v) => v.name === bare);
+      if (loc) {
+        $("hint-banner").textContent = "🐞 " + sym + " (" + loc.type + ") = " + loc.value;
+        return;
+      }
+      if (/^[$@%]/.test(sym) && window.dbg_eval) {
+        const er = await window.dbg_eval(sym);
+        if (er && er.ok && er.output && er.output.indexOf("error:") < 0 && er.output.indexOf("no variable") < 0) {
+          $("hint-banner").textContent = "🐞 " + er.output.replace(/\s+/g, " ");
+          return;
+        }
+      }
+    }
+
     if (!sym) {
       if (bm) {
         const matchLine = ta.value.slice(0, bm.open === pos || bm.open === pos - 1 ? bm.close : bm.open).split("\n").length;
@@ -2130,6 +2455,8 @@
     { key: "auto_complete", cat: "editor", title: "Auto-Suggest (IntelliSense)", sub: "Automatically suggest Strada keywords, locals, functions, and UI APIs as you type.", type: "checkbox" },
     { key: "signature_help", cat: "editor", title: "Call-Site Signature Helper", sub: "Show floating parameter hints inside function call parentheses.", type: "checkbox" },
     { key: "auto_close_brackets", cat: "editor", title: "Auto-Close Brackets & Quotes", sub: "Automatically pair (), [], {}, and \"\" when typing in IDE or Vim Insert mode.", type: "checkbox" },
+    { key: "auto_save", cat: "editor", title: "Auto-Save Modified Files", sub: "Automatically save dirty files cleanly shortly after editing stops.", type: "checkbox" },
+    { key: "show_minimap", cat: "appearance", title: "Editor Code Minimap", sub: "Show clickable overview minimap on the right side of the code editor.", type: "checkbox" },
     { key: "live_check", cat: "editor", title: "Live strada --check Diagnostics", sub: "Continuously run syntax & type checks in the background.", type: "checkbox" },
     { key: "live_check_delay_ms", cat: "editor", title: "Live Check Delay (ms)", sub: "Debounce delay in milliseconds after typing stops.", type: "number", min: 150, max: 3000 },
     { key: "default_engine", cat: "designer", title: "Default Form UI Engine", sub: "Default strada-ui backend selected for new forms and projects.", type: "select", options: [["libui", "libui-ng (Native Desktop)"], ["gtk4", "GTK 4"], ["stradagui", "StradaGUI (Portable -> libui)"], ["stradagui-gtk4", "StradaGUI (Portable -> GTK 4)"], ["webview", "WebView (HTML/CSS/JS)"], ["mobile", "Mobile (iOS & Android)"]] },
@@ -2151,6 +2478,10 @@
     document.documentElement.style.setProperty("--editor-line-height", lh + "px");
     document.documentElement.style.setProperty("--editor-tab-size", String(ts));
     $("code-stage").classList.toggle("word-wrap", Number(state.settings.word_wrap) === 1);
+    const showMm = Number(state.settings.show_minimap ?? 1) === 1;
+    const ep = document.querySelector(".editor-primary");
+    if (ep) ep.classList.toggle("no-minimap", !showMm);
+    if ($("editor-minimap")) $("editor-minimap").classList.toggle("hidden", !showMm);
 
     if (state.settings.theme === "light" || state.settings.theme === "dark") {
       setTheme(state.settings.theme);
@@ -2310,6 +2641,8 @@
     m.icon = $("pm-icon-path").value.trim() || "assets/AppIcon.png";
     m.author = $("pm-author").value.trim();
     m.copyright = $("pm-copy").value.trim();
+    if ($("pm-launch-args")) m.launch_args = $("pm-launch-args").value.trim();
+    if ($("pm-launch-env")) m.launch_env = $("pm-launch-env").value.trim();
     m.icon_glyph = $("pm-glyph").value;
     m.icon_shape = $("pm-shape").value;
     m.icon_bg1 = $("pm-bg1").value;
@@ -2336,6 +2669,8 @@
       $("pm-icon-path").value = m.icon || "assets/AppIcon.png";
       $("pm-author").value = m.author || "";
       $("pm-copy").value = m.copyright || "";
+      if ($("pm-launch-args")) $("pm-launch-args").value = m.launch_args || "";
+      if ($("pm-launch-env")) $("pm-launch-env").value = m.launch_env || "";
       $("pm-glyph").value = m.icon_glyph || "S";
       $("pm-shape").value = m.icon_shape || "squircle";
       $("pm-bg1").value = m.icon_bg1 || "#ff6a52";
@@ -2627,20 +2962,35 @@
     const changesEl = $("git-changes-list");
     const logEl = $("git-log-list");
     const commitBox = $("git-commit-box");
+    const initWrap = $("git-init-wrap");
+    const brBar = $("git-branch-bar");
+    const brSel = $("git-branch-sel");
 
     if (!st || !st.is_repo) {
-      state.git = { is_repo: false, branch: "", files: [], commits: [] };
+      state.git = { is_repo: false, branch: "", branches: [], files: [], commits: [] };
       if (stPill) stPill.classList.add("hidden");
       if (badge) badge.classList.add("hidden");
       if (branchLbl) branchLbl.textContent = "No Git Repo";
       if (commitBox) commitBox.classList.add("hidden");
-      if (changesEl) changesEl.innerHTML = '<div style="padding:10px;color:var(--text-faint);font-size:12px;">Open a Git repository folder to track changes, diffs, and commits.</div>';
+      if (brBar) brBar.classList.add("hidden");
+      if (initWrap) initWrap.classList.remove("hidden");
+      if (changesEl) changesEl.innerHTML = '<div style="padding:10px;color:var(--text-faint);font-size:12px;">Not a Git repository yet. Initialize Git to track changes, branches, diffs, and commits.</div>';
       if (logEl) logEl.innerHTML = "";
       return;
     }
 
     const files = st.files || [];
-    state.git = { is_repo: true, branch: st.branch || "main", files, commits: [] };
+    state.git = { is_repo: true, branch: st.branch || "main", branches: [], files, commits: [] };
+    if (initWrap) initWrap.classList.add("hidden");
+    if (brBar) brBar.classList.remove("hidden");
+    if (window.git_branches && brSel) {
+      const br = await window.git_branches(state.info.workspace);
+      if (br && br.ok && Array.isArray(br.branches)) {
+        state.git.branches = br.branches;
+        if (br.current) state.git.branch = br.current;
+        brSel.innerHTML = br.branches.map((b) => '<option value="' + esc(b) + '"' + (b === state.git.branch ? " selected" : "") + ">" + esc(b) + "</option>").join("");
+      }
+    }
     if (stPill) {
       stPill.classList.remove("hidden");
       stPill.textContent = "⎇ " + state.git.branch + (files.length ? (" (" + files.length + ")") : "");
@@ -2699,7 +3049,8 @@
         el.innerHTML =
           '<span style="font-family:var(--font-mono);color:var(--accent);font-size:10.5px;">' + esc(c.hash) + "</span>" +
           '<span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + esc(c.subject) + "</span>";
-        el.title = c.subject + " — " + c.author + " (" + c.when + ")";
+        el.title = c.subject + " — " + c.author + " (" + c.when + ") · Click to inspect diff";
+        el.addEventListener("click", () => openGitCommitShow(c.hash, c.subject));
         logEl.appendChild(el);
       });
     }
@@ -2709,6 +3060,33 @@
     if (!window.git_diff) return;
     const res = await window.git_diff(state.info.workspace, relPath, staged ? 1 : 0);
     state.diffView = { rel: relPath, staged: !!staged, text: (res && res.diff) || "(No diff available)" };
+    renderStage();
+  }
+
+  async function openGitCommitShow(hash, subject) {
+    if (!window.git_show_commit) return;
+    const res = await window.git_show_commit(state.info.workspace, hash);
+    state.diffView = { rel: hash + (subject ? (" — " + subject) : ""), staged: true, text: (res && res.diff) || "(Empty commit)" };
+    renderStage();
+  }
+
+  async function openGitBlameActive() {
+    const tab = activeTab();
+    if (!tab || tab.isForm || !window.git_blame) {
+      setStatus("Open a file tracked in Git to view blame.");
+      return;
+    }
+    const rel = normalizeRelPath(tab.path);
+    const res = await window.git_blame(state.info.workspace, rel);
+    if (!res || !res.ok || !res.lines || res.lines.length === 0) {
+      setStatus("Git blame unavailable: " + ((res && res.raw) || rel));
+      return;
+    }
+    const formatted = res.lines.map((l) => {
+      const meta = (l.hash + " " + l.author).slice(0, 22).padEnd(22, " ");
+      return String(l.line).padStart(4, " ") + " | " + meta + " " + l.date + " | " + l.text;
+    }).join("\n");
+    state.diffView = { rel: "Blame: " + rel, staged: false, text: formatted };
     renderStage();
   }
 
@@ -2821,7 +3199,11 @@
       state.breakpoints.forEach((b, idx) => {
         const row = document.createElement("div");
         row.className = "dbg-row";
-        row.innerHTML = '<span style="color:var(--red);">●</span><span style="flex:1;">' + esc(b.file.replace(/^.*\//, "") + ":" + b.line) + '</span><button type="button" class="icon-btn">×</button>';
+        row.innerHTML = '<span style="color:var(--red);">●</span><span style="flex:1;overflow:hidden;text-overflow:ellipsis;">' +
+          esc(b.file.replace(/^.*\//, "") + ":" + b.line) +
+          (b.condition ? (' <span style="color:var(--amber);font-size:10px;">[' + esc(b.condition) + "]</span>") : "") +
+          '</span><button type="button" class="icon-btn">×</button>';
+        row.title = b.condition ? ("Condition: " + b.condition) : "Click to jump · Right-click gutter to add condition";
         row.addEventListener("click", (ev) => { if (!ev.target.closest("button")) openFile(b.file, b.line); });
         row.querySelector("button").addEventListener("click", async () => {
           state.breakpoints.splice(idx, 1);
@@ -3138,6 +3520,155 @@
     setStatus(res && res.ok ? "iOS build succeeded" : "iOS build finished with errors");
   }
 
+  // ------------------------------------------------------------------
+  // Build Tasks (Makefile), Task List (TODO/FIXME), Immediate REPL, Shortcuts
+  // ------------------------------------------------------------------
+  async function refreshMakeTasks() {
+    const sec = $("make-tasks-sec");
+    const list = $("make-tasks-list");
+    const cnt = $("make-tasks-count");
+    if (!sec || !list || !window.ws_make_targets || !state.info.workspace) return;
+    const res = await window.ws_make_targets(state.info.workspace);
+    const targets = (res && res.targets) || [];
+    state.makeTasks = targets;
+    sec.classList.toggle("hidden", targets.length === 0);
+    if (cnt) cnt.textContent = String(targets.length);
+    list.innerHTML = "";
+    targets.slice(0, 16).forEach((t) => {
+      const row = document.createElement("div");
+      row.className = "make-task-row";
+      row.innerHTML = '<span>⚙ make ' + esc(t) + '</span><span style="color:var(--green);font-size:10px;">▶</span>';
+      row.title = "Run: make " + t;
+      row.addEventListener("click", () => runMakeTarget(t));
+      list.appendChild(row);
+    });
+  }
+
+  async function runMakeTarget(target) {
+    if (!window.term_exec) return;
+    await saveAll();
+    switchBottomTab("output");
+    appendOutput("=== Task: make " + target + " ===", true);
+    setStatus("Running make " + target + "...");
+    const res = await window.term_exec(state.info.workspace, "make " + target);
+    if (res && res.output) appendOutput(res.output);
+    setStatus(res && res.ok ? ("Task completed: make " + target) : ("Task failed: make " + target));
+    refreshMakeTasks();
+  }
+
+  async function refreshTasks() {
+    if (!window.ws_tasks || !state.info.workspace) return;
+    const res = await window.ws_tasks(state.info.workspace);
+    state.tasks = (res && res.tasks) || [];
+    renderTasksPane();
+  }
+
+  function renderTasksPane() {
+    const el = $("pane-tasks");
+    const cnt = $("tasks-count");
+    if (cnt) cnt.textContent = String(state.tasks.length);
+    if (!el) return;
+    el.innerHTML = "";
+    if (state.tasks.length === 0) {
+      el.innerHTML = '<div class="empty-msg">No TODO, FIXME, HACK, BUG, or NOTE comments found in workspace.</div>';
+      return;
+    }
+    state.tasks.forEach((t) => {
+      const row = document.createElement("div");
+      row.className = "prob-item";
+      row.innerHTML =
+        '<span class="task-tag ' + esc(t.tag) + '">' + esc(t.tag) + "</span>" +
+        "<span>" + esc(t.text || "(comment)") + "</span>" +
+        '<span class="prob-loc">' + esc((t.rel || t.file) + ":" + t.line) + "</span>";
+      row.addEventListener("click", () => openFile(t.file, t.line));
+      el.appendChild(row);
+    });
+  }
+
+  async function execImmediate() {
+    const inp = $("imm-input");
+    const out = $("imm-out");
+    if (!inp || !out || !window.code_immediate) return;
+    const code = inp.value.trim();
+    if (!code) return;
+    inp.value = "";
+    state.immHistory.unshift(code);
+    state.immHistIdx = -1;
+    out.textContent += ">> " + code + "\n";
+    if (code === "clear") { out.textContent = ""; return; }
+    const res = await window.code_immediate(state.info.workspace, code);
+    if (res && res.output) out.textContent += res.output + (res.output.endsWith("\n") ? "" : "\n");
+    else if (res && res.ok) out.textContent += "(ok)\n";
+    out.scrollTop = out.scrollHeight;
+  }
+
+  async function promptConditionalBreakpoint(filePath, lineNum) {
+    const base = String(filePath || "").replace(/^.*\//, "");
+    const existing = state.breakpoints.find((b) => b.line === lineNum && (b.file === filePath || b.file.replace(/^.*\//, "") === base));
+    const curCond = existing ? (existing.condition || "") : "";
+    const cond = await showInputDialog("Conditional Breakpoint (" + base + ":" + lineNum + ")", curCond, "Enter LLDB condition expression (leave blank for unconditional):");
+    if (cond === null) return;
+    if (existing) existing.condition = cond.trim();
+    else state.breakpoints.push({ file: filePath, line: lineNum, condition: cond.trim() });
+    if (state.dbg.active && window.dbg_bp_set_cond) {
+      await window.dbg_bp_set_cond(filePath, lineNum, cond.trim());
+    }
+    renderEditor();
+    renderDebugSidebar();
+    saveWorkspaceSession();
+  }
+
+  function openShortcutsModal() {
+    const m = $("shortcuts-modal");
+    if (!m) return;
+    m.classList.remove("hidden");
+    $("shortcuts-filter").value = "";
+    renderShortcutsModal();
+    setTimeout(() => $("shortcuts-filter").focus(), 20);
+  }
+
+  function renderShortcutsModal() {
+    const body = $("shortcuts-body");
+    if (!body) return;
+    const q = ($("shortcuts-filter").value || "").trim().toLowerCase();
+    const list = [
+      ["Command Palette", "Shift+Cmd+P"],
+      ["Quick Open File", "Cmd+P"],
+      ["Go to Line", "Cmd+G"],
+      ["Go to Definition", "F12"],
+      ["Find All References", "Shift+F12"],
+      ["Rename Symbol Across Workspace", "F2"],
+      ["Quick Fixes", "Cmd+."],
+      ["Format Document", "Shift+Alt+F"],
+      ["Toggle Comment", "Cmd+/"],
+      ["Move Line Up / Down", "Alt+Up / Alt+Down"],
+      ["Duplicate Line", "Shift+Alt+Down"],
+      ["Split Editor Side-by-Side", "Cmd+\\"],
+      ["Navigate Back / Forward", "Ctrl+- / Ctrl+Shift+-"],
+      ["Toggle / Next Bookmark", "Cmd+F2 / F4"],
+      ["Build / Run App", "Cmd+B / F5 (Cmd+R)"],
+      ["Stop App or Debugger", "Shift+F5"],
+      ["LLDB Step Over / Into / Out", "F10 / F11 / Shift+F11"],
+      ["Form Designer <-> Code View", "F7 / Shift+F7"],
+      ["Open Settings / Shortcuts", "Cmd+, / Command Palette"]
+    ].filter(([desc, key]) => !q || desc.toLowerCase().includes(q) || key.toLowerCase().includes(q));
+    body.innerHTML = list.map(([desc, key]) => "<div>" + esc(desc) + '</div><div class="sc-key">' + esc(key) + "</div>").join("");
+  }
+
+  COMMANDS.push(
+    { label: "View: Toggle Split Editor Right", key: "Cmd+\\", run: () => toggleSplitEditor() },
+    { label: "Navigate: Back", key: "Ctrl+-", run: () => navigateBack() },
+    { label: "Navigate: Forward", key: "Ctrl+Shift+-", run: () => navigateForward() },
+    { label: "Edit: Toggle Bookmark", key: "Cmd+F2", run: () => toggleBookmark() },
+    { label: "Navigate: Next Bookmark", key: "F4", run: () => nextBookmark() },
+    { label: "Edit: Toggle Line Comment", key: "Cmd+/", run: () => toggleLineComment() },
+    { label: "Edit: Quick Fixes", key: "Cmd+.", run: () => showQuickFixes() },
+    { label: "Git: Blame Active File", key: "", run: () => openGitBlameActive() },
+    { label: "View: Open Immediate Window (REPL)", key: "", run: () => switchBottomTab("immediate") },
+    { label: "View: Open Task List (TODO/FIXME)", key: "", run: () => { refreshTasks(); switchBottomTab("tasks"); } },
+    { label: "Help: Keyboard Shortcuts Reference", key: "", run: () => openShortcutsModal() }
+  );
+
   function openPalette() {
     $("palette-modal").classList.remove("hidden");
     $("palette-input").value = "";
@@ -3452,6 +3983,94 @@
       clearTimeout(state.outlineTimer);
       state.outlineTimer = setTimeout(() => refreshOutline(), 500);
     }
+    if (state.settings && Number(state.settings.auto_save) === 1 && tab.dirty) {
+      clearTimeout(state.autoSaveTimer);
+      state.autoSaveTimer = setTimeout(() => {
+        const cur = activeTab();
+        if (cur && cur.path === tab.path && cur.dirty) saveTab();
+      }, 900);
+    }
+  }
+
+  function toggleLineComment() {
+    const tab = activeTab();
+    if (!tab || tab.isForm) return;
+    const ta = $("code-input");
+    const v = ta.value;
+    const s = ta.selectionStart || 0;
+    const e = ta.selectionEnd || s;
+    const startLn = v.slice(0, s).split("\n").length - 1;
+    const endLn = v.slice(0, Math.max(s, e > s && v[e - 1] === "\n" ? e - 1 : e)).split("\n").length - 1;
+    const lines = v.split("\n");
+    const prefix = (tab.path.endsWith(".js") || tab.path.endsWith(".c") || tab.path.endsWith(".h")) ? "//" : "#";
+    let allCommented = true;
+    for (let i = startLn; i <= endLn; i++) {
+      if (lines[i].trim() !== "" && !lines[i].trim().startsWith(prefix)) { allCommented = false; break; }
+    }
+    for (let i = startLn; i <= endLn; i++) {
+      if (allCommented) {
+        lines[i] = lines[i].replace(new RegExp("^(\\s*)" + (prefix === "//" ? "\\/\\/" : "#") + "\\s?"), "$1");
+      } else if (lines[i].trim() !== "") {
+        lines[i] = lines[i].replace(/^(\s*)/, "$1" + prefix + " ");
+      }
+    }
+    ta.value = lines.join("\n");
+    handleCodeChanged("programmatic");
+  }
+
+  function moveSelectedLines(dir) {
+    const tab = activeTab();
+    if (!tab || tab.isForm) return;
+    const ta = $("code-input");
+    const v = ta.value;
+    const s = ta.selectionStart || 0;
+    const lines = v.split("\n");
+    const lnIdx = v.slice(0, s).split("\n").length - 1;
+    const target = lnIdx + dir;
+    if (target < 0 || target >= lines.length) return;
+    const tmp = lines[lnIdx];
+    lines[lnIdx] = lines[target];
+    lines[target] = tmp;
+    ta.value = lines.join("\n");
+    let pos = 0;
+    for (let i = 0; i < target; i++) pos += lines[i].length + 1;
+    ta.setSelectionRange(pos, pos);
+    handleCodeChanged("programmatic");
+  }
+
+  function duplicateCurrentLine() {
+    const tab = activeTab();
+    if (!tab || tab.isForm) return;
+    const ta = $("code-input");
+    const v = ta.value;
+    const s = ta.selectionStart || 0;
+    const lines = v.split("\n");
+    const lnIdx = v.slice(0, s).split("\n").length - 1;
+    lines.splice(lnIdx + 1, 0, lines[lnIdx]);
+    ta.value = lines.join("\n");
+    handleCodeChanged("programmatic");
+  }
+
+  function showQuickFixes() {
+    const tab = activeTab();
+    if (!tab || tab.isForm || !global.StradaLang.suggestQuickFixes) return;
+    const ta = $("code-input");
+    const { line } = getCursorLineCol();
+    const diag = (tab.diagList || []).find((d) => d.line === line);
+    const fixes = global.StradaLang.suggestQuickFixes(ta.value, line, diag ? diag.message : "");
+    if (fixes.length === 0) {
+      setStatus("No quick fixes available at line " + line);
+      return;
+    }
+    const rect = $("quickfix-btn") ? $("quickfix-btn").getBoundingClientRect() : { left: 260, bottom: 120 };
+    showContextMenu(rect.left, rect.bottom + 4, fixes.map((fx) => ({
+      label: "💡 " + fx.title,
+      run: () => {
+        ta.value = fx.apply(ta.value);
+        handleCodeChanged("programmatic");
+        runCheckNow();
+      }
+    })));
   }
 
   function setKeymap(m) {
@@ -3589,6 +4208,44 @@
       const ln = parseInt(row.dataset.ln, 10);
       if (ln > 0) toggleBreakpoint(tab.path, ln);
     });
+    $("code-gutter").addEventListener("contextmenu", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const row = ev.target.closest(".gutter-line");
+      const tab = activeTab();
+      if (!row || !tab || tab.isForm) return;
+      const ln = parseInt(row.dataset.ln, 10);
+      if (ln > 0) promptConditionalBreakpoint(tab.path, ln);
+    });
+    const mm = $("editor-minimap");
+    if (mm) {
+      mm.addEventListener("click", (ev) => {
+        const tab = activeTab();
+        if (!tab || tab.isForm) return;
+        const rect = mm.getBoundingClientRect();
+        const frac = Math.max(0, Math.min(1, (ev.clientY - rect.top) / Math.max(1, rect.height)));
+        const lc = (tab.content || "").split("\n").length;
+        jumpToLine(Math.max(1, Math.round(frac * lc)));
+      });
+    }
+    const spTa = $("split-input");
+    if (spTa) {
+      spTa.addEventListener("input", () => {
+        const spTab = state.splitIdx >= 0 ? state.tabs[state.splitIdx] : null;
+        if (!spTab) return;
+        spTab.content = spTa.value;
+        spTab.dirty = spTab.content !== spTab.savedContent;
+        if (state.splitIdx === state.activeIdx) {
+          $("code-input").value = spTab.content;
+          renderEditor();
+        }
+        renderTabs();
+        renderSplitEditor();
+      });
+      $("split-scroll").addEventListener("scroll", () => {
+        $("split-gutter").scrollTop = $("split-scroll").scrollTop;
+      });
+    }
   }
 
   // ------------------------------------------------------------------
@@ -3615,6 +4272,21 @@
     $("stop-btn").addEventListener("click", stopRunningApp);
     $("st-proc").addEventListener("click", stopRunningApp);
     $("st-git").addEventListener("click", () => toggleSidebarView("git"));
+    if ($("nav-back-btn")) $("nav-back-btn").addEventListener("click", navigateBack);
+    if ($("nav-fwd-btn")) $("nav-fwd-btn").addEventListener("click", navigateForward);
+    if ($("bm-toggle-btn")) $("bm-toggle-btn").addEventListener("click", toggleBookmark);
+    if ($("quickfix-btn")) $("quickfix-btn").addEventListener("click", showQuickFixes);
+    if ($("split-editor-btn")) $("split-editor-btn").addEventListener("click", () => toggleSplitEditor());
+    if ($("split-close-btn")) $("split-close-btn").addEventListener("click", () => toggleSplitEditor(-1));
+    if ($("split-tab-sel")) $("split-tab-sel").addEventListener("change", (ev) => toggleSplitEditor(parseInt(ev.target.value, 10)));
+    $("panel-output-pre").addEventListener("click", (ev) => {
+      const lnk = ev.target.closest(".out-link");
+      if (!lnk) return;
+      const fp = lnk.dataset.file || "";
+      const ln = parseInt(lnk.dataset.line, 10) || 1;
+      const abs = fp.startsWith("/") ? fp : joinPath(state.info.workspace, fp);
+      openFile(abs, ln);
+    });
     $("st-cfg").addEventListener("click", () => {
       const order = ["debug", "release", "profile"];
       const next = order[(order.indexOf(selectedBuildConfig()) + 1) % order.length];
@@ -3740,6 +4412,40 @@
 
     // Git Source Control
     $("git-refresh-btn").addEventListener("click", refreshGit);
+    if ($("git-init-btn")) $("git-init-btn").addEventListener("click", async () => {
+      const r = await window.git_init(state.info.workspace);
+      setStatus(r && r.ok ? "Initialized Git repository" : ((r && r.output) || "git init failed"));
+      refreshGit();
+    });
+    if ($("git-branch-sel")) $("git-branch-sel").addEventListener("change", async (ev) => {
+      const b = ev.target.value;
+      const r = await window.git_checkout(state.info.workspace, b, 0);
+      if (!r || !r.ok) await showAlertDialog("Git Checkout Failed", (r && r.output) || "Unable to switch branch.");
+      else { await refreshTree(); refreshGit(); }
+    });
+    if ($("git-new-branch-btn")) $("git-new-branch-btn").addEventListener("click", async () => {
+      const nm = await showInputDialog("Create Branch", "feature/", "Enter new Git branch name:");
+      if (!nm) return;
+      const r = await window.git_checkout(state.info.workspace, nm.trim(), 1);
+      if (!r || !r.ok) await showAlertDialog("Branch Creation Failed", (r && r.output) || "Unable to create branch.");
+      refreshGit();
+    });
+    if ($("git-pull-btn")) $("git-pull-btn").addEventListener("click", async () => {
+      setStatus("Running git pull...");
+      const r = await window.git_pull(state.info.workspace);
+      switchBottomTab("output");
+      appendOutput("=== git pull ===\n" + ((r && r.output) || ""), true);
+      await refreshTree();
+      refreshGit();
+    });
+    if ($("git-push-btn")) $("git-push-btn").addEventListener("click", async () => {
+      setStatus("Running git push...");
+      const r = await window.git_push(state.info.workspace);
+      switchBottomTab("output");
+      appendOutput("=== git push ===\n" + ((r && r.output) || ""), true);
+      refreshGit();
+    });
+    if ($("git-blame-btn")) $("git-blame-btn").addEventListener("click", openGitBlameActive);
     $("git-stage-all-btn").addEventListener("click", async () => { await window.git_stage_all(state.info.workspace); refreshGit(); });
     $("git-commit-btn").addEventListener("click", async () => {
       const msg = $("git-msg").value.trim();
@@ -3834,7 +4540,7 @@
       $("term-out").textContent = "";
     });
 
-    // Terminal
+    // Terminal & Immediate Window (REPL) & Shortcuts Modal
     $("term-input").addEventListener("keydown", (ev) => {
       if (ev.key === "Enter") {
         ev.preventDefault();
@@ -3848,6 +4554,27 @@
         state.termHistIdx = Math.max(-1, state.termHistIdx - 1);
         $("term-input").value = state.termHistIdx >= 0 ? state.termHistory[state.termHistIdx] : "";
       }
+    });
+    if ($("imm-input")) {
+      $("imm-input").addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          execImmediate();
+        } else if (ev.key === "ArrowUp" && state.immHistory.length > 0) {
+          ev.preventDefault();
+          state.immHistIdx = Math.min(state.immHistory.length - 1, state.immHistIdx + 1);
+          $("imm-input").value = state.immHistory[state.immHistIdx];
+        } else if (ev.key === "ArrowDown") {
+          ev.preventDefault();
+          state.immHistIdx = Math.max(-1, state.immHistIdx - 1);
+          $("imm-input").value = state.immHistIdx >= 0 ? state.immHistory[state.immHistIdx] : "";
+        }
+      });
+    }
+    if ($("shortcuts-close")) $("shortcuts-close").addEventListener("click", () => $("shortcuts-modal").classList.add("hidden"));
+    if ($("shortcuts-filter")) $("shortcuts-filter").addEventListener("input", renderShortcutsModal);
+    if ($("shortcuts-modal")) $("shortcuts-modal").addEventListener("click", (ev) => {
+      if (ev.target === $("shortcuts-modal")) $("shortcuts-modal").classList.add("hidden");
     });
 
     // Find bar
@@ -3942,12 +4669,36 @@
 
     // Global shortcuts (Command Palette, Settings, F5 Run, F7/Shift+F7 Form<->Code) + Custom IDE Context Menu
     document.addEventListener("keydown", (ev) => {
-      if (ev.key === "Escape") hideContextMenu();
+      if (ev.key === "Escape") { hideContextMenu(); hideTabMenu(); }
       if (ev.key === "F5") {
         ev.preventDefault();
         if (ev.shiftKey) stopRunningApp();
         else if (state.dbg.active) dbgStep("continue");
         else runBuild(true);
+      } else if (ev.key === "F4") {
+        ev.preventDefault();
+        nextBookmark();
+      } else if ((ev.metaKey || ev.ctrlKey) && ev.key === "F2") {
+        ev.preventDefault();
+        toggleBookmark();
+      } else if (ev.ctrlKey && !ev.metaKey && ev.key === "-") {
+        ev.preventDefault();
+        if (ev.shiftKey) navigateForward(); else navigateBack();
+      } else if ((ev.metaKey || ev.ctrlKey) && ev.key === "/") {
+        ev.preventDefault();
+        toggleLineComment();
+      } else if ((ev.metaKey || ev.ctrlKey) && ev.key === "\\") {
+        ev.preventDefault();
+        toggleSplitEditor();
+      } else if ((ev.metaKey || ev.ctrlKey) && ev.key === ".") {
+        ev.preventDefault();
+        showQuickFixes();
+      } else if (ev.altKey && !ev.metaKey && !ev.ctrlKey && (ev.key === "ArrowUp" || ev.key === "ArrowDown")) {
+        if (ev.target === $("code-input")) {
+          ev.preventDefault();
+          if (ev.shiftKey && ev.key === "ArrowDown") duplicateCurrentLine();
+          else moveSelectedLines(ev.key === "ArrowUp" ? -1 : 1);
+        }
       } else if (ev.key === "F10" && state.dbg.active) {
         ev.preventDefault();
         dbgStep("over");
@@ -3993,8 +4744,8 @@
       }
     });
 
-    document.addEventListener("click", () => hideContextMenu());
-    window.addEventListener("blur", () => hideContextMenu());
+    document.addEventListener("click", () => { hideContextMenu(); hideTabMenu(); });
+    window.addEventListener("blur", () => { hideContextMenu(); hideTabMenu(); });
     document.addEventListener("contextmenu", (ev) => {
       ev.preventDefault();
       if (ev.target === $("code-input")) {

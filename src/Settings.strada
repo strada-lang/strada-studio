@@ -26,6 +26,8 @@ func defaults(str $strada_ui_dir, str $workspace) scalar {
         "auto_complete"           => 1,
         "signature_help"          => 1,
         "auto_close_brackets"     => 1,
+        "auto_save"               => 0,
+        "show_minimap"            => 1,
         "default_engine"          => "libui",
         "default_form_width"      => 520,
         "default_form_height"     => 440,

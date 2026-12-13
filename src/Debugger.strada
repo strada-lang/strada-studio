@@ -481,6 +481,12 @@ func _inspect_current(str $step_out) scalar {
     return Debugger::_parse_stop_state($bt, $vars, $step_out);
 }
 
+our str $g_launch_args = "";
+
+func set_launch_args(str $args) void {
+    $g_launch_args = trim($args);
+}
+
 func start(str $file_path, str $engine_in, str $strada_ui_dir, scalar $breakpoints) scalar {
     my scalar $bres = Debugger::build_debug_binary($file_path, $engine_in, $strada_ui_dir);
     if ($bres->{"ok"} != 1) {
@@ -521,8 +527,13 @@ func start(str $file_path, str $engine_in, str $strada_ui_dir, scalar $breakpoin
             if (defined($bp) && ref($bp) eq "HASH") {
                 my str $bf = "" . ($bp->{"file"} // core::basename($file_path));
                 my int $bl = int($bp->{"line"} // 0);
+                my str $cond = exists($bp, "condition") && defined($bp->{"condition"}) ? trim("" . $bp->{"condition"}) : "";
                 if ($bl > 0) {
-                    $init_out = $init_out . Debugger::_send("breakpoint set --file " . core::basename($bf) . " --line " . $bl, 2500);
+                    my str $bcmd = "breakpoint set --file " . core::basename($bf) . " --line " . $bl;
+                    if (length($cond) > 0) {
+                        $bcmd = $bcmd . " -c " . Compiler::shell_quote($cond);
+                    }
+                    $init_out = $init_out . Debugger::_send($bcmd, 2500);
                     $bp_count = $bp_count + 1;
                 }
             }
@@ -533,6 +544,9 @@ func start(str $file_path, str $engine_in, str $strada_ui_dir, scalar $breakpoin
     }
 
     Debugger::_send("settings set target.input-path /dev/null", 2500);
+    if (length($g_launch_args) > 0) {
+        Debugger::_send("settings set target.run-args " . $g_launch_args, 2500);
+    }
     my str $run_out = Debugger::_send("run", 8000);
     return Debugger::_inspect_current($bres->{"output"} . "\n" . $run_out);
 }
@@ -560,6 +574,19 @@ func continue_run() scalar {
 func set_breakpoint(str $file, int $line) scalar {
     if (Debugger::is_active() != 1) { return { "ok" => 1, "deferred" => 1 }; }
     my str $out = Debugger::_send("breakpoint set --file " . core::basename($file) . " --line " . $line, 2500);
+    return { "ok" => 1, "output" => $out };
+}
+
+func set_breakpoint_cond(str $file, int $line, str $cond) scalar {
+    if (Debugger::is_active() != 1) { return { "ok" => 1, "deferred" => 1 }; }
+    my str $base = core::basename($file);
+    Debugger::_send("breakpoint clear --file " . $base . " --line " . $line, 2000);
+    my str $bcmd = "breakpoint set --file " . $base . " --line " . $line;
+    my str $c = trim($cond);
+    if (length($c) > 0) {
+        $bcmd = $bcmd . " -c " . Compiler::shell_quote($c);
+    }
+    my str $out = Debugger::_send($bcmd, 2500);
     return { "ok" => 1, "output" => $out };
 }
 

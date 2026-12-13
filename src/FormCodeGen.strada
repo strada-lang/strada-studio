@@ -387,6 +387,11 @@ func generate_libui(scalar $form, str $strada_ui_dir) str {
         my str $text = FormCodeGen::_hget_str($w, "text", FormCodeGen::_hget_str($w, "label", $wid));
         my str $val = FormCodeGen::_hget_str($w, "value", "");
         my int $expand = FormCodeGen::_hget_int($w, "expand", 0);
+        my int $cspan = FormCodeGen::_hget_int($w, "colSpan", 1);
+        if ($grid_cols > 0) {
+            if ($cspan < 1) { $cspan = 1; }
+            if ($cspan > $grid_cols) { $cspan = $grid_cols; }
+        }
         my str $rg = FormCodeGen::sanitize_ident(trim(FormCodeGen::_hget_str($w, "rowGroup", "")), "");
         if (length(trim(FormCodeGen::_hget_str($w, "rowGroup", ""))) == 0) { $rg = ""; }
         my scalar $evs = FormCodeGen::_widget_events($w);
@@ -613,9 +618,13 @@ func generate_libui(scalar $form, str $strada_ui_dir) str {
             $prev_rg = "";
             if ($grid_cols > 0) {
                 my int $gc = $slot_idx % $grid_cols;
+                if ($gc + $cspan > $grid_cols) {
+                    $slot_idx = $slot_idx + ($grid_cols - $gc);
+                    $gc = 0;
+                }
                 my int $gr = int($slot_idx / $grid_cols);
-                $out = $out . "    libui::grid_append(\$root, " . $target_var . ", " . $gc . ", " . $gr . ", 1, 1, 1, 0, " . $expand . ", 0);\n\n";
-                $slot_idx = $slot_idx + 1;
+                $out = $out . "    libui::grid_append(\$root, " . $target_var . ", " . $gc . ", " . $gr . ", " . $cspan . ", 1, 1, 0, " . $expand . ", 0);\n\n";
+                $slot_idx = $slot_idx + $cspan;
             } else {
                 $out = $out . "    libui::box_append(\$root, " . $target_var . ", " . $expand . ");\n\n";
             }
@@ -762,6 +771,11 @@ func generate_gtk4(scalar $form, str $strada_ui_dir) str {
         my str $val = FormCodeGen::_hget_str($w, "value", "");
         my str $style = FormCodeGen::_hget_str($w, "style", "default");
         my int $expand = FormCodeGen::_hget_int($w, "expand", 0);
+        my int $cspan = FormCodeGen::_hget_int($w, "colSpan", 1);
+        if ($grid_cols > 0) {
+            if ($cspan < 1) { $cspan = 1; }
+            if ($cspan > $grid_cols) { $cspan = $grid_cols; }
+        }
         my str $rg_raw = trim(FormCodeGen::_hget_str($w, "rowGroup", ""));
         my str $rg = length($rg_raw) > 0 ? FormCodeGen::sanitize_ident($rg_raw, "") : "";
         my scalar $evs = FormCodeGen::_widget_events($w);
@@ -1033,9 +1047,13 @@ func generate_gtk4(scalar $form, str $strada_ui_dir) str {
             $prev_rg = "";
             if ($grid_cols > 0) {
                 my int $gc = $slot_idx % $grid_cols;
+                if ($gc + $cspan > $grid_cols) {
+                    $slot_idx = $slot_idx + ($grid_cols - $gc);
+                    $gc = 0;
+                }
                 my int $gr = int($slot_idx / $grid_cols);
-                $out = $out . "        gtk4::grid_attach(\$root, " . $pack_var . ", " . $gc . ", " . $gr . ", 1, 1);\n";
-                $slot_idx = $slot_idx + 1;
+                $out = $out . "        gtk4::grid_attach(\$root, " . $pack_var . ", " . $gc . ", " . $gr . ", " . $cspan . ", 1);\n";
+                $slot_idx = $slot_idx + $cspan;
             } else {
                 $out = $out . "        gtk4::box_append(\$root, " . $pack_var . ");\n";
             }
@@ -1212,6 +1230,9 @@ func _build_html_form(scalar $form, int $is_mobile) str {
         my str $val = FormCodeGen::esc_html(FormCodeGen::_hget_str($w, "value", ""));
         my str $style = FormCodeGen::_hget_str($w, "style", "default");
         my str $rg = trim(FormCodeGen::_hget_str($w, "rowGroup", ""));
+        my int $cspan = FormCodeGen::_hget_int($w, "colSpan", 1);
+        my int $wrap_span = (($layout eq "grid2" || $layout eq "grid3") && length($rg) == 0 && $cspan > 1) ? 1 : 0;
+        if ($cspan > 3) { $cspan = 3; }
         my scalar $evs = FormCodeGen::_widget_events($w);
         my str $ea = FormCodeGen::_dom_event_attrs($wid, $evs, $wtype eq "button" ? 1 : 0);
 
@@ -1224,6 +1245,9 @@ func _build_html_form(scalar $form, int $is_mobile) str {
             $html = $html . "  </div>\n";
             $in_hrow = 0;
             $prev_rg = "";
+        }
+        if ($wrap_span == 1) {
+            $html = $html . "  <div style='grid-column:span " . $cspan . ";display:grid;'>\n";
         }
 
         if ($wtype eq "label") {
@@ -1329,6 +1353,9 @@ func _build_html_form(scalar $form, int $is_mobile) str {
             for (my int $gi = 0; $gi < size($items); $gi = $gi + 1) {
                 $html = $html . "    <div class='strada-grid-cell'>" . FormCodeGen::esc_html("" . $items->[$gi]) . "</div>\n";
             }
+            $html = $html . "  </div>\n";
+        }
+        if ($wrap_span == 1) {
             $html = $html . "  </div>\n";
         }
     }
@@ -1681,6 +1708,11 @@ func generate_stradagui(scalar $form, str $strada_ui_dir, str $backend) str {
         my str $text = FormCodeGen::_hget_str($w, "text", FormCodeGen::_hget_str($w, "label", $wid));
         my str $val = FormCodeGen::_hget_str($w, "value", "");
         my int $expand = FormCodeGen::_hget_int($w, "expand", 0);
+        my int $cspan = FormCodeGen::_hget_int($w, "colSpan", 1);
+        if ($grid_cols > 0) {
+            if ($cspan < 1) { $cspan = 1; }
+            if ($cspan > $grid_cols) { $cspan = $grid_cols; }
+        }
         my str $rg_raw = trim(FormCodeGen::_hget_str($w, "rowGroup", ""));
         my str $rg = length($rg_raw) > 0 ? FormCodeGen::sanitize_ident($rg_raw, "") : "";
         my scalar $evs = FormCodeGen::_widget_events($w);
@@ -1859,9 +1891,13 @@ func generate_stradagui(scalar $form, str $strada_ui_dir, str $backend) str {
             $prev_rg = "";
             if ($grid_cols > 0) {
                 my int $gc = $slot_idx % $grid_cols;
+                if ($gc + $cspan > $grid_cols) {
+                    $slot_idx = $slot_idx + ($grid_cols - $gc);
+                    $gc = 0;
+                }
                 my int $gr = int($slot_idx / $grid_cols);
-                $out = $out . "        StradaGUI::grid_attach(\$root, " . $target_var . ", " . $gc . ", " . $gr . ", 1, 1, " . $expand . ");\n\n";
-                $slot_idx = $slot_idx + 1;
+                $out = $out . "        StradaGUI::grid_attach(\$root, " . $target_var . ", " . $gc . ", " . $gr . ", " . $cspan . ", 1, " . $expand . ");\n\n";
+                $slot_idx = $slot_idx + $cspan;
             } else {
                 $out = $out . "        StradaGUI::box_append(\$root, " . $target_var . ", " . $expand . ");\n\n";
             }

@@ -116,6 +116,14 @@
             <input id="explorer-filter" type="text" placeholder="Filter files..." />
           </div>
           <div id="tree-container"></div>
+
+          <div id="make-tasks-sec" class="explorer-sec hidden" style="margin-top:6px;">
+            <div id="make-tasks-hdr" class="explorer-sec-hdr">
+              <span>▾ BUILD TASKS (MAKEFILE)</span>
+              <span id="make-tasks-count" class="panel-count">0</span>
+            </div>
+            <div id="make-tasks-list"></div>
+          </div>
         </div>
 
         <div id="side-search" class="sidebar-body hidden">
@@ -133,10 +141,20 @@
         <div id="side-git" class="sidebar-body hidden">
           <div class="git-hdr">
             <span id="git-branch-lbl" class="git-branch">No Git Repo</span>
-            <div style="display:flex;gap:4px;">
+            <div style="display:flex;gap:3px;">
+              <button id="git-pull-btn" class="icon-btn" title="Git Pull">↓</button>
+              <button id="git-push-btn" class="icon-btn" title="Git Push">↑</button>
+              <button id="git-blame-btn" class="icon-btn" title="Git Blame Active File">☷</button>
               <button id="git-stage-all-btn" class="icon-btn" title="Stage All Changes">+</button>
               <button id="git-refresh-btn" class="icon-btn" title="Refresh Git Status">↻</button>
             </div>
+          </div>
+          <div id="git-branch-bar" class="git-branch-bar hidden">
+            <select id="git-branch-sel" class="tb-select" style="flex:1;min-width:0;padding:3px 6px;font-size:11px;" title="Switch Git Branch"></select>
+            <button id="git-new-branch-btn" class="tb-btn" type="button" style="padding:2px 7px;font-size:11px;" title="Create New Branch">+ Branch</button>
+          </div>
+          <div id="git-init-wrap" class="git-commit-box hidden">
+            <button id="git-init-btn" class="tb-btn primary" type="button" style="width:100%;justify-content:center;">Initialize Git Repository</button>
           </div>
           <div id="git-commit-box" class="git-commit-box">
             <textarea id="git-msg" rows="2" placeholder="Commit message (Cmd+Enter to commit)..."></textarea>
@@ -204,8 +222,15 @@
           <div id="tabs-bar" class="tabs-bar"></div>
 
           <div id="editor-subbar" class="subbar hidden">
+            <div style="display:flex;align-items:center;gap:3px;">
+              <button id="nav-back-btn" class="icon-btn" title="Navigate Back (Ctrl+-)">←</button>
+              <button id="nav-fwd-btn" class="icon-btn" title="Navigate Forward (Ctrl+Shift+-)">→</button>
+            </div>
             <span id="editor-breadcrumbs" class="breadcrumbs"></span>
             <span id="hint-banner" class="hint-banner">Strada Studio</span>
+            <button id="bm-toggle-btn" class="icon-btn" title="Toggle Bookmark (Cmd+F2)">⚑</button>
+            <button id="quickfix-btn" class="icon-btn hidden" title="Quick Fixes (Cmd+.)" style="color:var(--amber);">💡</button>
+            <button id="split-editor-btn" class="icon-btn" title="Toggle Split Editor Right (Cmd+\)">◫</button>
             <button id="back-to-form-btn" class="tb-btn hidden" style="padding:2px 8px;font-size:11px;" title="Switch to Form Designer (Shift+F7)">◈ View Form</button>
             <button id="toggle-form-source-btn" class="tb-btn hidden" style="padding:2px 8px;font-size:11px;">{ } Edit JSON</button>
           </div>
@@ -251,11 +276,29 @@
 
           <!-- Code Editor Stage -->
           <div id="code-stage" class="code-stage hidden">
-            <div id="code-gutter" class="gutter"></div>
-            <div id="editor-scroll" class="editor-scroll">
-              <div class="editor-layers">
-                <pre id="code-backdrop" class="editor-backdrop" aria-hidden="true"></pre>
-                <textarea id="code-input" class="editor-input" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off"></textarea>
+            <div class="editor-primary">
+              <div id="code-gutter" class="gutter"></div>
+              <div id="editor-scroll" class="editor-scroll">
+                <div class="editor-layers">
+                  <pre id="code-backdrop" class="editor-backdrop" aria-hidden="true"></pre>
+                  <textarea id="code-input" class="editor-input" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off"></textarea>
+                </div>
+              </div>
+              <canvas id="editor-minimap" class="editor-minimap" width="76" height="600" title="Click to jump in file"></canvas>
+            </div>
+            <div id="split-pane" class="split-pane hidden">
+              <div class="split-hdr">
+                <select id="split-tab-sel" class="tb-select" style="flex:1;min-width:0;padding:2px 6px;font-size:11px;"></select>
+                <button id="split-close-btn" class="icon-btn" title="Close Split Editor">✕</button>
+              </div>
+              <div class="split-body">
+                <div id="split-gutter" class="gutter"></div>
+                <div id="split-scroll" class="editor-scroll">
+                  <div class="editor-layers">
+                    <pre id="split-backdrop" class="editor-backdrop" aria-hidden="true"></pre>
+                    <textarea id="split-input" class="editor-input" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off"></textarea>
+                  </div>
+                </div>
               </div>
             </div>
           </div>
@@ -264,6 +307,7 @@
           <div id="designer-stage" class="designer-stage hidden">
             <div class="toolbox">
               <div class="pane-title">UI Widgets</div>
+              <input id="des-tb-search" type="text" placeholder="Filter widgets..." class="des-tb-search" />
               <div id="des-toolbox-grid" class="toolbox-grid"></div>
             </div>
 
@@ -383,6 +427,8 @@
                     </div>
                   </div>
                   <div class="prop-row"><label>Main Entry File</label><input id="pm-main" type="text" placeholder="src/main.strada" /></div>
+                  <div class="prop-row"><label>Launch Arguments (Run &amp; Debug)</label><input id="pm-launch-args" type="text" placeholder="--port 8080 --verbose" /></div>
+                  <div class="prop-row"><label>Environment Variables (KEY=VAL ...)</label><input id="pm-launch-env" type="text" placeholder="STRADA_DEBUG=1 LOG_LEVEL=debug" /></div>
                   <div class="prop-row"><label>App Icon Path (PNG)</label><input id="pm-icon-path" type="text" placeholder="assets/AppIcon.png" /></div>
                   <div class="prop-row"><label>Author</label><input id="pm-author" type="text" placeholder="Your Name" /></div>
                   <div class="prop-row"><label>Copyright</label><input id="pm-copy" type="text" placeholder="Copyright © 2026" /></div>
@@ -440,9 +486,11 @@
           <div class="panel-tabs">
             <div class="panel-tab-list">
               <button class="panel-tab active" data-panel="problems">Problems <span id="prob-count" class="panel-count">0</span></button>
+              <button class="panel-tab" data-panel="tasks">Task List <span id="tasks-count" class="panel-count">0</span></button>
               <button class="panel-tab" data-panel="refs">References <span id="refs-count" class="panel-count">0</span></button>
               <button class="panel-tab" data-panel="output">Build &amp; App Output</button>
               <button class="panel-tab" data-panel="profiler">Profiler</button>
+              <button class="panel-tab" data-panel="immediate">Immediate</button>
               <button class="panel-tab" data-panel="terminal">Terminal</button>
               <button class="panel-tab" data-panel="docs">Strada Docs</button>
             </div>
@@ -454,9 +502,17 @@
 
           <div class="panel-body">
             <div id="pane-problems"></div>
+            <div id="pane-tasks" class="hidden"></div>
             <div id="pane-refs" class="hidden"></div>
             <pre id="pane-output" class="log-pre hidden"><code id="panel-output-pre"></code></pre>
             <div id="pane-profiler" class="hidden"></div>
+            <div id="pane-immediate" class="term-wrap hidden">
+              <pre id="imm-out" class="term-out"></pre>
+              <div class="term-in-row">
+                <span style="color:var(--teal);font-weight:700;">&gt;&gt;</span>
+                <input id="imm-input" type="text" placeholder="Evaluate Strada expression or statements (e.g. say(6 * 7);)..." />
+              </div>
+            </div>
             <div id="pane-terminal" class="term-wrap hidden">
               <pre id="term-out" class="term-out"></pre>
               <div class="term-in-row">
@@ -582,6 +638,21 @@
       <div id="quickopen-list" class="palette-list"></div>
     </div>
   </div>
+
+  <!-- Keyboard Shortcuts Reference Modal -->
+  <div id="shortcuts-modal" class="modal-bg hidden">
+    <div class="modal" style="width:580px;max-height:82vh;">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <h3 style="margin:0;">⌨ Keyboard Shortcuts</h3>
+        <button id="shortcuts-close" class="icon-btn" type="button">✕</button>
+      </div>
+      <input id="shortcuts-filter" type="text" placeholder="Filter shortcuts..." style="padding:6px 10px;border-radius:6px;border:1px solid var(--border);background:var(--bg);font-size:12px;outline:none;" />
+      <div id="shortcuts-body" class="shortcuts-grid"></div>
+    </div>
+  </div>
+
+  <!-- Tab Context Menu -->
+  <div id="tab-ctx-menu" class="tab-ctx-menu hidden"></div>
 
   <script>
 /*__STRADA_LANG_JS__*/

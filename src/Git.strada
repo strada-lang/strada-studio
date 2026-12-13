@@ -149,3 +149,88 @@ func log_recent(str $root, int $limit) scalar {
     }
     return { "ok" => 1, "commits" => \@commits };
 }
+
+func init_repo(str $root) scalar {
+    if (core::is_dir($root) != 1) {
+        return { "ok" => 0, "output" => "Directory not found: " . $root };
+    }
+    my scalar $r = Git::_git_cmd($root, "init");
+    return { "ok" => ($r->{"code"} == 0 ? 1 : 0), "output" => $r->{"output"} };
+}
+
+func branches(str $root) scalar {
+    if (Git::is_repo($root) != 1) {
+        return { "ok" => 1, "is_repo" => 0, "current" => "", "branches" => [] };
+    }
+    my scalar $rc = Git::_git_cmd($root, "rev-parse --abbrev-ref HEAD");
+    my str $cur = $rc->{"code"} == 0 ? trim("" . $rc->{"output"}) : "HEAD";
+    my scalar $rb = Git::_git_cmd($root, "branch --format=" . Compiler::shell_quote("%(refname:short)"));
+    my array @list = ();
+    if ($rb->{"code"} == 0) {
+        my array @lines = split("\n", "" . $rb->{"output"});
+        foreach my str $ln (@lines) {
+            my str $t = trim($ln);
+            if (length($t) > 0) { push(@list, $t); }
+        }
+    }
+    return { "ok" => 1, "is_repo" => 1, "current" => $cur, "branches" => \@list };
+}
+
+func checkout(str $root, str $branch, int $create) scalar {
+    my str $b = trim($branch);
+    if (length($b) == 0) {
+        return { "ok" => 0, "output" => "Branch name cannot be empty." };
+    }
+    my str $flag = $create ? "checkout -b " : "checkout ";
+    my scalar $r = Git::_git_cmd($root, $flag . Compiler::shell_quote($b));
+    return { "ok" => ($r->{"code"} == 0 ? 1 : 0), "branch" => $b, "output" => $r->{"output"} };
+}
+
+func pull(str $root) scalar {
+    if (Git::is_repo($root) != 1) { return { "ok" => 0, "output" => "Not a Git repository." }; }
+    my scalar $r = Git::_git_cmd($root, "pull");
+    return { "ok" => ($r->{"code"} == 0 ? 1 : 0), "output" => $r->{"output"} };
+}
+
+func push(str $root) scalar {
+    if (Git::is_repo($root) != 1) { return { "ok" => 0, "output" => "Not a Git repository." }; }
+    my scalar $r = Git::_git_cmd($root, "push");
+    return { "ok" => ($r->{"code"} == 0 ? 1 : 0), "output" => $r->{"output"} };
+}
+
+func show_commit(str $root, str $hash) scalar {
+    my str $h = trim($hash);
+    if (Git::is_repo($root) != 1 || length($h) == 0) {
+        return { "ok" => 0, "diff" => "" };
+    }
+    my scalar $r = Git::_git_cmd($root, "show --stat -p " . Compiler::shell_quote($h));
+    return { "ok" => ($r->{"code"} == 0 ? 1 : 0), "hash" => $h, "diff" => "" . $r->{"output"} };
+}
+
+func blame(str $root, str $rel_path) scalar {
+    my str $rp = trim($rel_path);
+    if (Git::is_repo($root) != 1 || length($rp) == 0) {
+        return { "ok" => 0, "lines" => [], "raw" => "Not tracked in a Git repository." };
+    }
+    my scalar $r = Git::_git_cmd($root, "blame -w --date=short -- " . Compiler::shell_quote($rp));
+    if ($r->{"code"} != 0) {
+        return { "ok" => 0, "lines" => [], "raw" => "" . $r->{"output"} };
+    }
+    my array @out = ();
+    my array @raw_lines = split("\n", "" . $r->{"output"});
+    my int $max = size(@raw_lines);
+    if ($max > 600) { $max = 600; }
+    for (my int $i = 0; $i < $max; $i = $i + 1) {
+        my str $ln = $raw_lines[$i];
+        if ($ln =~ /^(\^?[0-9a-fA-F]+)\s+(?:[^\s(]+)?\s*\((.+?)\s+(\d{4}-\d{2}-\d{2})\s+\d+\)\s?(.*)$/) {
+            push(@out, {
+                "line"   => $i + 1,
+                "hash"   => $1,
+                "author" => trim($2),
+                "date"   => $3,
+                "text"   => $4
+            });
+        }
+    }
+    return { "ok" => 1, "path" => $rp, "lines" => \@out, "raw" => "" . $r->{"output"} };
+}
