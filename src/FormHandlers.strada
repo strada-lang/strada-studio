@@ -52,6 +52,108 @@ func default_content(str $pkg) str {
         "version \"1.0.0\";\n";
 }
 
+func _collect_ctx_handlers(scalar $items, str $wid, scalar $out, scalar $seen) void {
+    if (!defined($items) || ref($items) ne "ARRAY") {
+        return;
+    }
+    for (my int $i = 0; $i < size($items); $i = $i + 1) {
+        my scalar $it = $items->[$i];
+        if (!defined($it) || ref($it) ne "HASH") { next; }
+        if (exists($it, "onClick") && defined($it->{"onClick"})) {
+            my str $h = trim("" . $it->{"onClick"});
+            if (FormCodeGen::_is_handler_ident($h) == 1 && !exists($seen, $h)) {
+                $seen->{$h} = 1;
+                push(@{$out}, { "fn" => $h, "wid" => $wid, "ev" => "onClick" });
+            }
+        }
+        if (exists($it, "submenu") && ref($it->{"submenu"}) eq "ARRAY") {
+            FormHandlers::_collect_ctx_handlers($it->{"submenu"}, $wid, $out, $seen);
+        }
+    }
+}
+
+func collect_form_handlers(scalar $form) scalar {
+    my array @out = ();
+    my hash %seen = ();
+    if (!defined($form) || ref($form) ne "HASH") {
+        return \@out;
+    }
+    if (exists($form, "widgets") && ref($form->{"widgets"}) eq "ARRAY") {
+        my scalar $widgets = $form->{"widgets"};
+        my int $wn = size($widgets);
+        for (my int $i = 0; $i < $wn; $i = $i + 1) {
+            my scalar $w = $widgets->[$i];
+            if (!defined($w) || ref($w) ne "HASH") { next; }
+            my str $wid = FormCodeGen::_hget_str($w, "id", "w_" . ($i + 1));
+            if (exists($w, "onClick") && defined($w->{"onClick"})) {
+                my str $h = trim("" . $w->{"onClick"});
+                if (FormCodeGen::_is_handler_ident($h) == 1 && !exists(\%seen, $h)) {
+                    $seen{$h} = 1;
+                    push(@out, { "fn" => $h, "wid" => $wid, "ev" => "onClick" });
+                }
+            }
+            if (exists($w, "events") && ref($w->{"events"}) eq "HASH") {
+                my scalar $evs = $w->{"events"};
+                my array @keys = keys(%{$evs});
+                for (my int $k = 0; $k < size(@keys); $k = $k + 1) {
+                    my str $ek = $keys[$k];
+                    if (defined($evs->{$ek})) {
+                        my str $h = trim("" . $evs->{$ek});
+                        if (FormCodeGen::_is_handler_ident($h) == 1 && !exists(\%seen, $h)) {
+                            $seen{$h} = 1;
+                            push(@out, { "fn" => $h, "wid" => $wid, "ev" => $ek });
+                        }
+                    }
+                }
+            }
+            if (exists($w, "contextMenu") && ref($w->{"contextMenu"}) eq "ARRAY") {
+                FormHandlers::_collect_ctx_handlers($w->{"contextMenu"}, $wid, \@out, \%seen);
+            }
+        }
+    }
+    if (exists($form, "menubar") && ref($form->{"menubar"}) eq "ARRAY") {
+        my scalar $menus = $form->{"menubar"};
+        my int $mn = size($menus);
+        for (my int $m = 0; $m < $mn; $m = $m + 1) {
+            my scalar $menu = $menus->[$m];
+            if (!defined($menu) || ref($menu) ne "HASH") { next; }
+            if (exists($menu, "items") && ref($menu->{"items"}) eq "ARRAY") {
+                my scalar $items = $menu->{"items"};
+                my int $in = size($items);
+                for (my int $j = 0; $j < $in; $j = $j + 1) {
+                    my scalar $it = $items->[$j];
+                    if (!defined($it) || ref($it) ne "HASH") { next; }
+                    if (exists($it, "onClick") && defined($it->{"onClick"})) {
+                        my str $h = trim("" . $it->{"onClick"});
+                        if (FormCodeGen::_is_handler_ident($h) == 1 && !exists(\%seen, $h)) {
+                            $seen{$h} = 1;
+                            push(@out, { "fn" => $h, "wid" => "menu", "ev" => "onClick" });
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (exists($form, "events") && ref($form->{"events"}) eq "HASH") {
+        my scalar $fevs = $form->{"events"};
+        my array @fkeys = keys(%{$fevs});
+        for (my int $fi = 0; $fi < size(@fkeys); $fi = $fi + 1) {
+            my str $fk = $fkeys[$fi];
+            if (defined($fevs->{$fk})) {
+                my str $h = trim("" . $fevs->{$fk});
+                if (FormCodeGen::_is_handler_ident($h) == 1 && !exists(\%seen, $h)) {
+                    $seen{$h} = 1;
+                    push(@out, { "fn" => $h, "wid" => "form", "ev" => $fk });
+                }
+            }
+        }
+    }
+    if (exists($form, "contextMenu") && ref($form->{"contextMenu"}) eq "ARRAY") {
+        FormHandlers::_collect_ctx_handlers($form->{"contextMenu"}, "context", \@out, \%seen);
+    }
+    return \@out;
+}
+
 func _ctx_items_has_handler(scalar $items, str $fn_name) int {
     if (!defined($items) || ref($items) ne "ARRAY") {
         return 0;
@@ -187,6 +289,50 @@ func _find_func_line(str $content, str $fn_name) int {
     return 0;
 }
 
+func _handler_stub(str $clean_fn, str $wid, str $ev) str {
+    return "\nfunc " . $clean_fn . "(scalar \$ctx) void {\n" .
+        "    # Handle " . $ev . " for " . $wid . " (type \$ctx-> for autocomplete)\n" .
+        "    say(\"" . FormCodeGen::esc_str($wid . " " . $ev) . "\");\n" .
+        "    if (exists(\$ctx, \"message\")) {\n" .
+        "        \$ctx->{\"message\"} = \"" . FormCodeGen::esc_str($wid . " [" . $ev . "]") . "\";\n" .
+        "    }\n" .
+        "}\n";
+}
+
+func ensure_all_handlers(str $form_path, scalar $form, str $initial_content) scalar {
+    my str $hpath = FormHandlers::handlers_path($form_path, $form);
+    my int $had_initial = length(trim($initial_content)) > 0 ? 1 : 0;
+    my str $content = $initial_content;
+    if ($had_initial == 0) {
+        my scalar $ef = FormHandlers::ensure_file($form_path, $form);
+        $content = "" . $ef->{"content"};
+    }
+    my scalar $needed = FormHandlers::collect_form_handlers($form);
+    my int $added = 0;
+    for (my int $i = 0; $i < size($needed); $i = $i + 1) {
+        my scalar $item = $needed->[$i];
+        my str $wid = "" . $item->{"wid"};
+        my str $ev = "" . $item->{"ev"};
+        my str $clean_fn = FormCodeGen::sanitize_ident("" . $item->{"fn"}, FormHandlers::handler_fn_name($wid, $ev));
+        if (FormHandlers::_find_func_line($content, $clean_fn) == 0) {
+            if (length($content) > 0 && substr($content, length($content) - 1, 1) ne "\n") {
+                $content = $content . "\n";
+            }
+            $content = $content . FormHandlers::_handler_stub($clean_fn, $wid, $ev);
+            $added = $added + 1;
+        }
+    }
+    if ($had_initial == 1 || $added > 0 || core::is_file($hpath) == 0) {
+        Workspace::write_file($hpath, $content);
+    }
+    return {
+        "ok"      => 1,
+        "path"    => $hpath,
+        "content" => $content,
+        "added"   => $added
+    };
+}
+
 func ensure_handler(str $form_path, scalar $form, str $fn_name, str $wid, str $ev) scalar {
     my scalar $ef = FormHandlers::ensure_file($form_path, $form);
     my str $hpath = "" . $ef->{"path"};
@@ -210,14 +356,7 @@ func ensure_handler(str $form_path, scalar $form, str $fn_name, str $wid, str $e
     if (length($content) > 0 && substr($content, length($content) - 1, 1) ne "\n") {
         $content = $content . "\n";
     }
-    my str $stub = "\nfunc " . $clean_fn . "(scalar \$ctx) void {\n" .
-        "    # Handle " . $ev . " for " . $wid . " (type \$ctx-> for autocomplete)\n" .
-        "    say(\"" . FormCodeGen::esc_str($wid . " " . $ev) . "\");\n" .
-        "    if (exists(\$ctx, \"message\")) {\n" .
-        "        \$ctx->{\"message\"} = \"" . FormCodeGen::esc_str($wid . " [" . $ev . "]") . "\";\n" .
-        "    }\n" .
-        "}\n";
-    $content = $content . $stub;
+    $content = $content . FormHandlers::_handler_stub($clean_fn, $wid, $ev);
     Workspace::write_file($hpath, $content);
     my int $line = FormHandlers::_find_func_line($content, $clean_fn);
     return {
@@ -232,19 +371,17 @@ func ensure_handler(str $form_path, scalar $form, str $fn_name, str $wid, str $e
 }
 
 func sync_form_files(str $form_path, scalar $form, str $handlers_content, str $strada_ui_dir) scalar {
-    my str $hpath = FormHandlers::handlers_path($form_path, $form);
+    my scalar $ens = FormHandlers::ensure_all_handlers($form_path, $form, $handlers_content);
+    my str $hpath = "" . $ens->{"path"};
     my str $upath = FormHandlers::ui_path($form_path, $form);
-    if (length(trim($handlers_content)) > 0) {
-        Workspace::write_file($hpath, $handlers_content);
-    } else {
-        FormHandlers::ensure_file($form_path, $form);
-    }
     my str $ui_code = FormCodeGen::generate($form, "", $strada_ui_dir);
     my scalar $wres = Workspace::write_file($upath, $ui_code);
     return {
-        "ok"            => ($wres->{"ok"} == 1 ? 1 : 0),
-        "ui_path"       => $upath,
-        "handlers_path" => $hpath,
-        "code"          => $ui_code
+        "ok"               => ($wres->{"ok"} == 1 ? 1 : 0),
+        "ui_path"          => $upath,
+        "handlers_path"    => $hpath,
+        "handlers_content" => "" . $ens->{"content"},
+        "handlers_added"   => int($ens->{"added"}),
+        "code"             => $ui_code
     };
 }

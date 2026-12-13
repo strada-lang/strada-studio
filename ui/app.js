@@ -1015,7 +1015,7 @@
         }
         const sres = await window.form_sync_files(tab.path, designer.form, hText);
         if (sres && sres.ok) {
-          updateOpenTabContent(sres.ui_path, sres.code || "");
+          applyFormSyncResult(sres);
           await refreshTree();
         }
       } else if (!tab.isForm && tab.name.endsWith("Handlers.strada")) {
@@ -2616,7 +2616,7 @@
       }
       const sres = await window.form_sync_files(tab.path, form, hText);
       await refreshTree();
-      if (sres && sres.ok) updateOpenTabContent(sres.ui_path, sres.code || "");
+      applyFormSyncResult(sres);
       const rp = (sres && sres.ui_path) || joinPath(state.info.workspace, (form.name || "MainForm") + ".strada");
       return { path: rp, engine: form.engine || selectedEngine(), label: rp.replace(/^.*\//, "") };
     }
@@ -2681,7 +2681,7 @@
           if (hl && hl.ok) hText = hl.content || "";
         }
         const sres = await window.form_sync_files(formPath, fobj, hText);
-        if (sres && sres.ok) updateOpenTabContent(sres.ui_path, sres.code || "");
+        applyFormSyncResult(sres);
       }
     }
 
@@ -2781,13 +2781,19 @@
     return openH.content || "";
   }
 
+  function applyFormSyncResult(sres) {
+    if (!sres || !sres.ok) return;
+    if (sres.ui_path) updateOpenTabContent(sres.ui_path, sres.code || "");
+    if (sres.handlers_path && typeof sres.handlers_content === "string" && sres.handlers_content.length > 0) {
+      updateOpenTabContent(sres.handlers_path, sres.handlers_content);
+    }
+  }
+
   async function syncFormPairFromHandlers(handlersPath, handlersContent, formPath) {
     const formObj = await readFormObjForPath(formPath);
     if (!formObj || !window.form_sync_files) return null;
     const sres = await window.form_sync_files(formPath, formObj, handlersContent || "");
-    if (sres && sres.ok) {
-      updateOpenTabContent(sres.ui_path, sres.code || "");
-    }
+    applyFormSyncResult(sres);
     return { sres, formObj };
   }
 
@@ -3004,7 +3010,7 @@
 
     const sres = await window.form_sync_files(fpath, formObj, res.content || "");
     await refreshTree();
-    if (sres && sres.ok) updateOpenTabContent(sres.ui_path, sres.code || "");
+    applyFormSyncResult(sres);
 
     state.vbSelectionHint = evSpec.kind === "widget"
       ? { obj: evSpec.wid, ev: evSpec.ev }
@@ -3037,7 +3043,7 @@
 
     const sres = await window.form_sync_files(fpath, formObj, hContent);
     await refreshTree();
-    if (sres && sres.ok) updateOpenTabContent(sres.ui_path, sres.code || "");
+    applyFormSyncResult(sres);
 
     await openFile(hPath, 1);
     renderTabs();
@@ -3097,7 +3103,7 @@
         const sres = await window.form_sync_files(fpath, form, hText);
         await refreshTree();
         if (sres && sres.ok) {
-          updateOpenTabContent(sres.ui_path, sres.code || "");
+          applyFormSyncResult(sres);
           setStatus("Saved & synced " + sres.handlers_path + " & " + sres.ui_path);
         }
       },
@@ -3127,7 +3133,7 @@
     }
     const sres = await window.form_sync_files(fpath, form, hText);
     await refreshTree();
-    if (sres && sres.ok) updateOpenTabContent(sres.ui_path, sres.code || "");
+    applyFormSyncResult(sres);
     const runPath = (sres && sres.ui_path) || joinPath(state.info.workspace, (form.name || "MainForm") + ".strada");
 
     switchBottomTab("output");

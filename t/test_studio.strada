@@ -1220,6 +1220,38 @@ func main(int $argc, array @argv) int {
        Analyzer::hover_info("StradaGUI::widget_set_tooltip")->{"found"} == 1,
        "Analyzer::hover_info indexes complete FormContext, dialog, and widget state APIs");
 
+    # Regression: FormHandlers::sync_form_files auto-generates missing handler stubs (preserving existing code)
+    my str $sync_dir = $tmp_ws . "/sync_auto_proj";
+    core::mkdir($sync_dir, 493);
+    my str $sync_fpath = $sync_dir . "/LoginDemo.sform.json";
+    my scalar $sync_form = {
+        "name" => "LoginDemo",
+        "title" => "Sign In",
+        "engine" => "stradagui",
+        "width" => 420,
+        "height" => 320,
+        "contextMenu" => [
+            { "label" => "More", "type" => "submenu", "submenu" => [
+                { "label" => "About", "type" => "item", "action" => "ctx.about", "onClick" => "on_ctx_about" }
+            ]}
+        ],
+        "widgets" => [
+            { "id" => "btn_existing", "type" => "button", "text" => "Existing", "events" => { "onClick" => "on_btn_existing" } },
+            { "id" => "btn_login", "type" => "button", "text" => "Sign In", "events" => { "onClick" => "on_btn_login_onClick" } }
+        ]
+    };
+    my str $initial_handlers = "package LoginDemoHandlers;\nversion \"1.0.0\";\n\nfunc on_btn_existing(scalar \$ctx) void {\n    say(\"kept_user_body\");\n}\n";
+    my scalar $sync_res = FormHandlers::sync_form_files($sync_fpath, $sync_form, $initial_handlers, $ui_dir);
+    my str $sync_h_disk = "" . (core::slurp($sync_res->{"handlers_path"}) // "");
+    my scalar $sync_chk = Compiler::check_code($sync_res->{"ui_path"}, $sync_res->{"code"}, $ui_dir);
+    ok($sync_res->{"ok"} == 1 &&
+       int($sync_res->{"handlers_added"}) == 2 &&
+       index($sync_h_disk, "kept_user_body") >= 0 &&
+       index($sync_h_disk, "func on_btn_login_onClick(scalar \$ctx) void") >= 0 &&
+       index($sync_h_disk, "func on_ctx_about(scalar \$ctx) void") >= 0 &&
+       $sync_chk->{"ok"} == 1,
+       "FormHandlers::sync_form_files auto-creates missing template/submenu stubs & passes strada --check");
+
     core::system("rm -rf " . Compiler::shell_quote($tmp_ws));
     say("1.." . $g_tests);
     if ($g_fails > 0) {
