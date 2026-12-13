@@ -11,6 +11,219 @@ use ProjectGen;
 use Settings;
 use ProjectMeta;
 
+__C__ {
+#include <pthread.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdio.h>
+#include <stdint.h>
+#include <sys/wait.h>
+#include "webview/api.h"
+
+extern int strada_studio_spawn_detached(const char *dir, const char *bin, const char *log_path);
+
+typedef struct {
+    webview_t w;
+    char *id;
+    char *cmd;
+    char *cli_cmd;
+    char *dir;
+    char *bin;
+    char *engine;
+    int run_mode; /* 0 = build/mobile, 1 = GUI spawn_detached, 2 = CLI build+run, 3 = terminal */
+    char *result_json;
+} StudioAsyncJob;
+
+typedef struct {
+    char *data;
+    size_t len;
+    size_t cap;
+} StudioStrBuf;
+
+static void sb_init(StudioStrBuf *sb, size_t init_cap) {
+    sb->cap = init_cap > 64 ? init_cap : 256;
+    sb->len = 0;
+    sb->data = (char *)malloc(sb->cap);
+    if (sb->data) sb->data[0] = '\0';
+}
+
+static void sb_append_len(StudioStrBuf *sb, const char *s, size_t n) {
+    if (!sb->data || !s || n == 0) return;
+    if (sb->len + n + 1 > sb->cap) {
+        size_t ncap = (sb->cap + n + 64) * 2;
+        char *nb = (char *)realloc(sb->data, ncap);
+        if (!nb) return;
+        sb->data = nb;
+        sb->cap = ncap;
+    }
+    memcpy(sb->data + sb->len, s, n);
+    sb->len += n;
+    sb->data[sb->len] = '\0';
+}
+
+static void sb_append(StudioStrBuf *sb, const char *s) {
+    if (s) sb_append_len(sb, s, strlen(s));
+}
+
+static void sb_append_json_str(StudioStrBuf *sb, const char *s) {
+    sb_append_len(sb, "\"", 1);
+    if (s) {
+        for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+            unsigned char c = *p;
+            if (c == '"') sb_append_len(sb, "\\\"", 2);
+            else if (c == '\\') sb_append_len(sb, "\\\\", 2);
+            else if (c == '\b') sb_append_len(sb, "\\b", 2);
+            else if (c == '\f') sb_append_len(sb, "\\f", 2);
+            else if (c == '\n') sb_append_len(sb, "\\n", 2);
+            else if (c == '\r') sb_append_len(sb, "\\r", 2);
+            else if (c == '\t') sb_append_len(sb, "\\t", 2);
+            else if (c < 0x20) {
+                char hex[7];
+                snprintf(hex, sizeof(hex), "\\u%04x", (unsigned int)c);
+                sb_append_len(sb, hex, 6);
+            } else {
+                sb_append_len(sb, (const char *)&c, 1);
+            }
+        }
+    }
+    sb_append_len(sb, "\"", 1);
+}
+
+static char *studio_popen_capture_c(const char *cmd, int *out_rc) {
+    *out_rc = -1;
+    FILE *fp = popen(cmd ? cmd : "", "r");
+    if (!fp) return strdup("Failed to spawn command");
+    StudioStrBuf sb;
+    sb_init(&sb, 4096);
+    char tmp[1024];
+    size_t n;
+    while ((n = fread(tmp, 1, sizeof(tmp), fp)) > 0) {
+        sb_append_len(&sb, tmp, n);
+    }
+    int st = pclose(fp);
+    *out_rc = WIFEXITED(st) ? WEXITSTATUS(st) : st;
+    return sb.data ? sb.data : strdup("");
+}
+
+static void studio_free_job(StudioAsyncJob *job) {
+    if (!job) return;
+    free(job->id);
+    free(job->cmd);
+    free(job->cli_cmd);
+    free(job->dir);
+    free(job->bin);
+    free(job->engine);
+    free(job->result_json);
+    free(job);
+}
+
+static void studio_finish_job_cb(webview_t w, void *arg) {
+    StudioAsyncJob *job = (StudioAsyncJob *)arg;
+    if (!job) return;
+    webview_return(w, job->id ? job->id : "", 0,
+                   job->result_json ? job->result_json : "{\"ok\":0,\"code\":1,\"output\":\"Internal error\"}");
+    studio_free_job(job);
+}
+
+static void *studio_worker_thread(void *arg) {
+    StudioAsyncJob *job = (StudioAsyncJob *)arg;
+    int rc = -1;
+    int launched = 0;
+    int spawn_pid = 0;
+    char *out = studio_popen_capture_c(job->cmd, &rc);
+
+    if (rc == 0 && job->run_mode == 1) {
+        spawn_pid = strada_studio_spawn_detached(job->dir, job->bin, "/tmp/strada-studio-app.log");
+        StudioStrBuf comb;
+        sb_init(&comb, 4096);
+        sb_append(&comb, out);
+        free(out);
+        char msg[2048];
+        if (spawn_pid > 0) {
+            launched = 1;
+            snprintf(msg, sizeof(msg), "\nLaunched GUI application (%s): %s (pid %d)",
+                     job->engine ? job->engine : "gui",
+                     job->bin ? job->bin : "",
+                     spawn_pid);
+        } else {
+            rc = 1;
+            snprintf(msg, sizeof(msg), "\nFailed to launch GUI application: %s",
+                     job->bin ? job->bin : "");
+        }
+        sb_append(&comb, msg);
+        out = comb.data ? comb.data : strdup("");
+    } else if (rc == 0 && job->run_mode == 2 && job->cli_cmd && job->cli_cmd[0]) {
+        free(out);
+        out = studio_popen_capture_c(job->cli_cmd, &rc);
+    }
+
+    StudioStrBuf js;
+    sb_init(&js, 4096);
+    char num[128];
+    snprintf(num, sizeof(num), "{\"ok\":%d,\"code\":%d,\"launched\":%d,\"pid\":%d,\"engine\":",
+             rc == 0 ? 1 : 0, rc, launched, spawn_pid);
+    sb_append(&js, num);
+    sb_append_json_str(&js, job->engine ? job->engine : "");
+    sb_append(&js, ",\"binary\":");
+    sb_append_json_str(&js, job->bin ? job->bin : "");
+    sb_append(&js, ",\"output\":");
+    sb_append_json_str(&js, out ? out : "");
+    sb_append(&js, "}");
+    free(out);
+
+    job->result_json = js.data;
+    if (webview_dispatch(job->w, studio_finish_job_cb, job) != WEBVIEW_ERROR_OK) {
+        studio_free_job(job);
+    }
+    return NULL;
+}
+
+static void studio_start_async_job(webview_t w, const char *id, const char *cmd, const char *cli_cmd,
+                                   const char *dir, const char *bin, const char *engine, int run_mode) {
+    StudioAsyncJob *job = (StudioAsyncJob *)calloc(1, sizeof(StudioAsyncJob));
+    if (!job) {
+        webview_return(w, id ? id : "", 0, "{\"ok\":0,\"code\":1,\"output\":\"Out of memory\"}");
+        return;
+    }
+    job->w = w;
+    job->id = strdup(id ? id : "");
+    job->cmd = strdup(cmd ? cmd : "");
+    job->cli_cmd = strdup(cli_cmd ? cli_cmd : "");
+    job->dir = strdup(dir ? dir : "");
+    job->bin = strdup(bin ? bin : "");
+    job->engine = strdup(engine ? engine : "");
+    job->run_mode = run_mode;
+
+    pthread_attr_t attr;
+    pthread_t th;
+    if (pthread_attr_init(&attr) == 0) {
+        pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+        if (pthread_create(&th, &attr, studio_worker_thread, job) == 0) {
+            pthread_attr_destroy(&attr);
+            return;
+        }
+        pthread_attr_destroy(&attr);
+    }
+    webview_return(w, job->id, 0, "{\"ok\":0,\"code\":1,\"output\":\"Failed to start worker thread\"}");
+    studio_free_job(job);
+}
+}
+
+func _launch_async(int $win_h, str $id, str $cmd, str $cli_cmd, str $dir, str $bin, str $eng, int $rmode) void {
+    __C__ {
+        webview_t wv = (webview_t)(intptr_t)strada_to_int(win_h);
+        char *cid = strada_to_str(id);
+        char *ccmd = strada_to_str(cmd);
+        char *ccli = strada_to_str(cli_cmd);
+        char *cdir = strada_to_str(dir);
+        char *cbin = strada_to_str(bin);
+        char *ceng = strada_to_str(eng);
+        int mode = (int)strada_to_int(rmode);
+        studio_start_async_job(wv, cid, ccmd, ccli, cdir, cbin, ceng, mode);
+        free(cid); free(ccmd); free(ccli); free(cdir); free(cbin); free(ceng);
+    }
+}
+
 our str $g_studio_dir = ".";
 our str $g_strada_ui_dir = "";
 our str $g_workspace = ".";
@@ -250,14 +463,35 @@ func main(int $argc, array @argv) int {
         return JSON::encode(Analyzer::hover_info(_arg_str($a, 0, "")));
     });
 
-    WebView::bind_sync($w, "code_build", func (str $req) str {
+    WebView::bind($w, "code_build", func (str $id, str $req) void {
         my scalar $a = _decode_args($req);
-        return JSON::encode(Compiler::build_file(_arg_str($a, 0, ""), _arg_str($a, 1, "auto"), $g_strada_ui_dir));
+        my scalar $prep = Compiler::prepare_build(_arg_str($a, 0, ""), _arg_str($a, 1, "auto"), $g_strada_ui_dir);
+        if ($prep->{"ok"} != 1) {
+            WebView::return_result($w, $id, 0, JSON::encode($prep));
+            return;
+        }
+        _launch_async($w, $id, "" . $prep->{"cmd"}, "", "" . $prep->{"dir"}, "" . $prep->{"binary"}, "" . $prep->{"engine"}, 0);
     });
 
-    WebView::bind_sync($w, "code_run", func (str $req) str {
+    WebView::bind($w, "code_run", func (str $id, str $req) void {
         my scalar $a = _decode_args($req);
-        return JSON::encode(Compiler::run_file(_arg_str($a, 0, ""), _arg_str($a, 1, "auto"), $g_strada_ui_dir));
+        my scalar $prep = Compiler::prepare_build(_arg_str($a, 0, ""), _arg_str($a, 1, "auto"), $g_strada_ui_dir);
+        if ($prep->{"ok"} != 1) {
+            WebView::return_result($w, $id, 0, JSON::encode($prep));
+            return;
+        }
+        my str $dir = "" . $prep->{"dir"};
+        my str $bin = "" . $prep->{"binary"};
+        my str $eng = "" . $prep->{"engine"};
+        my str $cli_cmd = "";
+        my int $rmode = 0;
+        if ($eng eq "libui" || $eng eq "gtk4" || $eng eq "webview") {
+            $rmode = 1;
+        } elsif ($eng ne "mobile") {
+            $rmode = 2;
+            $cli_cmd = "cd " . Compiler::shell_quote($dir) . " && " . Compiler::shell_quote($bin) . " </dev/null 2>&1";
+        }
+        _launch_async($w, $id, "" . $prep->{"cmd"}, $cli_cmd, $dir, $bin, $eng, $rmode);
     });
 
     WebView::bind_sync($w, "code_build_ios", func (str $req) str {
@@ -316,9 +550,13 @@ func main(int $argc, array @argv) int {
     });
 
     # Terminal & Docs
-    WebView::bind_sync($w, "term_exec", func (str $req) str {
+    WebView::bind($w, "term_exec", func (str $id, str $req) void {
         my scalar $a = _decode_args($req);
-        return JSON::encode(Compiler::run_terminal(_arg_str($a, 0, $g_workspace), _arg_str($a, 1, "")));
+        my str $cwd = _arg_str($a, 0, $g_workspace);
+        my str $tcmd = _arg_str($a, 1, "");
+        my str $dir = core::is_dir($cwd) == 1 ? $cwd : ".";
+        my str $full = "cd " . Compiler::shell_quote($dir) . " && " . $tcmd . " </dev/null 2>&1";
+        _launch_async($w, $id, $full, "", $dir, "", "cli", 3);
     });
 
     WebView::bind_sync($w, "docs_get", func (str $req) str {

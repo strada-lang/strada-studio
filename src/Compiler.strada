@@ -5,7 +5,103 @@ __C__ {
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <errno.h>
+#include <signal.h>
 #include <sys/wait.h>
+
+int strada_studio_spawn_detached(const char *dir, const char *bin, const char *log_path) {
+    if (!bin || !bin[0]) return -1;
+    int pfd[2];
+    if (pipe(pfd) != 0) return -1;
+
+    pid_t p1 = fork();
+    if (p1 < 0) {
+        close(pfd[0]);
+        close(pfd[1]);
+        return -1;
+    }
+
+    if (p1 == 0) {
+        close(pfd[0]);
+        (void)setsid();
+        pid_t p2 = fork();
+        if (p2 == 0) {
+            close(pfd[1]);
+            if (dir && dir[0]) {
+                if (chdir(dir) != 0) { /* best effort */ }
+            }
+            int fd_in = open("/dev/null", O_RDONLY);
+            if (fd_in >= 0) {
+                dup2(fd_in, STDIN_FILENO);
+                if (fd_in > 2) close(fd_in);
+            }
+            const char *lp = (log_path && log_path[0]) ? log_path : "/tmp/strada-studio-app.log";
+            int fd_out = open(lp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+            if (fd_out < 0) fd_out = open("/dev/null", O_WRONLY);
+            if (fd_out >= 0) {
+                dup2(fd_out, STDOUT_FILENO);
+                dup2(fd_out, STDERR_FILENO);
+                if (fd_out > 2) close(fd_out);
+            }
+            long sc_max = sysconf(_SC_OPEN_MAX);
+            int maxfd = (sc_max > 3 && sc_max <= 1024) ? (int)sc_max : 1024;
+            for (int fd = 3; fd < maxfd; fd++) {
+                close(fd);
+            }
+            char *argv[2];
+            argv[0] = (char *)bin;
+            argv[1] = NULL;
+            execv(bin, argv);
+            _exit(127);
+        }
+        int gpid = (p2 > 0) ? (int)p2 : -1;
+        ssize_t w = 0;
+        while (w < (ssize_t)sizeof(gpid)) {
+            ssize_t n = write(pfd[1], ((const char *)&gpid) + w, sizeof(gpid) - (size_t)w);
+            if (n < 0) {
+                if (errno == EINTR) continue;
+                break;
+            }
+            w += n;
+        }
+        close(pfd[1]);
+        _exit(0);
+    }
+
+    close(pfd[1]);
+    int gpid = -1;
+    ssize_t r = 0;
+    while (r < (ssize_t)sizeof(gpid)) {
+        ssize_t n = read(pfd[0], ((char *)&gpid) + r, sizeof(gpid) - (size_t)r);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (n == 0) break;
+        r += n;
+    }
+    close(pfd[0]);
+    int st = 0;
+    while (waitpid(p1, &st, 0) < 0 && errno == EINTR) {}
+    return (r == (ssize_t)sizeof(gpid)) ? gpid : -1;
+}
+}
+
+func spawn_detached(str $dir, str $bin, str $log_path) int {
+    my int $pid = -1;
+    __C__ {
+        char *d = strada_to_str(dir);
+        char *b = strada_to_str(bin);
+        char *l = strada_to_str(log_path);
+        int g = strada_studio_spawn_detached(d, b, l);
+        free(d);
+        free(b);
+        free(l);
+        pid = strada_new_int(g);
+    }
+    return $pid;
 }
 
 func shell_quote(str $s) str {
@@ -191,9 +287,17 @@ func _find_mobile_root(str $file_path) str {
     return "";
 }
 
-func build_file(str $file_path, str $engine_in, str $strada_ui_dir) scalar {
+func prepare_build(str $file_path, str $engine_in, str $strada_ui_dir) scalar {
     if (core::is_file($file_path) != 1) {
-        return { "ok" => 0, "code" => 1, "output" => "File not found: " . $file_path, "binary" => "" };
+        return {
+            "ok"     => 0,
+            "code"   => 1,
+            "output" => "File not found: " . $file_path,
+            "binary" => "",
+            "engine" => "",
+            "dir"    => "",
+            "cmd"    => ""
+        };
     }
     my str $content = "" . (core::slurp($file_path) // "");
     my str $engine = length($engine_in) > 0 && $engine_in ne "auto"
@@ -213,15 +317,8 @@ func build_file(str $file_path, str $engine_in, str $strada_ui_dir) scalar {
         if (length($mroot) == 0 && length($strada_ui_dir) > 0) {
             $mroot = $strada_ui_dir . "/mobile";
         }
-        $cmd = "make -C " . Compiler::shell_quote($mroot) . " host-test 2>&1";
-        my scalar $res = Compiler::run_cmd_capture($cmd);
-        return {
-            "ok"     => ($res->{"code"} == 0 ? 1 : 0),
-            "code"   => $res->{"code"},
-            "engine" => "mobile",
-            "output" => $res->{"output"},
-            "binary" => $mroot . "/t/test_mobile"
-        };
+        $cmd = "make -C " . Compiler::shell_quote($mroot) . " host-test </dev/null 2>&1";
+        $bin = $mroot . "/t/test_mobile";
     } elsif ($engine eq "libui") {
         my str $inc = Compiler::shell_quote($strada_ui_dir . "/libui/vendor/libui-ng");
         my str $liba = Compiler::shell_quote($strada_ui_dir . "/libui/vendor/libui-ng/build/meson-out/libui.a");
@@ -229,11 +326,11 @@ func build_file(str $file_path, str $engine_in, str $strada_ui_dir) scalar {
             ? $liba . " -Wl,-framework,Foundation -Wl,-framework,AppKit -lobjc"
             : $liba . " $(pkg-config --libs gtk+-3.0) -lm -ldl";
         $cmd = "cd " . Compiler::shell_quote($dir) . " && " . $strada .
-               " -I" . $inc . " " . $qfile . " -o " . $qbin . " " . $ldflags . " 2>&1";
+               " -I" . $inc . " " . $qfile . " -o " . $qbin . " " . $ldflags . " </dev/null 2>&1";
     } elsif ($engine eq "gtk4") {
         $cmd = "cd " . Compiler::shell_quote($dir) . " && " . $strada .
                " $(pkg-config --cflags gtk4) " . $qfile . " -o " . $qbin .
-               " $(pkg-config --libs gtk4 | sed -E 's/-framework[[:space:]]+([^[:space:]]+)/-Wl,-framework,\\1/g') 2>&1";
+               " $(pkg-config --libs gtk4 | sed -E 's/-framework[[:space:]]+([^[:space:]]+)/-Wl,-framework,\\1/g') </dev/null 2>&1";
     } elsif ($engine eq "webview") {
         my str $inc = Compiler::shell_quote($strada_ui_dir . "/webview/vendor/webview/core/include");
         my str $liba = Compiler::shell_quote($strada_ui_dir . "/webview/build/libwebview.a");
@@ -241,19 +338,33 @@ func build_file(str $file_path, str $engine_in, str $strada_ui_dir) scalar {
             ? $liba . " -Wl,-framework,WebKit -Wl,-framework,Cocoa -lc++ -ldl"
             : $liba . " $(pkg-config --libs gtk4 webkitgtk-6.0 2>/dev/null || pkg-config --libs gtk+-3.0 webkit2gtk-4.1) -lstdc++ -ldl";
         $cmd = "cd " . Compiler::shell_quote($dir) . " && " . $strada .
-               " -DWEBVIEW_STATIC -I" . $inc . " " . $qfile . " -o " . $qbin . " " . $ldflags . " 2>&1";
+               " -DWEBVIEW_STATIC -I" . $inc . " " . $qfile . " -o " . $qbin . " " . $ldflags . " </dev/null 2>&1";
     } else {
         $cmd = "cd " . Compiler::shell_quote($dir) . " && " . $strada .
-               " " . $qfile . " -o " . $qbin . " 2>&1";
+               " " . $qfile . " -o " . $qbin . " </dev/null 2>&1";
     }
 
-    my scalar $res = Compiler::run_cmd_capture($cmd);
+    return {
+        "ok"     => 1,
+        "engine" => $engine,
+        "dir"    => $dir,
+        "binary" => $bin,
+        "cmd"    => $cmd
+    };
+}
+
+func build_file(str $file_path, str $engine_in, str $strada_ui_dir) scalar {
+    my scalar $prep = Compiler::prepare_build($file_path, $engine_in, $strada_ui_dir);
+    if ($prep->{"ok"} != 1) {
+        return $prep;
+    }
+    my scalar $res = Compiler::run_cmd_capture($prep->{"cmd"});
     return {
         "ok"     => ($res->{"code"} == 0 ? 1 : 0),
         "code"   => $res->{"code"},
-        "engine" => $engine,
+        "engine" => $prep->{"engine"},
         "output" => $res->{"output"},
-        "binary" => $bin
+        "binary" => $prep->{"binary"}
     };
 }
 
@@ -271,21 +382,30 @@ func run_file(str $file_path, str $engine_in, str $strada_ui_dir) scalar {
     }
 
     if ($engine eq "libui" || $engine eq "gtk4" || $engine eq "webview") {
-        my str $launch = "cd " . Compiler::shell_quote($dir) .
-                         " && nohup " . Compiler::shell_quote($bin) .
-                         " >/tmp/strada-studio-app.log 2>&1 </dev/null &";
-        Compiler::run_cmd_capture($launch);
+        my int $pid = Compiler::spawn_detached($dir, $bin, "/tmp/strada-studio-app.log");
+        if ($pid <= 0) {
+            return {
+                "ok"       => 0,
+                "code"     => 1,
+                "launched" => 0,
+                "pid"      => $pid,
+                "engine"   => $engine,
+                "binary"   => $bin,
+                "output"   => $bres->{"output"} . "\nFailed to spawn GUI application: " . $bin
+            };
+        }
         return {
             "ok"       => 1,
             "code"     => 0,
             "launched" => 1,
+            "pid"      => $pid,
             "engine"   => $engine,
             "binary"   => $bin,
-            "output"   => $bres->{"output"} . "\nLaunched GUI application (" . $engine . "): " . $bin
+            "output"   => $bres->{"output"} . "\nLaunched GUI application (" . $engine . "): " . $bin . " (pid " . $pid . ")"
         };
     }
 
-    my scalar $rres = Compiler::run_cmd_capture("cd " . Compiler::shell_quote($dir) . " && " . Compiler::shell_quote($bin) . " 2>&1");
+    my scalar $rres = Compiler::run_cmd_capture("cd " . Compiler::shell_quote($dir) . " && " . Compiler::shell_quote($bin) . " </dev/null 2>&1");
     return {
         "ok"       => ($rres->{"code"} == 0 ? 1 : 0),
         "code"     => $rres->{"code"},

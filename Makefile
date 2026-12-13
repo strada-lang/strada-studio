@@ -24,7 +24,7 @@ else
                        echo "gtk+-3.0 webkit2gtk-4.0"))
     WK_LIBS := $(shell pkg-config --libs $(WK_PKG) 2>/dev/null)
     WEBVIEW_CFLAGS  = -DWEBVIEW_STATIC -I$(WEBVIEW_INC)
-    WEBVIEW_LDFLAGS = $(WEBVIEW_A) $(WK_LIBS) -lstdc++ -ldl
+    WEBVIEW_LDFLAGS = $(WEBVIEW_A) $(WK_LIBS) -lstdc++ -ldl -lpthread
     EXE_EXT         =
 endif
 

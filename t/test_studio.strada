@@ -256,6 +256,26 @@ func main(int $argc, array @argv) int {
         ok($mchk->{"ok"} == 1, "ProjectGen " . $tpl . " starter passes strada --check");
     }
 
+    /* 9. Compiler::prepare_build & Compiler::spawn_detached (double-fork non-blocking launch) */
+    my str $sleep_src = $tmp_ws . "/detach_sleep.strada";
+    Workspace::write_file($sleep_src, "func main() int {\n    core::sleep(3);\n    return 0;\n}\n");
+    my scalar $prep = Compiler::prepare_build($sleep_src, "cli", $ui_dir);
+    ok($prep->{"ok"} == 1 && $prep->{"engine"} eq "cli" && length($prep->{"cmd"}) > 0 && length($prep->{"binary"}) > 0, "Compiler::prepare_build populates build command and binary");
+    my scalar $bres = Compiler::build_file($sleep_src, "cli", $ui_dir);
+    if ($bres->{"ok"} != 1) {
+        say("# detach_sleep build failure: " . $bres->{"output"});
+    }
+    ok($bres->{"ok"} == 1 && core::is_file($bres->{"binary"}) == 1, "Compiled detached test binary");
+
+    my int $t0 = core::time();
+    my int $spid = Compiler::spawn_detached($tmp_ws, $bres->{"binary"}, $tmp_ws . "/detach.log");
+    my int $elapsed = core::time() - $t0;
+    my int $alive = ($spid > 0 && core::system("kill -0 " . $spid . " >/dev/null 2>&1") == 0) ? 1 : 0;
+    ok($spid > 0 && $alive == 1 && $elapsed <= 1, "Compiler::spawn_detached double-forks alive process and returns immediately (pid " . $spid . ", elapsed " . $elapsed . "s)");
+    if ($spid > 0) {
+        core::system("kill -TERM " . $spid . " >/dev/null 2>&1");
+    }
+
     core::system("rm -rf " . Compiler::shell_quote($tmp_ws));
     say("1.." . $g_tests);
     if ($g_fails > 0) {
