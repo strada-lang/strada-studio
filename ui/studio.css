@@ -1512,3 +1512,22 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
   margin: 4px 0 6px 12px; padding: 6px; border-left: 2px solid var(--teal);
   background: rgba(45, 212, 191, 0.05); border-radius: 0 6px 6px 0;
 }
+
+.mock-browser {
+  border: 1px solid var(--border-strong); border-radius: 6px; overflow: hidden;
+  display: flex; flex-direction: column; background: #0f172a;
+}
+.mock-browser-bar {
+  display: flex; align-items: center; gap: 8px; padding: 4px 8px;
+  background: var(--surface-2); border-bottom: 1px solid var(--border);
+  font-size: 11px; color: var(--text-dim);
+}
+.mock-browser-url {
+  flex: 1; padding: 2px 6px; border-radius: 4px; background: var(--bg);
+  font-family: var(--font-mono); font-size: 10.5px; color: var(--text);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.mock-browser-body {
+  flex: 1; display: flex; align-items: center; justify-content: center;
+  padding: 10px; font-size: 12px; color: var(--text-faint); text-align: center;
+}

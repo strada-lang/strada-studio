@@ -1945,7 +1945,7 @@
     const beforeCursor = ta.value.slice(0, pos);
 
     // 1. Widget-ID autocomplete inside $ctx->get_text("..."), set_text(", get_checked(", set_checked(", get_value(", set_value(", set_enabled(", set_visible(", set_tooltip(", add_row(", clear_rows(", handle("
-    const widM = beforeCursor.match(/(\$[A-Za-z_][A-Za-z0-9_]*)->(get_text|set_text|get_checked|set_checked|get_value|set_value|set_enabled|set_visible|set_tooltip|add_row|clear_rows|handle)\(\s*"([A-Za-z0-9_]*)$/);
+    const widM = beforeCursor.match(/(\$[A-Za-z_][A-Za-z0-9_]*)->(get_text|set_text|get_checked|set_checked|get_value|set_value|set_enabled|set_visible|set_tooltip|add_row|clear_rows|set_url|set_html|eval_js|browser_back|browser_forward|browser_reload|handle)\(\s*"([A-Za-z0-9_]*)$/);
     if (widM && state.vbContext && state.vbContext.formObj && Array.isArray(state.vbContext.formObj.widgets)) {
       const partial = widM[3] || "";
       const qWid = partial.toLowerCase();

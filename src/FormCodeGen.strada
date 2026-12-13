@@ -466,7 +466,9 @@ func _libui_ctx(str $win_expr, str $wid, str $ev) str {
            ", \"open_file\" => \$fn_open_file, \"save_file\" => \$fn_save_file" .
            ", \"set_enabled\" => \$fn_set_enabled, \"set_visible\" => \$fn_set_visible" .
            ", \"set_tooltip\" => \$fn_set_tooltip, \"add_row\" => \$fn_add_row" .
-           ", \"clear_rows\" => \$fn_clear_rows, \"close\" => \$fn_close, \"set_fullscreen\" => \$fn_set_fullscreen }, \"FormContext\")";
+           ", \"clear_rows\" => \$fn_clear_rows, \"close\" => \$fn_close, \"set_fullscreen\" => \$fn_set_fullscreen" .
+           ", \"set_url\" => \$fn_set_url, \"set_html\" => \$fn_set_html, \"eval_js\" => \$fn_eval_js" .
+           ", \"browser_back\" => \$fn_browser_back, \"browser_forward\" => \$fn_browser_forward, \"browser_reload\" => \$fn_browser_reload }, \"FormContext\")";
 }
 
 func _gtk4_ctx(str $wid, str $ev) str {
@@ -480,7 +482,9 @@ func _gtk4_ctx(str $wid, str $ev) str {
            ", \"open_file\" => \$fn_open_file, \"save_file\" => \$fn_save_file" .
            ", \"set_enabled\" => \$fn_set_enabled, \"set_visible\" => \$fn_set_visible" .
            ", \"set_tooltip\" => \$fn_set_tooltip, \"add_row\" => \$fn_add_row" .
-           ", \"clear_rows\" => \$fn_clear_rows, \"close\" => \$fn_close, \"set_fullscreen\" => \$fn_set_fullscreen }, \"FormContext\")";
+           ", \"clear_rows\" => \$fn_clear_rows, \"close\" => \$fn_close, \"set_fullscreen\" => \$fn_set_fullscreen" .
+           ", \"set_url\" => \$fn_set_url, \"set_html\" => \$fn_set_html, \"eval_js\" => \$fn_eval_js" .
+           ", \"browser_back\" => \$fn_browser_back, \"browser_forward\" => \$fn_browser_forward, \"browser_reload\" => \$fn_browser_reload }, \"FormContext\")";
 }
 
 func _emit_form_context_pkg(str $next_pkg) str {
@@ -583,6 +587,30 @@ func _emit_form_context_pkg(str $next_pkg) str {
         "func set_fullscreen(scalar \$self, int \$fs) void {\n" .
         "    my scalar \$fn = \$self->{\"set_fullscreen\"};\n" .
         "    if (defined(\$fn)) { \$fn->(\$fs ? 1 : 0); }\n" .
+        "}\n" .
+        "func set_url(scalar \$self, str \$id, str \$url) void {\n" .
+        "    my scalar \$fn = \$self->{\"set_url\"};\n" .
+        "    if (defined(\$fn)) { \$fn->(\$id, \$url); }\n" .
+        "}\n" .
+        "func set_html(scalar \$self, str \$id, str \$html) void {\n" .
+        "    my scalar \$fn = \$self->{\"set_html\"};\n" .
+        "    if (defined(\$fn)) { \$fn->(\$id, \$html); }\n" .
+        "}\n" .
+        "func eval_js(scalar \$self, str \$id, str \$js) void {\n" .
+        "    my scalar \$fn = \$self->{\"eval_js\"};\n" .
+        "    if (defined(\$fn)) { \$fn->(\$id, \$js); }\n" .
+        "}\n" .
+        "func browser_back(scalar \$self, str \$id) void {\n" .
+        "    my scalar \$fn = \$self->{\"browser_back\"};\n" .
+        "    if (defined(\$fn)) { \$fn->(\$id); }\n" .
+        "}\n" .
+        "func browser_forward(scalar \$self, str \$id) void {\n" .
+        "    my scalar \$fn = \$self->{\"browser_forward\"};\n" .
+        "    if (defined(\$fn)) { \$fn->(\$id); }\n" .
+        "}\n" .
+        "func browser_reload(scalar \$self, str \$id) void {\n" .
+        "    my scalar \$fn = \$self->{\"browser_reload\"};\n" .
+        "    if (defined(\$fn)) { \$fn->(\$id); }\n" .
         "}\n" .
         "func handle(scalar \$self, str \$id) int {\n" .
         "    my scalar \$ws = \$self->{\"widgets\"};\n" .
@@ -815,6 +843,26 @@ func _emit_libui_widget(scalar $w, int $idx, str $pkg, scalar $all_widgets) scal
             $out = $out . "        core::system(\"open \" . \"" . FormCodeGen::esc_str($url) . "\");\n";
         }
         $out = $out . "    });\n";
+    } elsif ($wtype eq "browser") {
+        my str $lbl = FormCodeGen::_hget_str($w, "label", "");
+        my str $burl = FormCodeGen::_hget_str($w, "url", "https://strada-lang.github.io");
+        my str $bhtml = FormCodeGen::_hget_str($w, "html", "");
+        my int $bh = FormCodeGen::_hget_int($w, "height", 280);
+        if ($bh < 80) { $bh = 280; }
+        if (length($lbl) > 0) {
+            $out = $out . "    my int \$row_" . $wid . " = libui::new_vertical_box();\n";
+            $out = $out . "    libui::box_set_padded(\$row_" . $wid . ", 1);\n";
+            $out = $out . "    libui::box_append(\$row_" . $wid . ", libui::new_label(\"" . FormCodeGen::esc_str($lbl) . "\"), 0);\n";
+        }
+        $out = $out . "    my int " . $v . " = libui::new_browser(\"" . FormCodeGen::esc_str($burl) . "\", " . $bh . ");\n";
+        if (length(trim($bhtml)) > 0) {
+            $out = $out . "    libui::browser_set_html(" . $v . ", \"" . FormCodeGen::esc_str($bhtml) . "\");\n";
+        }
+        if (length($lbl) > 0) {
+            $out = $out . "    libui::box_append(\$row_" . $wid . ", " . $v . ", 1);\n";
+            $target_var = "\$row_" . $wid;
+        }
+        $expand = 1;
     } elsif ($wtype eq "group") {
         my str $gbody = FormCodeGen::_hget_str($w, "content", "Group panel");
         $out = $out . "    my int " . $v . " = libui::new_group(\"" . FormCodeGen::esc_str($text) . "\");\n";
@@ -1341,6 +1389,7 @@ func generate_libui(scalar $form, str $strada_ui_dir) str {
         $out = $out . "        if (\$tp eq \"entry\" || \$tp eq \"password\" || \$tp eq \"search\" || \$tp eq \"filepicker\") { return libui::entry_text(\$hw); }\n";
         $out = $out . "        if (\$tp eq \"combobox\") { return libui::editable_combobox_text(\$hw); }\n";
         $out = $out . "        if (\$tp eq \"textarea\") { return libui::multiline_entry_text(\$hw); }\n";
+        $out = $out . "        if (\$tp eq \"browser\") { return libui::browser_get_url(\$hw); }\n";
         $out = $out . "        return \"\";\n";
         $out = $out . "    };\n";
         $out = $out . "    my scalar \$fn_set_text = func (str \$id, str \$txt) void {\n";
@@ -1352,6 +1401,7 @@ func generate_libui(scalar $form, str $strada_ui_dir) str {
         $out = $out . "        elsif (\$tp eq \"entry\" || \$tp eq \"password\" || \$tp eq \"search\" || \$tp eq \"filepicker\") { libui::entry_set_text(\$hw, \$txt); }\n";
         $out = $out . "        elsif (\$tp eq \"combobox\") { libui::editable_combobox_set_text(\$hw, \$txt); }\n";
         $out = $out . "        elsif (\$tp eq \"textarea\") { libui::multiline_entry_set_text(\$hw, \$txt); }\n";
+        $out = $out . "        elsif (\$tp eq \"browser\") { libui::browser_load_url(\$hw, \$txt); }\n";
         $out = $out . "    };\n";
         $out = $out . "    my scalar \$fn_get_checked = func (str \$id) int {\n";
         $out = $out . "        if (!exists(\\%widgets, \$id)) { return 0; }\n";
@@ -1444,6 +1494,24 @@ func generate_libui(scalar $form, str $strada_ui_dir) str {
         $out = $out . "    };\n";
         $out = $out . "    my scalar \$fn_set_fullscreen = func (int \$fs) void {\n";
         $out = $out . "        libui::window_set_fullscreen(\$state{\"window\"}, \$fs ? 1 : 0);\n";
+        $out = $out . "    };\n";
+        $out = $out . "    my scalar \$fn_set_url = func (str \$id, str \$url) void {\n";
+        $out = $out . "        if (exists(\\%widgets, \$id)) { libui::browser_load_url(\$widgets{\$id}, \$url); }\n";
+        $out = $out . "    };\n";
+        $out = $out . "    my scalar \$fn_set_html = func (str \$id, str \$h) void {\n";
+        $out = $out . "        if (exists(\\%widgets, \$id)) { libui::browser_set_html(\$widgets{\$id}, \$h); }\n";
+        $out = $out . "    };\n";
+        $out = $out . "    my scalar \$fn_eval_js = func (str \$id, str \$js) void {\n";
+        $out = $out . "        if (exists(\\%widgets, \$id)) { libui::browser_eval_js(\$widgets{\$id}, \$js); }\n";
+        $out = $out . "    };\n";
+        $out = $out . "    my scalar \$fn_browser_back = func (str \$id) void {\n";
+        $out = $out . "        if (exists(\\%widgets, \$id)) { libui::browser_go_back(\$widgets{\$id}); }\n";
+        $out = $out . "    };\n";
+        $out = $out . "    my scalar \$fn_browser_forward = func (str \$id) void {\n";
+        $out = $out . "        if (exists(\\%widgets, \$id)) { libui::browser_go_forward(\$widgets{\$id}); }\n";
+        $out = $out . "    };\n";
+        $out = $out . "    my scalar \$fn_browser_reload = func (str \$id) void {\n";
+        $out = $out . "        if (exists(\\%widgets, \$id)) { libui::browser_reload(\$widgets{\$id}); }\n";
         $out = $out . "    };\n";
     }
     $out = $out . "\n";
@@ -1759,6 +1827,27 @@ func _emit_gtk4_widget(scalar $w, int $idx, str $pkg, scalar $all_widgets) scala
     } elsif ($wtype eq "link") {
         my str $url = FormCodeGen::_hget_str($w, "url", "https://strada-lang.github.io");
         $out = $out . "        my int " . $v . " = gtk4::link_button_new(\"" . FormCodeGen::esc_str($url) . "\", \"" . FormCodeGen::esc_str($text) . "\");\n";
+    } elsif ($wtype eq "browser") {
+        my str $lbl = FormCodeGen::_hget_str($w, "label", "");
+        my str $burl = FormCodeGen::_hget_str($w, "url", "https://strada-lang.github.io");
+        my str $bhtml = FormCodeGen::_hget_str($w, "html", "");
+        my int $bh = FormCodeGen::_hget_int($w, "height", 280);
+        if ($bh < 80) { $bh = 280; }
+        if (length($lbl) > 0) {
+            $out = $out . "        my int \$row_" . $wid . " = gtk4::box_new(gtk4::ORIENTATION_VERTICAL(), 4);\n";
+            $out = $out . "        my int \$lbl_" . $wid . " = gtk4::label_new(\"" . FormCodeGen::esc_str($lbl) . "\");\n";
+            $out = $out . "        gtk4::label_set_xalign(\$lbl_" . $wid . ", 0.0);\n";
+            $out = $out . "        gtk4::box_append(\$row_" . $wid . ", \$lbl_" . $wid . ");\n";
+        }
+        $out = $out . "        my int " . $v . " = gtk4::browser_new(\"" . FormCodeGen::esc_str($burl) . "\", " . $bh . ");\n";
+        if (length(trim($bhtml)) > 0) {
+            $out = $out . "        gtk4::browser_set_html(" . $v . ", \"" . FormCodeGen::esc_str($bhtml) . "\");\n";
+        }
+        if (length($lbl) > 0) {
+            $out = $out . "        gtk4::box_append(\$row_" . $wid . ", " . $v . ");\n";
+            $pack_var = "\$row_" . $wid;
+        }
+        $expand = 1;
     } elsif ($wtype eq "group") {
         my str $gbody = FormCodeGen::_hget_str($w, "content", "Group panel");
         $out = $out . "        my int " . $v . " = gtk4::frame_new(\"" . FormCodeGen::esc_str($text) . "\");\n";
@@ -2352,6 +2441,7 @@ func generate_gtk4(scalar $form, str $strada_ui_dir) str {
         $out = $out . "            if (\$tp eq \"button\" || \$tp eq \"togglebutton\") { return gtk4::button_get_label(\$hw); }\n";
         $out = $out . "            if (\$tp eq \"entry\" || \$tp eq \"password\" || \$tp eq \"search\" || \$tp eq \"timepicker\" || \$tp eq \"datetime\" || \$tp eq \"combobox\" || \$tp eq \"filepicker\") { return gtk4::editable_get_text(\$hw); }\n";
         $out = $out . "            if (\$tp eq \"textarea\") { return gtk4::text_view_get_text(\$hw); }\n";
+        $out = $out . "            if (\$tp eq \"browser\") { return gtk4::browser_get_url(\$hw); }\n";
         $out = $out . "            return \"\";\n";
         $out = $out . "        };\n";
         $out = $out . "        my scalar \$fn_set_text = func (str \$id, str \$txt) void {\n";
@@ -2362,6 +2452,7 @@ func generate_gtk4(scalar $form, str $strada_ui_dir) str {
         $out = $out . "            elsif (\$tp eq \"button\" || \$tp eq \"togglebutton\") { gtk4::button_set_label(\$hw, \$txt); }\n";
         $out = $out . "            elsif (\$tp eq \"entry\" || \$tp eq \"password\" || \$tp eq \"search\" || \$tp eq \"timepicker\" || \$tp eq \"datetime\" || \$tp eq \"combobox\" || \$tp eq \"filepicker\") { gtk4::editable_set_text(\$hw, \$txt); }\n";
         $out = $out . "            elsif (\$tp eq \"textarea\") { gtk4::text_view_set_text(\$hw, \$txt); }\n";
+        $out = $out . "            elsif (\$tp eq \"browser\") { gtk4::browser_load_url(\$hw, \$txt); }\n";
         $out = $out . "        };\n";
         $out = $out . "        my scalar \$fn_get_checked = func (str \$id) int {\n";
         $out = $out . "            if (!exists(\\%widgets, \$id)) { return 0; }\n";
@@ -2440,6 +2531,24 @@ func generate_gtk4(scalar $form, str $strada_ui_dir) str {
         $out = $out . "        };\n";
         $out = $out . "        my scalar \$fn_set_fullscreen = func (int \$fs) void {\n";
         $out = $out . "            if (\$fs) { gtk4::window_fullscreen(\$win); } else { gtk4::window_unfullscreen(\$win); }\n";
+        $out = $out . "        };\n";
+        $out = $out . "        my scalar \$fn_set_url = func (str \$id, str \$url) void {\n";
+        $out = $out . "            if (exists(\\%widgets, \$id)) { gtk4::browser_load_url(\$widgets{\$id}, \$url); }\n";
+        $out = $out . "        };\n";
+        $out = $out . "        my scalar \$fn_set_html = func (str \$id, str \$h) void {\n";
+        $out = $out . "            if (exists(\\%widgets, \$id)) { gtk4::browser_set_html(\$widgets{\$id}, \$h); }\n";
+        $out = $out . "        };\n";
+        $out = $out . "        my scalar \$fn_eval_js = func (str \$id, str \$js) void {\n";
+        $out = $out . "            if (exists(\\%widgets, \$id)) { gtk4::browser_eval_js(\$widgets{\$id}, \$js); }\n";
+        $out = $out . "        };\n";
+        $out = $out . "        my scalar \$fn_browser_back = func (str \$id) void {\n";
+        $out = $out . "            if (exists(\\%widgets, \$id)) { gtk4::browser_go_back(\$widgets{\$id}); }\n";
+        $out = $out . "        };\n";
+        $out = $out . "        my scalar \$fn_browser_forward = func (str \$id) void {\n";
+        $out = $out . "            if (exists(\\%widgets, \$id)) { gtk4::browser_go_forward(\$widgets{\$id}); }\n";
+        $out = $out . "        };\n";
+        $out = $out . "        my scalar \$fn_browser_reload = func (str \$id) void {\n";
+        $out = $out . "            if (exists(\\%widgets, \$id)) { gtk4::browser_reload(\$widgets{\$id}); }\n";
         $out = $out . "        };\n";
     }
     $out = $out . "\n";
@@ -2678,6 +2787,13 @@ func _emit_html_widget(scalar $w, int $idx, scalar $all_widgets) str {
     } elsif ($wtype eq "link") {
         my str $url = FormCodeGen::esc_html(FormCodeGen::_hget_str($w, "url", "https://strada-lang.github.io"));
         $html = $html . "  <a class='strada-link' id='" . $wid . "' href='" . $url . "' target='_blank'" . $sty_attr . $ea . ">" . $text . "</a>\n";
+    } elsif ($wtype eq "browser") {
+        my str $burl = FormCodeGen::esc_html(FormCodeGen::_hget_str($w, "url", "https://strada-lang.github.io"));
+        my str $bhtml = FormCodeGen::esc_html(FormCodeGen::_hget_str($w, "html", ""));
+        my int $bh = FormCodeGen::_hget_int($w, "height", 280);
+        if ($bh < 80) { $bh = 280; }
+        my str $bsrc = length(trim($bhtml)) > 0 ? (" srcdoc='" . $bhtml . "'") : (" src='" . $burl . "'");
+        $html = $html . "  <iframe class='strada-browser' id='" . $wid . "'" . $bsrc . " style='width:100%;height:" . $bh . "px;border:1px solid #334155;border-radius:8px;background:#ffffff;'" . $ea . "></iframe>\n";
     } elsif ($wtype eq "group") {
         my str $gbody = FormCodeGen::esc_html(FormCodeGen::_hget_str($w, "content", "Group panel"));
         my scalar $cchildren = FormCodeGen::_container_children($all_widgets, $raw_id, $wid);
@@ -3179,6 +3295,12 @@ func _emit_webview_ctx_fns(int $with_fields, int $with_ctx_menu) str {
     $out = $out . "        \$ctx->{\"clear_rows\"} = func (str \$id) void { WebView::eval(\$w, \"var _tb=document.querySelector('#'+\" . JSON::encode(\$id) . \"+' tbody');if(_tb)_tb.innerHTML='';\"); };\n";
     $out = $out . "        \$ctx->{\"close\"} = func () void { WebView::terminate(\$w); };\n";
     $out = $out . "        \$ctx->{\"set_fullscreen\"} = func (int \$fs) void { WebView::set_fullscreen(\$w, \$fs ? 1 : 0); };\n";
+    $out = $out . "        \$ctx->{\"set_url\"} = func (str \$id, str \$url) void { WebView::eval(\$w, \"var _el=document.getElementById(\" . JSON::encode(\$id) . \");if(_el){_el.removeAttribute('srcdoc');_el.src=\" . JSON::encode(\$url) . \";}\"); };\n";
+    $out = $out . "        \$ctx->{\"set_html\"} = func (str \$id, str \$h) void { WebView::eval(\$w, \"var _el=document.getElementById(\" . JSON::encode(\$id) . \");if(_el)_el.srcdoc=\" . JSON::encode(\$h) . \";\"); };\n";
+    $out = $out . "        \$ctx->{\"eval_js\"} = func (str \$id, str \$js) void { WebView::eval(\$w, \"var _el=document.getElementById(\" . JSON::encode(\$id) . \");if(_el&&_el.contentWindow)_el.contentWindow.eval(\" . JSON::encode(\$js) . \");\"); };\n";
+    $out = $out . "        \$ctx->{\"browser_back\"} = func (str \$id) void { WebView::eval(\$w, \"var _el=document.getElementById(\" . JSON::encode(\$id) . \");if(_el&&_el.contentWindow)_el.contentWindow.history.back();\"); };\n";
+    $out = $out . "        \$ctx->{\"browser_forward\"} = func (str \$id) void { WebView::eval(\$w, \"var _el=document.getElementById(\" . JSON::encode(\$id) . \");if(_el&&_el.contentWindow)_el.contentWindow.history.forward();\"); };\n";
+    $out = $out . "        \$ctx->{\"browser_reload\"} = func (str \$id) void { WebView::eval(\$w, \"var _el=document.getElementById(\" . JSON::encode(\$id) . \");if(_el&&_el.contentWindow)_el.contentWindow.location.reload();\"); };\n";
     if ($with_ctx_menu == 1) {
         $out = $out . "        \$ctx->{\"show_context_menu\"} = func (scalar \$items, scalar \$cb) void { \$ctx_dyn{\"cb\"} = \$cb; \$ctx->{\"_context_menu\"} = \$items; };\n";
     }
@@ -3213,6 +3335,12 @@ func _emit_mobile_ctx_fns(int $with_fields, int $with_ctx_menu) str {
     $out = $out . "        \$ctx->{\"clear_rows\"} = func (str \$id) void { \$ctx->{\"message\"} = \"rows cleared on \" . \$id; };\n";
     $out = $out . "        \$ctx->{\"close\"} = func () void { \$ctx->{\"message\"} = \"closed\"; };\n";
     $out = $out . "        \$ctx->{\"set_fullscreen\"} = func (int \$fs) void { \$ctx->{\"message\"} = \$fs ? \"fullscreen on\" : \"fullscreen off\"; };\n";
+    $out = $out . "        \$ctx->{\"set_url\"} = func (str \$id, str \$url) void { \$ctx->{\"message\"} = \"url: \" . \$url; };\n";
+    $out = $out . "        \$ctx->{\"set_html\"} = func (str \$id, str \$h) void { \$ctx->{\"message\"} = \"html updated\"; };\n";
+    $out = $out . "        \$ctx->{\"eval_js\"} = func (str \$id, str \$js) void { \$ctx->{\"message\"} = \"eval js\"; };\n";
+    $out = $out . "        \$ctx->{\"browser_back\"} = func (str \$id) void { \$ctx->{\"message\"} = \"back\"; };\n";
+    $out = $out . "        \$ctx->{\"browser_forward\"} = func (str \$id) void { \$ctx->{\"message\"} = \"forward\"; };\n";
+    $out = $out . "        \$ctx->{\"browser_reload\"} = func (str \$id) void { \$ctx->{\"message\"} = \"reload\"; };\n";
     if ($with_ctx_menu == 1) {
         $out = $out . "        \$ctx->{\"show_context_menu\"} = func (scalar \$items, scalar \$cb) void { \$ctx_dyn{\"cb\"} = \$cb; \$ctx->{\"_context_menu\"} = \$items; };\n";
     }
@@ -3650,6 +3778,25 @@ func _emit_stradagui_widget(scalar $w, int $idx, str $pkg, scalar $all_widgets) 
     } elsif ($wtype eq "link") {
         my str $url = FormCodeGen::_hget_str($w, "url", "https://strada-lang.github.io");
         $out = $out . "        my int " . $v . " = StradaGUI::new_link(\"" . FormCodeGen::esc_str($url) . "\", \"" . FormCodeGen::esc_str($text) . "\");\n";
+    } elsif ($wtype eq "browser") {
+        my str $lbl = FormCodeGen::_hget_str($w, "label", "");
+        my str $burl = FormCodeGen::_hget_str($w, "url", "https://strada-lang.github.io");
+        my str $bhtml = FormCodeGen::_hget_str($w, "html", "");
+        my int $bh = FormCodeGen::_hget_int($w, "height", 280);
+        if ($bh < 80) { $bh = 280; }
+        if (length($lbl) > 0) {
+            $out = $out . "        my int \$row_" . $wid . " = StradaGUI::new_vbox(4);\n";
+            $out = $out . "        StradaGUI::box_append(\$row_" . $wid . ", StradaGUI::new_label(\"" . FormCodeGen::esc_str($lbl) . "\"), 0);\n";
+        }
+        $out = $out . "        my int " . $v . " = StradaGUI::new_browser(\"" . FormCodeGen::esc_str($burl) . "\", " . $bh . ");\n";
+        if (length(trim($bhtml)) > 0) {
+            $out = $out . "        StradaGUI::browser_set_html(" . $v . ", \"" . FormCodeGen::esc_str($bhtml) . "\");\n";
+        }
+        if (length($lbl) > 0) {
+            $out = $out . "        StradaGUI::box_append(\$row_" . $wid . ", " . $v . ", 1);\n";
+            $target_var = "\$row_" . $wid;
+        }
+        $expand = 1;
     } elsif ($wtype eq "group") {
         my str $gbody = FormCodeGen::_hget_str($w, "content", "Group panel");
         $out = $out . "        my int " . $v . " = StradaGUI::new_group(\"" . FormCodeGen::esc_str($text) . "\");\n";
@@ -4088,6 +4235,7 @@ func generate_stradagui(scalar $form, str $strada_ui_dir, str $backend) str {
         $out = $out . "            if (\$tp eq \"entry\" || \$tp eq \"password\" || \$tp eq \"search\" || \$tp eq \"filepicker\") { return StradaGUI::entry_get_text(\$hw); }\n";
         $out = $out . "            if (\$tp eq \"combobox\") { return StradaGUI::combobox_get_text(\$hw); }\n";
         $out = $out . "            if (\$tp eq \"textarea\") { return StradaGUI::textarea_get_text(\$hw); }\n";
+        $out = $out . "            if (\$tp eq \"browser\") { return StradaGUI::browser_get_url(\$hw); }\n";
         $out = $out . "            return \"\";\n";
         $out = $out . "        };\n";
         $out = $out . "        my scalar \$fn_set_text = func (str \$id, str \$txt) void {\n";
@@ -4099,6 +4247,7 @@ func generate_stradagui(scalar $form, str $strada_ui_dir, str $backend) str {
         $out = $out . "            elsif (\$tp eq \"entry\" || \$tp eq \"password\" || \$tp eq \"search\" || \$tp eq \"filepicker\") { StradaGUI::entry_set_text(\$hw, \$txt); }\n";
         $out = $out . "            elsif (\$tp eq \"combobox\") { StradaGUI::combobox_set_text(\$hw, \$txt); }\n";
         $out = $out . "            elsif (\$tp eq \"textarea\") { StradaGUI::textarea_set_text(\$hw, \$txt); }\n";
+        $out = $out . "            elsif (\$tp eq \"browser\") { StradaGUI::browser_load_url(\$hw, \$txt); }\n";
         $out = $out . "        };\n";
         $out = $out . "        my scalar \$fn_get_checked = func (str \$id) int {\n";
         $out = $out . "            if (!exists(\\%widgets, \$id)) { return 0; }\n";
@@ -4173,6 +4322,24 @@ func generate_stradagui(scalar $form, str $strada_ui_dir, str $backend) str {
         $out = $out . "        };\n";
         $out = $out . "        my scalar \$fn_set_fullscreen = func (int \$fs) void {\n";
         $out = $out . "            StradaGUI::window_set_fullscreen(\$win, \$fs ? 1 : 0);\n";
+        $out = $out . "        };\n";
+        $out = $out . "        my scalar \$fn_set_url = func (str \$id, str \$url) void {\n";
+        $out = $out . "            if (exists(\\%widgets, \$id)) { StradaGUI::browser_load_url(\$widgets{\$id}, \$url); }\n";
+        $out = $out . "        };\n";
+        $out = $out . "        my scalar \$fn_set_html = func (str \$id, str \$h) void {\n";
+        $out = $out . "            if (exists(\\%widgets, \$id)) { StradaGUI::browser_set_html(\$widgets{\$id}, \$h); }\n";
+        $out = $out . "        };\n";
+        $out = $out . "        my scalar \$fn_eval_js = func (str \$id, str \$js) void {\n";
+        $out = $out . "            if (exists(\\%widgets, \$id)) { StradaGUI::browser_eval_js(\$widgets{\$id}, \$js); }\n";
+        $out = $out . "        };\n";
+        $out = $out . "        my scalar \$fn_browser_back = func (str \$id) void {\n";
+        $out = $out . "            if (exists(\\%widgets, \$id)) { StradaGUI::browser_go_back(\$widgets{\$id}); }\n";
+        $out = $out . "        };\n";
+        $out = $out . "        my scalar \$fn_browser_forward = func (str \$id) void {\n";
+        $out = $out . "            if (exists(\\%widgets, \$id)) { StradaGUI::browser_go_forward(\$widgets{\$id}); }\n";
+        $out = $out . "        };\n";
+        $out = $out . "        my scalar \$fn_browser_reload = func (str \$id) void {\n";
+        $out = $out . "            if (exists(\\%widgets, \$id)) { StradaGUI::browser_reload(\$widgets{\$id}); }\n";
         $out = $out . "        };\n\n";
     }
 

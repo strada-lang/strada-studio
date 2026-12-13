@@ -1288,6 +1288,46 @@ func main(int $argc, array @argv) int {
        Analyzer::hover_info("WebView::set_fullscreen")->{"found"} == 1,
        "Analyzer::hover_info indexes fullscreen APIs across all toolkits");
 
+    # Embedded Web Browser widget parity across all 6 engines
+    my str $br_dir = $tmp_ws . "/br_proj";
+    core::mkdir($br_dir, 493);
+    my scalar $br_form = {
+        "name" => "BrowserApp",
+        "title" => "Embedded Browser",
+        "engine" => "libui",
+        "width" => 900,
+        "height" => 640,
+        "widgets" => [
+            { "id" => "br_main", "type" => "browser", "label" => "Docs View", "url" => "https://strada-lang.github.io", "html" => "<h1>Strada</h1>", "height" => 360 },
+            { "id" => "btn_nav", "type" => "button", "text" => "Reload", "events" => { "onClick" => "on_btn_nav" } }
+        ]
+    };
+    my str $br_hsrc = "package BrowserAppHandlers;\nversion \"1.0.0\";\n\nfunc on_btn_nav(scalar \$ctx) void {\n    \$ctx->set_url(\"br_main\", \"https://example.org\");\n    \$ctx->set_html(\"br_main\", \"<p>Updated</p>\");\n    \$ctx->eval_js(\"br_main\", \"document.title\");\n    \$ctx->browser_back(\"br_main\");\n    \$ctx->browser_forward(\"br_main\");\n    \$ctx->browser_reload(\"br_main\");\n}\n";
+    Workspace::write_file($br_dir . "/BrowserAppHandlers.strada", $br_hsrc);
+    my array @br_engines = ("libui", "gtk4", "stradagui", "stradagui-gtk4", "webview", "mobile");
+    for (my int $ei = 0; $ei < size(@br_engines); $ei = $ei + 1) {
+        my str $beng = $br_engines[$ei];
+        my str $bgen = FormCodeGen::generate($br_form, $beng, $ui_dir);
+        my str $bfile = $br_dir . "/BrowserApp_" . FormCodeGen::sanitize_ident($beng, "eng") . ".strada";
+        Workspace::write_file($bfile, $bgen);
+        my scalar $bchk = Compiler::check_code($bfile, $bgen, $ui_dir);
+        if ($bchk->{"ok"} != 1) {
+            say("# Browser check failure for " . $beng . ": " . $bchk->{"raw"});
+        }
+        my int $has_br = ($beng eq "webview" || $beng eq "mobile")
+            ? (index($bgen, "strada-browser") >= 0 && index($bgen, "<iframe") >= 0)
+            : (index($bgen, "new_browser") >= 0 || index($bgen, "browser_new") >= 0);
+        ok($bchk->{"ok"} == 1 && $has_br && index($bgen, "on_btn_nav") >= 0,
+           "Embedded browser widget & FormContext methods (" . $beng . ") pass strada --check");
+    }
+    ok(Analyzer::hover_info("FormContext::set_url")->{"found"} == 1 &&
+       Analyzer::hover_info("FormContext::set_html")->{"found"} == 1 &&
+       Analyzer::hover_info("FormContext::eval_js")->{"found"} == 1 &&
+       Analyzer::hover_info("libui::new_browser")->{"found"} == 1 &&
+       Analyzer::hover_info("gtk4::browser_new")->{"found"} == 1 &&
+       Analyzer::hover_info("StradaGUI::new_browser")->{"found"} == 1,
+       "Analyzer::hover_info indexes embedded browser APIs across all toolkits");
+
     core::system("rm -rf " . Compiler::shell_quote($tmp_ws));
     say("1.." . $g_tests);
     if ($g_fails > 0) {

@@ -143,6 +143,14 @@ func completions() scalar {
     push(@c, Analyzer::_entry("libui::control_on_hover", "ui", "libui::control_on_hover(int $c, scalar $on_enter, scalar $on_leave) void", "Attach hover enter/leave callbacks to any libui control or window.", "libui::control_on_hover("));
     push(@c, Analyzer::_entry("libui::dialog_confirm", "ui", "libui::dialog_confirm(int $win, str $title, str $msg) int", "Show native OK/Cancel confirmation dialog and return 1 if OK.", "libui::dialog_confirm("));
     push(@c, Analyzer::_entry("libui::dialog_prompt", "ui", "libui::dialog_prompt(int $win, str $title, str $msg, str $default) scalar", "Show native text prompt dialog and return entered string or undef.", "libui::dialog_prompt("));
+    push(@c, Analyzer::_entry("libui::new_browser", "ui", "libui::new_browser(str $url, int $height) int", "Create an embedded native web browser widget (WKWebView on macOS).", "libui::new_browser(\"https://strada-lang.github.io\", 280)"));
+    push(@c, Analyzer::_entry("libui::browser_load_url", "ui", "libui::browser_load_url(int $b, str $url) void", "Navigate an embedded browser widget to a URL.", "libui::browser_load_url("));
+    push(@c, Analyzer::_entry("libui::browser_set_html", "ui", "libui::browser_set_html(int $b, str $html) void", "Load raw HTML content into an embedded browser widget.", "libui::browser_set_html("));
+    push(@c, Analyzer::_entry("libui::browser_eval_js", "ui", "libui::browser_eval_js(int $b, str $js) void", "Evaluate JavaScript inside an embedded browser widget.", "libui::browser_eval_js("));
+    push(@c, Analyzer::_entry("libui::browser_go_back", "ui", "libui::browser_go_back(int $b) void", "Navigate backward in an embedded browser widget.", "libui::browser_go_back("));
+    push(@c, Analyzer::_entry("libui::browser_go_forward", "ui", "libui::browser_go_forward(int $b) void", "Navigate forward in an embedded browser widget.", "libui::browser_go_forward("));
+    push(@c, Analyzer::_entry("libui::browser_reload", "ui", "libui::browser_reload(int $b) void", "Reload current page in an embedded browser widget.", "libui::browser_reload("));
+    push(@c, Analyzer::_entry("libui::browser_get_url", "ui", "libui::browser_get_url(int $b) str", "Return current URL loaded in an embedded browser widget.", "libui::browser_get_url("));
     push(@c, Analyzer::_entry("libui::new_tab", "ui", "libui::new_tab() int", "Create a native tabbed notebook container.", "libui::new_tab()"));
     push(@c, Analyzer::_entry("libui::tab_append", "ui", "libui::tab_append(int $tab, str $title, int $child) void", "Append a page to a libui tab container.", "libui::tab_append("));
     push(@c, Analyzer::_entry("libui::new_grid", "ui", "libui::new_grid() int", "Create a 2D native layout grid.", "libui::new_grid()"));
@@ -193,6 +201,14 @@ func completions() scalar {
     push(@c, Analyzer::_entry("gtk4::widget_on_right_click", "ui", "gtk4::widget_on_right_click(int $widget, scalar $cb) void", "Override right-click in capture phase: func (int $w, num $x, num $y) void.", "gtk4::widget_on_right_click("));
     push(@c, Analyzer::_entry("gtk4::widget_disable_context_menu", "ui", "gtk4::widget_disable_context_menu(int $widget) void", "Suppress default GTK 4 right-click context menu on a window or widget.", "gtk4::widget_disable_context_menu("));
     push(@c, Analyzer::_entry("gtk4::show_context_menu", "ui", "gtk4::show_context_menu(int $widget, scalar $items, num $x, num $y, scalar $on_select) void", "Display a GtkPopoverMenu at ($x, $y) and invoke $on_select($action).", "gtk4::show_context_menu("));
+    push(@c, Analyzer::_entry("gtk4::browser_new", "ui", "gtk4::browser_new(str $url, int $height) int", "Create an embedded GTK4 browser widget (WebKitGTK 6 when installed, fallback viewer otherwise).", "gtk4::browser_new(\"https://strada-lang.github.io\", 280)"));
+    push(@c, Analyzer::_entry("gtk4::browser_load_url", "ui", "gtk4::browser_load_url(int $b, str $url) void", "Navigate an embedded GTK4 browser widget to a URL.", "gtk4::browser_load_url("));
+    push(@c, Analyzer::_entry("gtk4::browser_set_html", "ui", "gtk4::browser_set_html(int $b, str $html) void", "Load raw HTML content into an embedded GTK4 browser widget.", "gtk4::browser_set_html("));
+    push(@c, Analyzer::_entry("gtk4::browser_eval_js", "ui", "gtk4::browser_eval_js(int $b, str $js) void", "Evaluate JavaScript inside an embedded GTK4 browser widget.", "gtk4::browser_eval_js("));
+    push(@c, Analyzer::_entry("gtk4::browser_go_back", "ui", "gtk4::browser_go_back(int $b) void", "Navigate backward in an embedded GTK4 browser widget.", "gtk4::browser_go_back("));
+    push(@c, Analyzer::_entry("gtk4::browser_go_forward", "ui", "gtk4::browser_go_forward(int $b) void", "Navigate forward in an embedded GTK4 browser widget.", "gtk4::browser_go_forward("));
+    push(@c, Analyzer::_entry("gtk4::browser_reload", "ui", "gtk4::browser_reload(int $b) void", "Reload current page in an embedded GTK4 browser widget.", "gtk4::browser_reload("));
+    push(@c, Analyzer::_entry("gtk4::browser_get_url", "ui", "gtk4::browser_get_url(int $b) str", "Return current URL loaded in an embedded GTK4 browser widget.", "gtk4::browser_get_url("));
     push(@c, Analyzer::_entry("gtk4::dialog_confirm", "ui", "gtk4::dialog_confirm(int $win, str $title, str $msg, scalar $cb) void", "Show async OK/Cancel alert dialog calling $cb(1/0).", "gtk4::dialog_confirm("));
     push(@c, Analyzer::_entry("gtk4::dialog_prompt", "ui", "gtk4::dialog_prompt(int $win, str $title, str $msg, str $def, scalar $cb) void", "Show modal input prompt dialog calling $cb($text|undef).", "gtk4::dialog_prompt("));
     push(@c, Analyzer::_entry("gtk4::menu_new", "ui", "gtk4::menu_new() int", "Create a GMenu model for GTK 4 menu bars / popovers.", "gtk4::menu_new()"));
@@ -275,6 +291,14 @@ func completions() scalar {
     push(@c, Analyzer::_entry("StradaGUI::quit", "ui", "StradaGUI::quit() void", "Exit the StradaGUI event loop cleanly.", "StradaGUI::quit();"));
     push(@c, Analyzer::_entry("StradaGUI::window_set_fullscreen", "ui", "StradaGUI::window_set_fullscreen(int $win, int $fs) void", "Enter (1) or exit (0) native fullscreen mode on a StradaGUI window.", "StradaGUI::window_set_fullscreen("));
     push(@c, Analyzer::_entry("StradaGUI::window_is_fullscreen", "ui", "StradaGUI::window_is_fullscreen(int $win) int", "Return 1 if a StradaGUI window is fullscreen.", "StradaGUI::window_is_fullscreen("));
+    push(@c, Analyzer::_entry("StradaGUI::new_browser", "ui", "StradaGUI::new_browser(str $url, int $height) int", "Create a portable embedded web browser widget.", "StradaGUI::new_browser(\"https://strada-lang.github.io\", 280)"));
+    push(@c, Analyzer::_entry("StradaGUI::browser_load_url", "ui", "StradaGUI::browser_load_url(int $b, str $url) void", "Load a URL inside a portable browser widget.", "StradaGUI::browser_load_url("));
+    push(@c, Analyzer::_entry("StradaGUI::browser_set_html", "ui", "StradaGUI::browser_set_html(int $b, str $html) void", "Load raw HTML inside a portable browser widget.", "StradaGUI::browser_set_html("));
+    push(@c, Analyzer::_entry("StradaGUI::browser_eval_js", "ui", "StradaGUI::browser_eval_js(int $b, str $js) void", "Evaluate JavaScript inside a portable browser widget.", "StradaGUI::browser_eval_js("));
+    push(@c, Analyzer::_entry("StradaGUI::browser_go_back", "ui", "StradaGUI::browser_go_back(int $b) void", "Navigate back inside a portable browser widget.", "StradaGUI::browser_go_back("));
+    push(@c, Analyzer::_entry("StradaGUI::browser_go_forward", "ui", "StradaGUI::browser_go_forward(int $b) void", "Navigate forward inside a portable browser widget.", "StradaGUI::browser_go_forward("));
+    push(@c, Analyzer::_entry("StradaGUI::browser_reload", "ui", "StradaGUI::browser_reload(int $b) void", "Reload a portable browser widget.", "StradaGUI::browser_reload("));
+    push(@c, Analyzer::_entry("StradaGUI::browser_get_url", "ui", "StradaGUI::browser_get_url(int $b) str", "Read current URL from a portable browser widget.", "StradaGUI::browser_get_url("));
 
     # FormContext ($ctx->...) OOP methods for form event handlers
     push(@c, Analyzer::_entry("FormContext::get_text", "method", "FormContext::get_text(str $id) str", "Read text from a label, button, entry, search, or textarea by widget ID.", "get_text("));
@@ -298,6 +322,12 @@ func completions() scalar {
     push(@c, Analyzer::_entry("FormContext::mouse_y", "method", "FormContext::mouse_y() num", "Return Y coordinate of the latest right-click/hover mouse event.", "mouse_y()"));
     push(@c, Analyzer::_entry("FormContext::close", "method", "FormContext::close() void", "Close the form window cleanly.", "close()"));
     push(@c, Analyzer::_entry("FormContext::set_fullscreen", "method", "FormContext::set_fullscreen(int $fs) void", "Enter (1) or exit (0) native fullscreen mode cleanly.", "set_fullscreen("));
+    push(@c, Analyzer::_entry("FormContext::set_url", "method", "FormContext::set_url(str $browser_id, str $url) void", "Navigate an embedded Web Browser widget to $url.", "set_url("));
+    push(@c, Analyzer::_entry("FormContext::set_html", "method", "FormContext::set_html(str $browser_id, str $html) void", "Render raw HTML inside an embedded Web Browser widget.", "set_html("));
+    push(@c, Analyzer::_entry("FormContext::eval_js", "method", "FormContext::eval_js(str $browser_id, str $js) void", "Evaluate JavaScript inside an embedded Web Browser widget.", "eval_js("));
+    push(@c, Analyzer::_entry("FormContext::browser_back", "method", "FormContext::browser_back(str $browser_id) void", "Navigate backward in an embedded Web Browser widget.", "browser_back("));
+    push(@c, Analyzer::_entry("FormContext::browser_forward", "method", "FormContext::browser_forward(str $browser_id) void", "Navigate forward in an embedded Web Browser widget.", "browser_forward("));
+    push(@c, Analyzer::_entry("FormContext::browser_reload", "method", "FormContext::browser_reload(str $browser_id) void", "Reload the current page in an embedded Web Browser widget.", "browser_reload("));
     push(@c, Analyzer::_entry("FormContext::state_get", "method", "FormContext::state_get(str $key) scalar", "Read a persistent value from the form shared %state hash.", "state_get("));
     push(@c, Analyzer::_entry("FormContext::state_set", "method", "FormContext::state_set(str $key, scalar $val) void", "Store a persistent value into the form shared %state hash.", "state_set("));
     push(@c, Analyzer::_entry("FormContext::widget", "method", "FormContext::widget() str", "Return the widget ID that triggered this handler event.", "widget()"));

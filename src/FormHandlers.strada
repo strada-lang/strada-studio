@@ -46,6 +46,7 @@ func default_content(str $pkg) str {
         "#   \$ctx->add_row(\"table_id\", \@cells) / \$ctx->clear_rows(\"table_id\")\n" .
         "#   \$ctx->mouse_x() / \$ctx->mouse_y() / \$ctx->close()\n" .
         "#   \$ctx->set_fullscreen(1/0)              Toggle native fullscreen window\n" .
+        "#   \$ctx->set_url(\"id\", \"https://...\") / \$ctx->set_html(\"id\", \$h) / \$ctx->eval_js(\"id\", \$js)\n" .
         "#   \$ctx->show_context_menu(\$items, \$cb) Show native popup right-click menu\n" .
         "#   \$ctx->state_get(\"k\") / \$ctx->state_set(\"k\", \$v)\n" .
         "#   \$ctx->widget() / \$ctx->event() / \$ctx->handle(\"widget_id\")\n\n" .

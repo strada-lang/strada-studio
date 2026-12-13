@@ -8,6 +8,7 @@
     { type: "badge",       cat: "Display",    icon: "🏷", label: "Status Badge",defaults: { text: "Active", variant: "info" } },
     { type: "spinner",     cat: "Display",    icon: "◌",  label: "Spinner",     defaults: { text: "Loading...", active: 1 } },
     { type: "link",        cat: "Display",    icon: "🔗", label: "Hyperlink",   defaults: { text: "Visit Strada Docs", url: "https://strada-lang.github.io" } },
+    { type: "browser",     cat: "Display",    icon: "🌐", label: "Web Browser", defaults: { label: "Web Browser", url: "https://strada-lang.github.io", html: "", height: 280, expand: 1 } },
     { type: "progress",    cat: "Display",    icon: "▬",  label: "Progress",    defaults: { value: 65 } },
     { type: "separator",   cat: "Display",    icon: "―",  label: "Separator",   defaults: {} },
     { type: "canvas",      cat: "Display",    icon: "◈",  label: "2D Canvas",   defaults: {} },
@@ -1314,6 +1315,15 @@
           return '<div class="mock-lbl ' + (w.style === "heading" ? "heading" : "") + '"' + tyAttr + ">" + text + "</div>";
         case "link":
           return '<div class="mock-link"' + tyAttr + ">🔗 " + text + "</div>";
+        case "browser": {
+          const burl = esc(w.url || "https://strada-lang.github.io");
+          const hasHtml = String(w.html || "").trim() !== "";
+          const bh = Math.max(90, Math.min(260, parseInt(w.height, 10) || 160));
+          return lbl +
+            '<div class="mock-browser" style="height:' + bh + 'px;">' +
+            '<div class="mock-browser-bar"><span>← → ↻</span><span class="mock-browser-url">' + (hasHtml ? "html://inline" : burl) + '</span></div>' +
+            '<div class="mock-browser-body">' + (hasHtml ? "Inline HTML Preview" : ("🌐 " + burl)) + "</div></div>";
+        }
         case "image": {
           const alt = esc(w.alt || w.src || "Image Preview");
           return '<div class="mock-image">🖼 ' + alt + "</div>";
@@ -1531,7 +1541,7 @@
         if (["label", "button", "checkbox", "switch", "link", "group", "badge", "spinner", "togglebutton", "expander", "statusbar"].includes(w.type)) {
           html += '<div class="prop-row"><label>Text</label><input id="wp-text" value="' + esc(w.text || "") + '"></div>';
         }
-        if (["entry", "password", "search", "textarea", "slider", "spinbox", "dropdown", "combobox", "listbox", "table", "grid", "calendar", "timepicker", "datetime", "colorpicker", "filepicker", "fontpicker"].includes(w.type)) {
+        if (["entry", "password", "search", "textarea", "slider", "spinbox", "dropdown", "combobox", "listbox", "table", "grid", "calendar", "timepicker", "datetime", "colorpicker", "filepicker", "fontpicker", "browser"].includes(w.type)) {
           html += '<div class="prop-row"><label>Label</label><input id="wp-label" value="' + esc(w.label || "") + '"></div>';
         }
         if (w.type === "image") {
@@ -1559,8 +1569,12 @@
             '<div class="prop-row"><label>Button Text</label><input id="wp-fpbtn" value="' + esc(w.buttonText || "Browse...") + '"></div>' +
             "</div>";
         }
-        if (w.type === "link") {
+        if (w.type === "link" || w.type === "browser") {
           html += '<div class="prop-row"><label>Target URL</label><input id="wp-url" value="' + esc(w.url || "https://strada-lang.github.io") + '"></div>';
+        }
+        if (w.type === "browser") {
+          html += '<div class="prop-row"><label>Height (px)</label><input id="wp-bheight" type="number" min="80" max="1200" value="' + (w.height ?? 280) + '"></div>';
+          html += '<div class="prop-row"><label>Inline HTML (overrides URL if set)</label><textarea id="wp-bhtml" rows="3" placeholder="<h1>Hello</h1>">' + esc(w.html || "") + "</textarea></div>";
         }
         if (w.type === "group" || w.type === "expander") {
           html += '<div class="prop-row"><label>Body Content</label><input id="wp-content" value="' + esc(w.content || "Content area") + '"></div>';
@@ -1771,6 +1785,8 @@
         bind("wp-text", (e) => { w.text = e.target.value; this._changed(); });
         bind("wp-label", (e) => { w.label = e.target.value; this._changed(); });
         bind("wp-url", (e) => { w.url = e.target.value; this._changed(); });
+        bind("wp-bheight", (e) => { w.height = Math.max(80, parseInt(e.target.value, 10) || 280); this._changed(); });
+        bind("wp-bhtml", (e) => { w.html = e.target.value; this._changed(); });
         bind("wp-content", (e) => { w.content = e.target.value; this._changed(); });
         bind("wp-src", (e) => { w.src = e.target.value; this._changed(); });
         bind("wp-alt", (e) => { w.alt = e.target.value; this._changed(); });
