@@ -2,10 +2,101 @@
 (function (global) {
   "use strict";
 
+  class UndoHistory {
+    constructor(initialValue = "", selStart = 0, selEnd = 0, maxSize = 500) {
+      this.maxSize = Math.max(2, maxSize || 500);
+      this.coalesceMs = 650;
+      this.reset(initialValue, selStart, selEnd);
+    }
+
+    reset(value = "", selStart = 0, selEnd = 0) {
+      this.undoStack = [{
+        value: String(value ?? ""),
+        selStart: Number(selStart) || 0,
+        selEnd: Number(selEnd) || 0,
+        time: 0,
+        kind: "init"
+      }];
+      this.redoStack = [];
+      this.groupBroken = true;
+    }
+
+    breakGroup() {
+      this.groupBroken = true;
+    }
+
+    canUndo() {
+      return this.undoStack.length > 1;
+    }
+
+    canRedo() {
+      return this.redoStack.length > 0;
+    }
+
+    record(value, selStart = 0, selEnd = 0, kind = "edit", now = Date.now()) {
+      const val = String(value ?? "");
+      const s = Number(selStart) || 0;
+      const e = Number(selEnd) || 0;
+      const top = this.undoStack[this.undoStack.length - 1];
+      if (top && val === top.value) return false;
+
+      let canCoalesce = false;
+      if (!this.groupBroken &&
+          this.undoStack.length > 1 &&
+          (kind === "insert" || kind === "delete") &&
+          top && top.kind === kind &&
+          (now - top.time) <= this.coalesceMs &&
+          Math.abs(val.length - top.value.length) === 1) {
+        if (kind === "delete") {
+          canCoalesce = true;
+        } else {
+          const ch = (s > 0 && s <= val.length) ? val[s - 1] : "";
+          const prevCh = (s > 1 && s <= val.length) ? val[s - 2] : "";
+          if (ch !== "\n" && ch !== "\r" && !(/\s/.test(ch) && /\S/.test(prevCh))) {
+            canCoalesce = true;
+          }
+        }
+      }
+
+      if (canCoalesce) {
+        top.value = val;
+        top.selStart = s;
+        top.selEnd = e;
+        top.time = now;
+        this.redoStack = [];
+        return true;
+      }
+
+      this.undoStack.push({ value: val, selStart: s, selEnd: e, time: now, kind });
+      if (this.undoStack.length > this.maxSize) {
+        this.undoStack.shift();
+      }
+      this.redoStack = [];
+      this.groupBroken = (kind !== "insert" && kind !== "delete");
+      return true;
+    }
+
+    undo() {
+      if (this.undoStack.length <= 1) return null;
+      const cur = this.undoStack.pop();
+      this.redoStack.push(cur);
+      this.groupBroken = true;
+      return this.undoStack[this.undoStack.length - 1];
+    }
+
+    redo() {
+      if (this.redoStack.length === 0) return null;
+      const next = this.redoStack.pop();
+      this.undoStack.push(next);
+      this.groupBroken = true;
+      return next;
+    }
+  }
+
   class KeymapController {
     constructor(textarea, hooks) {
       this.ta = textarea;
-      this.hooks = hooks || {}; // { onModeChange, onCommand, onChange, onStatus, onSave, onBuild, onRun, onFind, onAutocomplete }
+      this.hooks = hooks || {}; // { onModeChange, onCommand, onChange, onUndo, onRedo, onUndoBreak, onStatus, onSave, onBuild, onRun, onFind, onAutocomplete }
       this.mode = "ide";        // "ide" | "vim" | "emacs"
       this.vimState = "NORMAL"; // "NORMAL" | "INSERT" | "VISUAL" | "COMMAND" | "SEARCH"
       this.vimPending = "";     // "d", "y", "g", "c", "r", ">", "<"
@@ -54,7 +145,7 @@
       const s = Math.max(0, Math.min(newVal.length, selStart));
       const e = Math.max(0, Math.min(newVal.length, selEnd !== undefined ? selEnd : s));
       this.ta.setSelectionRange(s, e);
-      if (this.hooks.onChange) this.hooks.onChange();
+      if (this.hooks.onChange) this.hooks.onChange("programmatic");
     }
 
     _lineBounds(pos) {
@@ -179,19 +270,33 @@
 
     handleKeyDown(ev) {
       const mod = ev.metaKey || ev.ctrlKey;
+      const kl = ev.key.toLowerCase();
+
+      // Undo / Redo across modes (Cmd/Ctrl+Z, Shift+Cmd/Ctrl+Z, Cmd/Ctrl+Y)
+      if (mod && !ev.shiftKey && kl === "z" && !(this.mode === "emacs" && ev.ctrlKey && !ev.metaKey)) {
+        ev.preventDefault();
+        if (this.hooks.onUndo) this.hooks.onUndo();
+        return true;
+      }
+      if ((mod && ev.shiftKey && kl === "z") ||
+          (mod && !ev.shiftKey && kl === "y" && !(this.mode === "emacs" && ev.ctrlKey && !ev.metaKey))) {
+        ev.preventDefault();
+        if (this.hooks.onRedo) this.hooks.onRedo();
+        return true;
+      }
 
       // Global IDE shortcuts across all modes
-      if (mod && ev.key.toLowerCase() === "s" && !(this.mode === "emacs" && ev.ctrlKey && !ev.metaKey)) {
+      if (mod && kl === "s" && !(this.mode === "emacs" && ev.ctrlKey && !ev.metaKey)) {
         ev.preventDefault();
         if (this.hooks.onSave) this.hooks.onSave();
         return true;
       }
-      if (mod && ev.key.toLowerCase() === "b") {
+      if (mod && kl === "b") {
         ev.preventDefault();
         if (this.hooks.onBuild) this.hooks.onBuild();
         return true;
       }
-      if ((mod && ev.key.toLowerCase() === "r") || ev.key === "F5") {
+      if (((mod && kl === "r") && !(this.mode === "vim" && this.vimState === "NORMAL" && ev.ctrlKey && !ev.metaKey)) || ev.key === "F5") {
         ev.preventDefault();
         if (this.hooks.onRun) this.hooks.onRun();
         return true;
@@ -276,6 +381,7 @@
           this.vimState = "NORMAL";
           const pos = Math.max(0, this.ta.selectionStart - 1);
           this.ta.setSelectionRange(pos, pos);
+          if (this.hooks.onUndoBreak) this.hooks.onUndoBreak();
           this._emitMode();
           return true;
         }
@@ -464,12 +570,10 @@
         }
       }
       else if (k === "u") {
-        document.execCommand("undo");
-        if (this.hooks.onChange) this.hooks.onChange();
+        if (this.hooks.onUndo) this.hooks.onUndo();
       }
       else if (ev.ctrlKey && k === "r") {
-        document.execCommand("redo");
-        if (this.hooks.onChange) this.hooks.onChange();
+        if (this.hooks.onRedo) this.hooks.onRedo();
       }
 
       this._emitMode();
@@ -543,6 +647,8 @@
           if (this.hooks.onSave) this.hooks.onSave();
         } else if (k.toLowerCase() === "k") {
           if (this.hooks.onCloseTab) this.hooks.onCloseTab();
+        } else if (k.toLowerCase() === "u") {
+          if (this.hooks.onUndo) this.hooks.onUndo();
         }
         this._emitMode();
         return true;
@@ -622,8 +728,7 @@
         }
         if (k === "_" || k === "/") {
           ev.preventDefault();
-          document.execCommand("undo");
-          if (this.hooks.onChange) this.hooks.onChange();
+          if (this.hooks.onUndo) this.hooks.onUndo();
           return true;
         }
       }
@@ -671,5 +776,6 @@
     }
   }
 
+  global.UndoHistory = UndoHistory;
   global.KeymapController = KeymapController;
 })(window);

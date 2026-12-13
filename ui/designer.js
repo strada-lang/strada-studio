@@ -119,6 +119,8 @@
       this.showUiPreview = false;
       this.generatedCode = "";
       this.dragIndex = -1;
+      this._restoringHistory = false;
+      this.history = global.UndoHistory ? new global.UndoHistory(this.toJSON(), 0, 0) : null;
 
       this._renderPalette();
       this._bindEvents();
@@ -259,6 +261,7 @@
       this.selectedMenuItemIndex = 0;
       this.openMenuDropdown = -1;
 
+      if (this.history) this.history.reset(this.toJSON(), 0, 0);
       this.render();
       this.refreshCodegen();
     }
@@ -300,9 +303,48 @@
     }
 
     _changed() {
+      if (this.history && !this._restoringHistory) {
+        this.history.record(this.toJSON(), 0, 0, "form");
+      }
       if (this.hooks.onDirty) this.hooks.onDirty();
       this.render();
       this.refreshCodegen();
+    }
+
+    _restoreSnapshot(entry) {
+      if (!entry) return false;
+      try {
+        const parsed = JSON.parse(entry.value);
+        if (!parsed || typeof parsed !== "object") return false;
+        this._restoringHistory = true;
+        this.form = parsed;
+        if (!Array.isArray(this.form.widgets)) this.form.widgets = [];
+        if (!Array.isArray(this.form.menubar)) this.form.menubar = [];
+        if (this.selectedIndex >= this.form.widgets.length) {
+          this.selectedIndex = this.form.widgets.length - 1;
+        }
+        if (this.selectedMenuIndex >= this.form.menubar.length) {
+          this.selectedMenuIndex = this.form.menubar.length - 1;
+        }
+        if (this.hooks.onDirty) this.hooks.onDirty();
+        this.render();
+        this.refreshCodegen();
+        return true;
+      } catch (_) {
+        return false;
+      } finally {
+        this._restoringHistory = false;
+      }
+    }
+
+    undo() {
+      if (!this.history) return false;
+      return this._restoreSnapshot(this.history.undo());
+    }
+
+    redo() {
+      if (!this.history) return false;
+      return this._restoreSnapshot(this.history.redo());
     }
 
     async refreshCodegen() {

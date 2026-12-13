@@ -616,8 +616,8 @@ func main(int $argc, array @argv) int {
         {
             "title" => "Edit",
             "items" => [
-                { "label" => "Undo",       "action" => "std:undo",      "shortcut" => "Cmd+Z" },
-                { "label" => "Redo",       "action" => "std:redo",      "shortcut" => "Shift+Cmd+Z" },
+                { "label" => "Undo",       "action" => "edit.undo",     "shortcut" => "Cmd+Z" },
+                { "label" => "Redo",       "action" => "edit.redo",     "shortcut" => "Shift+Cmd+Z" },
                 { "type" => "separator" },
                 { "label" => "Cut",        "action" => "std:cut",       "shortcut" => "Cmd+X" },
                 { "label" => "Copy",       "action" => "std:copy",      "shortcut" => "Cmd+C" },

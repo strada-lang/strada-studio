@@ -24,6 +24,7 @@
     settingsOpen: false,
     projectOpen: false,
     vbContext: null,
+    applyingHistory: false,
     projectMeta: null,
     importedIconImg: null,
     settingsCat: "all",
@@ -286,14 +287,16 @@
       return;
     }
     const isForm = path.endsWith(".sform.json");
+    const initText = res.content || "";
     state.tabs.push({
       path: res.path,
       name: res.name,
-      content: res.content || "",
-      savedContent: res.content || "",
+      content: initText,
+      savedContent: initText,
       dirty: false,
       isForm,
       viewMode: isForm ? "designer" : "code",
+      history: global.UndoHistory ? new global.UndoHistory(initText, 0, 0) : null,
       diagList: []
     });
     activateTab(state.tabs.length - 1);
@@ -311,6 +314,7 @@
     }
     state.activeIdx = idx;
     const tab = state.tabs[idx];
+    if (tab.history) tab.history.breakGroup();
     if (tab.isForm && tab.viewMode === "designer" && designer) {
       designer.loadForm(tab.content, tab.path);
     } else {
@@ -355,6 +359,7 @@
     if (res && res.ok) {
       tab.savedContent = tab.content;
       tab.dirty = false;
+      if (tab.history) tab.history.breakGroup();
       if (tab.isForm && designer && window.form_sync_files) {
         let hText = "";
         const hPathGuess = formHandlersPathFor(tab.path, designer.form);
@@ -1050,6 +1055,14 @@
   // ------------------------------------------------------------------
   // Form Designer & Visual Basic Code-Behind Navigation
   // ------------------------------------------------------------------
+  function ensureTabHistory(tab) {
+    if (!tab) return null;
+    if (!tab.history && global.UndoHistory) {
+      tab.history = new global.UndoHistory(tab.content || "", 0, 0);
+    }
+    return tab.history || null;
+  }
+
   function updateOpenTabContent(filePath, newContent) {
     if (!filePath) return;
     const t = state.tabs.find((x) => x.path === filePath);
@@ -1057,6 +1070,8 @@
       t.content = newContent;
       t.savedContent = newContent;
       t.dirty = false;
+      const hist = ensureTabHistory(t);
+      if (hist) hist.record(newContent, 0, 0, "programmatic");
       if (activeTab() === t && !t.isForm) {
         $("code-input").value = newContent;
         renderEditor();
@@ -1906,6 +1921,8 @@
     { label: "Workspace: Open Folder...", key: "", run: () => openFolderModal() },
     { label: "File: Save", key: "Ctrl/Cmd+S", run: () => saveTab() },
     { label: "File: Save All", key: "", run: () => saveAll() },
+    { label: "Edit: Undo", key: "Ctrl/Cmd+Z", run: () => undoActiveTab() },
+    { label: "Edit: Redo", key: "Shift+Cmd+Z", run: () => redoActiveTab() },
     { label: "Preferences: Open Settings", key: "Cmd+,", run: () => openSettings() },
     { label: "Project: Settings & App Icon Studio", key: "", run: () => openProjectSettings() },
     { label: "Build: Check Syntax & Types", key: "", run: () => runCheckNow() },
@@ -2000,13 +2017,98 @@
   }
 
   // ------------------------------------------------------------------
-  // Editor Input & Keymap Wiring
+  // Editor Input, Undo/Redo & Keymap Wiring
   // ------------------------------------------------------------------
-  function handleCodeChanged() {
+  function classifyInputEvent(ev) {
+    const it = ev && ev.inputType ? String(ev.inputType) : "";
+    if (it === "insertText") return "insert";
+    if (it === "deleteContentBackward" || it === "deleteContentForward") return "delete";
+    return "programmatic";
+  }
+
+  function applyHistoryEntry(tab, entry) {
+    if (!tab || !entry) return;
+    const ta = $("code-input");
+    state.applyingHistory = true;
+    try {
+      tab.content = entry.value;
+      tab.dirty = tab.content !== tab.savedContent;
+      ta.value = entry.value;
+      const s = Math.max(0, Math.min(entry.value.length, entry.selStart || 0));
+      const e = Math.max(0, Math.min(entry.value.length, entry.selEnd !== undefined ? entry.selEnd : s));
+      ta.focus();
+      ta.setSelectionRange(s, e);
+      closeAutocomplete();
+      renderTabs();
+      renderEditor();
+      updateCursorTelemetry();
+      updateSignatureHelp();
+      if (tab.path.endsWith(".strada")) {
+        scheduleCheck(300);
+        clearTimeout(state.outlineTimer);
+        state.outlineTimer = setTimeout(() => refreshOutline(), 350);
+      }
+    } finally {
+      state.applyingHistory = false;
+    }
+  }
+
+  function undoActiveTab() {
+    const ae = document.activeElement;
+    if (ae && ae !== $("code-input") && (ae.tagName === "INPUT" || ae.tagName === "TEXTAREA")) {
+      try { document.execCommand("undo"); } catch (_) {}
+      return;
+    }
     const tab = activeTab();
     if (!tab) return;
-    tab.content = $("code-input").value;
+    if (tab.isForm && tab.viewMode === "designer" && designer) {
+      setStatus(designer.undo() ? "Undid form change" : "Nothing to undo");
+      return;
+    }
+    const hist = ensureTabHistory(tab);
+    const entry = hist ? hist.undo() : null;
+    if (!entry) {
+      setStatus("Nothing to undo");
+      return;
+    }
+    applyHistoryEntry(tab, entry);
+    setStatus("Undo");
+  }
+
+  function redoActiveTab() {
+    const ae = document.activeElement;
+    if (ae && ae !== $("code-input") && (ae.tagName === "INPUT" || ae.tagName === "TEXTAREA")) {
+      try { document.execCommand("redo"); } catch (_) {}
+      return;
+    }
+    const tab = activeTab();
+    if (!tab) return;
+    if (tab.isForm && tab.viewMode === "designer" && designer) {
+      setStatus(designer.redo() ? "Redid form change" : "Nothing to redo");
+      return;
+    }
+    const hist = ensureTabHistory(tab);
+    const entry = hist ? hist.redo() : null;
+    if (!entry) {
+      setStatus("Nothing to redo");
+      return;
+    }
+    applyHistoryEntry(tab, entry);
+    setStatus("Redo");
+  }
+
+  function handleCodeChanged(editKind) {
+    const tab = activeTab();
+    if (!tab) return;
+    const ta = $("code-input");
+    tab.content = ta.value;
     tab.dirty = tab.content !== tab.savedContent;
+    if (!state.applyingHistory) {
+      const hist = ensureTabHistory(tab);
+      if (hist) {
+        hist.record(tab.content, ta.selectionStart || 0, ta.selectionEnd || 0, editKind || "programmatic");
+      }
+    }
     renderTabs();
     renderEditor();
     updateCursorTelemetry();
@@ -2032,7 +2134,13 @@
         $("st-mode").textContent = badge;
         $("st-vim-msg").textContent = msg || "";
       },
-      onChange: () => handleCodeChanged(),
+      onChange: (kind) => handleCodeChanged(kind || "programmatic"),
+      onUndo: () => undoActiveTab(),
+      onRedo: () => redoActiveTab(),
+      onUndoBreak: () => {
+        const t = activeTab();
+        if (t && t.history) t.history.breakGroup();
+      },
       onSave: () => saveTab(),
       onBuild: () => runBuild(false),
       onRun: () => runBuild(true),
@@ -2088,6 +2196,8 @@
         if (pos === end && closers.has(ev.key) && ta.value[pos] === ev.key) {
           ev.preventDefault();
           ta.setSelectionRange(pos + 1, pos + 1);
+          const t = activeTab();
+          if (t && t.history) t.history.breakGroup();
           updateCursorTelemetry();
           updateSignatureHelp();
           return;
@@ -2099,25 +2209,29 @@
           ta.value = ta.value.slice(0, pos) + ev.key + sel + close + ta.value.slice(end);
           const caret = pos + 1 + sel.length;
           ta.setSelectionRange(caret, caret);
-          handleCodeChanged();
+          handleCodeChanged("programmatic");
           updateSignatureHelp();
         }
       }
     });
 
-    ta.addEventListener("input", () => {
-      handleCodeChanged();
+    ta.addEventListener("input", (ev) => {
+      handleCodeChanged(classifyInputEvent(ev));
       maybeOpenAutocomplete(false);
       updateSignatureHelp();
     });
     ta.addEventListener("click", () => {
+      const t = activeTab();
+      if (t && t.history) t.history.breakGroup();
       closeAutocomplete();
       renderEditor();
       updateCursorTelemetry();
       updateSignatureHelp();
     });
     ta.addEventListener("keyup", (ev) => {
-      if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"].includes(ev.key)) {
+      if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"].includes(ev.key)) {
+        const t = activeTab();
+        if (t && t.history) t.history.breakGroup();
         closeAutocomplete();
         renderEditor();
         updateCursorTelemetry();
@@ -2359,6 +2473,19 @@
         ev.preventDefault();
         if (state.settingsOpen) closeSettings();
         else openSettings();
+      } else if ((ev.metaKey || ev.ctrlKey) && !ev.defaultPrevented && ev.target !== $("code-input")) {
+        const ae = document.activeElement;
+        const inOtherInput = ae && (ae.tagName === "INPUT" || ae.tagName === "TEXTAREA");
+        if (!inOtherInput) {
+          const kl = ev.key.toLowerCase();
+          if (kl === "z" && !ev.shiftKey) {
+            ev.preventDefault();
+            undoActiveTab();
+          } else if ((kl === "z" && ev.shiftKey) || (kl === "y" && !ev.shiftKey)) {
+            ev.preventDefault();
+            redoActiveTab();
+          }
+        }
       }
     });
 
@@ -2369,7 +2496,10 @@
       if (ev.target === $("code-input")) {
         const ta = $("code-input");
         showContextMenu(ev.clientX, ev.clientY, [
-          { label: "Cut", key: "Cmd+X", run: () => { ta.focus(); document.execCommand("cut"); handleCodeChanged(); } },
+          { label: "Undo", key: "Cmd+Z", run: () => undoActiveTab() },
+          { label: "Redo", key: "Shift+Cmd+Z", run: () => redoActiveTab() },
+          { sep: true },
+          { label: "Cut", key: "Cmd+X", run: () => { ta.focus(); document.execCommand("cut"); handleCodeChanged("programmatic"); } },
           { label: "Copy", key: "Cmd+C", run: () => { ta.focus(); document.execCommand("copy"); } },
           {
             label: "Paste",
@@ -2486,6 +2616,8 @@
       case "file.close_tab":   if (state.activeIdx >= 0) closeTab(state.activeIdx); break;
       case "studio.settings":  openSettings(); break;
       case "studio.project_settings": openProjectSettings(); break;
+      case "edit.undo":        undoActiveTab(); break;
+      case "edit.redo":        redoActiveTab(); break;
       case "edit.find":
         $("find-bar").classList.remove("hidden");
         setTimeout(() => $("find-input").focus(), 20);
