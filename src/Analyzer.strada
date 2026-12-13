@@ -134,6 +134,13 @@ func completions() scalar {
     push(@c, Analyzer::_entry("libui::control_on_right_click", "ui", "libui::control_on_right_click(int $c, scalar $cb) void", "Attach right-click override handler func (int $ctrl, num $x, num $y) void.", "libui::control_on_right_click("));
     push(@c, Analyzer::_entry("libui::control_disable_context_menu", "ui", "libui::control_disable_context_menu(int $c) void", "Suppress default OS context menu on a libui window or widget.", "libui::control_disable_context_menu("));
     push(@c, Analyzer::_entry("libui::show_context_menu", "ui", "libui::show_context_menu(int $c, scalar $items, scalar $on_select) void", "Display a native OS popup context menu on right-click and invoke $on_select($action).", "libui::show_context_menu("));
+    push(@c, Analyzer::_entry("libui::control_set_tooltip", "ui", "libui::control_set_tooltip(int $c, str $tip) void", "Set native hover tooltip text on a libui control.", "libui::control_set_tooltip("));
+    push(@c, Analyzer::_entry("libui::control_set_enabled", "ui", "libui::control_set_enabled(int $c, int $en) void", "Enable (1) or disable (0) a libui control.", "libui::control_set_enabled("));
+    push(@c, Analyzer::_entry("libui::control_set_visible", "ui", "libui::control_set_visible(int $c, int $vis) void", "Show (1) or hide (0) a libui control.", "libui::control_set_visible("));
+    push(@c, Analyzer::_entry("libui::control_on_double_click", "ui", "libui::control_on_double_click(int $c, scalar $cb) void", "Attach double-click callback func (int $c) void.", "libui::control_on_double_click("));
+    push(@c, Analyzer::_entry("libui::control_on_hover", "ui", "libui::control_on_hover(int $c, scalar $on_enter, scalar $on_leave) void", "Attach hover enter/leave callbacks to any libui control or window.", "libui::control_on_hover("));
+    push(@c, Analyzer::_entry("libui::dialog_confirm", "ui", "libui::dialog_confirm(int $win, str $title, str $msg) int", "Show native OK/Cancel confirmation dialog and return 1 if OK.", "libui::dialog_confirm("));
+    push(@c, Analyzer::_entry("libui::dialog_prompt", "ui", "libui::dialog_prompt(int $win, str $title, str $msg, str $default) scalar", "Show native text prompt dialog and return entered string or undef.", "libui::dialog_prompt("));
     push(@c, Analyzer::_entry("libui::new_tab", "ui", "libui::new_tab() int", "Create a native tabbed notebook container.", "libui::new_tab()"));
     push(@c, Analyzer::_entry("libui::tab_append", "ui", "libui::tab_append(int $tab, str $title, int $child) void", "Append a page to a libui tab container.", "libui::tab_append("));
     push(@c, Analyzer::_entry("libui::new_grid", "ui", "libui::new_grid() int", "Create a 2D native layout grid.", "libui::new_grid()"));
@@ -181,6 +188,8 @@ func completions() scalar {
     push(@c, Analyzer::_entry("gtk4::widget_on_right_click", "ui", "gtk4::widget_on_right_click(int $widget, scalar $cb) void", "Override right-click in capture phase: func (int $w, num $x, num $y) void.", "gtk4::widget_on_right_click("));
     push(@c, Analyzer::_entry("gtk4::widget_disable_context_menu", "ui", "gtk4::widget_disable_context_menu(int $widget) void", "Suppress default GTK 4 right-click context menu on a window or widget.", "gtk4::widget_disable_context_menu("));
     push(@c, Analyzer::_entry("gtk4::show_context_menu", "ui", "gtk4::show_context_menu(int $widget, scalar $items, num $x, num $y, scalar $on_select) void", "Display a GtkPopoverMenu at ($x, $y) and invoke $on_select($action).", "gtk4::show_context_menu("));
+    push(@c, Analyzer::_entry("gtk4::dialog_confirm", "ui", "gtk4::dialog_confirm(int $win, str $title, str $msg, scalar $cb) void", "Show async OK/Cancel alert dialog calling $cb(1/0).", "gtk4::dialog_confirm("));
+    push(@c, Analyzer::_entry("gtk4::dialog_prompt", "ui", "gtk4::dialog_prompt(int $win, str $title, str $msg, str $def, scalar $cb) void", "Show modal input prompt dialog calling $cb($text|undef).", "gtk4::dialog_prompt("));
     push(@c, Analyzer::_entry("gtk4::menu_new", "ui", "gtk4::menu_new() int", "Create a GMenu model for GTK 4 menu bars / popovers.", "gtk4::menu_new()"));
     push(@c, Analyzer::_entry("gtk4::popover_menu_bar_new_from_model", "ui", "gtk4::popover_menu_bar_new_from_model(int $menu) int", "Create a GtkPopoverMenuBar widget from a GMenu.", "gtk4::popover_menu_bar_new_from_model("));
     push(@c, Analyzer::_entry("gtk4::alert_dialog_show", "ui", "gtk4::alert_dialog_show(int $win, str $msg, str $detail, scalar $btns, scalar $cb) void", "Show an async native alert dialog.", "gtk4::alert_dialog_show("));
@@ -249,6 +258,14 @@ func completions() scalar {
     push(@c, Analyzer::_entry("StradaGUI::widget_on_right_click", "ui", "StradaGUI::widget_on_right_click(int $w, scalar $cb) void", "Portable right-click handler func (int $w, num $x, num $y) void across backends.", "StradaGUI::widget_on_right_click("));
     push(@c, Analyzer::_entry("StradaGUI::widget_disable_context_menu", "ui", "StradaGUI::widget_disable_context_menu(int $w) void", "Suppress default OS context menu on a StradaGUI window or widget.", "StradaGUI::widget_disable_context_menu("));
     push(@c, Analyzer::_entry("StradaGUI::show_context_menu", "ui", "StradaGUI::show_context_menu(int $w, scalar $items, num $x, num $y, scalar $on_select) void", "Show a portable popup context menu and invoke $on_select($action).", "StradaGUI::show_context_menu("));
+    push(@c, Analyzer::_entry("StradaGUI::widget_set_tooltip", "ui", "StradaGUI::widget_set_tooltip(int $w, str $tip) void", "Set hover tooltip text on any StradaGUI widget.", "StradaGUI::widget_set_tooltip("));
+    push(@c, Analyzer::_entry("StradaGUI::widget_set_enabled", "ui", "StradaGUI::widget_set_enabled(int $w, int $en) void", "Enable (1) or disable (0) a StradaGUI widget.", "StradaGUI::widget_set_enabled("));
+    push(@c, Analyzer::_entry("StradaGUI::widget_set_visible", "ui", "StradaGUI::widget_set_visible(int $w, int $vis) void", "Show (1) or hide (0) a StradaGUI widget.", "StradaGUI::widget_set_visible("));
+    push(@c, Analyzer::_entry("StradaGUI::widget_on_double_click", "ui", "StradaGUI::widget_on_double_click(int $w, scalar $cb) void", "Attach portable double-click handler func (int $w) void.", "StradaGUI::widget_on_double_click("));
+    push(@c, Analyzer::_entry("StradaGUI::widget_on_hover", "ui", "StradaGUI::widget_on_hover(int $w, scalar $on_enter, scalar $on_leave) void", "Attach portable hover enter/leave handlers.", "StradaGUI::widget_on_hover("));
+    push(@c, Analyzer::_entry("StradaGUI::confirm", "ui", "StradaGUI::confirm(int $win, str $title, str $msg, scalar $cb) void", "Show portable confirmation dialog invoking $cb(1/0).", "StradaGUI::confirm("));
+    push(@c, Analyzer::_entry("StradaGUI::prompt", "ui", "StradaGUI::prompt(int $win, str $title, str $msg, str $def, scalar $cb) void", "Show portable input prompt dialog invoking $cb($val|undef).", "StradaGUI::prompt("));
+    push(@c, Analyzer::_entry("StradaGUI::save_file_dialog", "ui", "StradaGUI::save_file_dialog(int $win, scalar $cb) void", "Open native save-file dialog invoking $cb($path).", "StradaGUI::save_file_dialog("));
     push(@c, Analyzer::_entry("StradaGUI::alert", "ui", "StradaGUI::alert(int $win, str $title, str $msg) void", "Display a native alert dialog.", "StradaGUI::alert("));
     push(@c, Analyzer::_entry("StradaGUI::quit", "ui", "StradaGUI::quit() void", "Exit the StradaGUI event loop cleanly.", "StradaGUI::quit();"));
 
@@ -261,6 +278,18 @@ func completions() scalar {
     push(@c, Analyzer::_entry("FormContext::set_value", "method", "FormContext::set_value(str $id, str $val) void", "Set numeric/string value on slider, spinbox, progress, or text widget.", "set_value("));
     push(@c, Analyzer::_entry("FormContext::alert", "method", "FormContext::alert(str $title, str $msg) void", "Show a native modal alert dialog (or toast message in WebView/Mobile).", "alert("));
     push(@c, Analyzer::_entry("FormContext::show_context_menu", "method", "FormContext::show_context_menu(scalar $items, scalar $cb) void", "Show a native/DOM right-click popup menu and invoke $cb($action) on selection.", "show_context_menu("));
+    push(@c, Analyzer::_entry("FormContext::confirm", "method", "FormContext::confirm(str $title, str $msg, scalar $cb) void", "Show native OK/Cancel confirmation dialog and pass 1 or 0 to $cb.", "confirm("));
+    push(@c, Analyzer::_entry("FormContext::prompt", "method", "FormContext::prompt(str $title, str $msg, str $default, scalar $cb) void", "Show native text input dialog and pass entered text (or undef) to $cb.", "prompt("));
+    push(@c, Analyzer::_entry("FormContext::open_file", "method", "FormContext::open_file(scalar $cb) void", "Open native file chooser and pass chosen file path to $cb.", "open_file("));
+    push(@c, Analyzer::_entry("FormContext::save_file", "method", "FormContext::save_file(scalar $cb) void", "Open native save-file dialog and pass chosen path to $cb.", "save_file("));
+    push(@c, Analyzer::_entry("FormContext::set_enabled", "method", "FormContext::set_enabled(str $id, int $en) void", "Enable (1) or disable (0) widget $id at runtime.", "set_enabled("));
+    push(@c, Analyzer::_entry("FormContext::set_visible", "method", "FormContext::set_visible(str $id, int $vis) void", "Show (1) or hide (0) widget $id at runtime.", "set_visible("));
+    push(@c, Analyzer::_entry("FormContext::set_tooltip", "method", "FormContext::set_tooltip(str $id, str $tip) void", "Set hover tooltip text for widget $id.", "set_tooltip("));
+    push(@c, Analyzer::_entry("FormContext::add_row", "method", "FormContext::add_row(str $table_id, scalar $cells) void", "Append a row arrayref to data table $table_id.", "add_row("));
+    push(@c, Analyzer::_entry("FormContext::clear_rows", "method", "FormContext::clear_rows(str $table_id) void", "Remove all rows from data table $table_id.", "clear_rows("));
+    push(@c, Analyzer::_entry("FormContext::mouse_x", "method", "FormContext::mouse_x() num", "Return X coordinate of the latest right-click/hover mouse event.", "mouse_x()"));
+    push(@c, Analyzer::_entry("FormContext::mouse_y", "method", "FormContext::mouse_y() num", "Return Y coordinate of the latest right-click/hover mouse event.", "mouse_y()"));
+    push(@c, Analyzer::_entry("FormContext::close", "method", "FormContext::close() void", "Close the form window cleanly.", "close()"));
     push(@c, Analyzer::_entry("FormContext::state_get", "method", "FormContext::state_get(str $key) scalar", "Read a persistent value from the form shared %state hash.", "state_get("));
     push(@c, Analyzer::_entry("FormContext::state_set", "method", "FormContext::state_set(str $key, scalar $val) void", "Store a persistent value into the form shared %state hash.", "state_set("));
     push(@c, Analyzer::_entry("FormContext::widget", "method", "FormContext::widget() str", "Return the widget ID that triggered this handler event.", "widget()"));

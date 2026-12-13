@@ -1112,6 +1112,114 @@ func main(int $argc, array @argv) int {
        Analyzer::hover_info("StradaGUI::show_context_menu")->{"found"} == 1,
        "Analyzer::hover_info indexes right-click & context menu APIs");
 
+    /* 21. Complete Right-Click, Submenus, Widget State, Nesting & FormContext Parity */
+    my str $rc2_dir = $tmp_ws . "/rc2_proj";
+    core::mkdir($rc2_dir, 493);
+    my str $rc2_form_path = $rc2_dir . "/FullParityForm.strada-form.json";
+    my scalar $rc2_form = {
+        "name" => "FullParityForm",
+        "title" => "Full Parity Workspace",
+        "engine" => "libui",
+        "width" => 640,
+        "height" => 480,
+        "padding" => 12,
+        "disableDefaultContextMenu" => 1,
+        "events" => {
+            "onRightClick" => "on_fp_rclick"
+        },
+        "contextMenu" => [
+            { "label" => "View", "type" => "submenu", "action" => "ctx.view", "submenu" => [
+                { "label" => "Compact", "type" => "check", "checked" => 1, "shortcut" => "Cmd+1", "action" => "view.compact", "onClick" => "on_ctx_compact" },
+                { "label" => "Disabled", "type" => "item", "enabled" => 0 }
+            ]},
+            { "type" => "separator" },
+            { "label" => "Ask", "type" => "item", "action" => "ctx.ask", "onClick" => "on_ctx_ask" }
+        ],
+        "widgets" => [
+            { "id" => "grp_main", "type" => "group", "text" => "Account Group" },
+            { "id" => "ent_nested", "type" => "entry", "label" => "Name", "value" => "Alice",
+              "containerParent" => "grp_main", "tooltip" => "Enter name",
+              "contextMenu" => [
+                  { "label" => "Upper", "type" => "item", "action" => "w.upper", "onClick" => "on_wctx_ent_upper" }
+              ] },
+            { "id" => "exp_more", "type" => "expander", "text" => "More Options", "expanded" => 1 },
+            { "id" => "chk_exp", "type" => "checkbox", "text" => "Enable feature", "containerParent" => "exp_more", "visible" => 0 },
+            { "id" => "btn_sub", "type" => "button", "text" => "Run Parity", "enabled" => 0,
+              "tooltip" => "Double-click or hover me",
+              "contextMenu" => [
+                  { "label" => "Inspect", "type" => "item", "action" => "btn.inspect", "onClick" => "on_wctx_btn_inspect" }
+              ],
+              "events" => {
+                  "onClick" => "on_btn_parity",
+                  "onDoubleClick" => "on_btn_dbl",
+                  "onHoverEnter" => "on_btn_enter",
+                  "onHoverLeave" => "on_btn_leave"
+              } },
+            { "id" => "tbl_items", "type" => "table", "columns" => ["ColA", "ColB"], "rows" => [["R1", "OK"]] }
+        ]
+    };
+    my scalar $rc2_h = FormHandlers::ensure_handler($rc2_form_path, $rc2_form, "on_fp_rclick", "form", "onRightClick");
+    $rc2_h = FormHandlers::ensure_handler($rc2_form_path, $rc2_form, "on_ctx_compact", "context", "onClick");
+    $rc2_h = FormHandlers::ensure_handler($rc2_form_path, $rc2_form, "on_ctx_ask", "context", "onClick");
+    $rc2_h = FormHandlers::ensure_handler($rc2_form_path, $rc2_form, "on_wctx_ent_upper", "ent_nested", "contextMenu");
+    $rc2_h = FormHandlers::ensure_handler($rc2_form_path, $rc2_form, "on_wctx_btn_inspect", "btn_sub", "contextMenu");
+    $rc2_h = FormHandlers::ensure_handler($rc2_form_path, $rc2_form, "on_btn_parity", "btn_sub", "onClick");
+    $rc2_h = FormHandlers::ensure_handler($rc2_form_path, $rc2_form, "on_btn_dbl", "btn_sub", "onDoubleClick");
+    $rc2_h = FormHandlers::ensure_handler($rc2_form_path, $rc2_form, "on_btn_enter", "btn_sub", "onHoverEnter");
+    $rc2_h = FormHandlers::ensure_handler($rc2_form_path, $rc2_form, "on_btn_leave", "btn_sub", "onHoverLeave");
+    my str $h_mod_path = $rc2_dir . "/FormHandlers.strada";
+    my str $h_extra = "" . (core::slurp($h_mod_path) // "") .
+        "\nfunc test_all_ctx_methods(scalar \$ctx) void {\n" .
+        "    my num \$mx = \$ctx->mouse_x();\n" .
+        "    my num \$my = \$ctx->mouse_y();\n" .
+        "    \$ctx->set_tooltip(\"btn_sub\", \"Updated \" . \$mx . \",\" . \$my);\n" .
+        "    \$ctx->set_enabled(\"btn_sub\", 1);\n" .
+        "    \$ctx->set_visible(\"chk_exp\", 1);\n" .
+        "    \$ctx->clear_rows(\"tbl_items\");\n" .
+        "    \$ctx->add_row(\"tbl_items\", [\"R2\", \"Done\"]);\n" .
+        "    \$ctx->confirm(\"Confirm\", \"Proceed?\", func (int \$ok) void { });\n" .
+        "    \$ctx->prompt(\"Input\", \"Value:\", \"abc\", func (scalar \$v) void { });\n" .
+        "    \$ctx->open_file(func (scalar \$p) void { });\n" .
+        "    \$ctx->save_file(func (scalar \$p) void { });\n" .
+        "    \$ctx->close();\n" .
+        "}\n";
+    Workspace::write_file($h_mod_path, $h_extra);
+    ok($rc2_h->{"ok"} == 1 &&
+       FormHandlers::_form_has_handler($rc2_form, "on_ctx_compact") == 1 &&
+       FormHandlers::_form_has_handler($rc2_form, "on_wctx_ent_upper") == 1,
+       "FormHandlers recursively detects nested submenu & per-widget contextMenu handlers");
+
+    my array @rc2_engines = ("libui", "gtk4", "stradagui", "stradagui-gtk4", "webview", "mobile");
+    for (my int $ei = 0; $ei < size(@rc2_engines); $ei = $ei + 1) {
+        my str $reng = $rc2_engines[$ei];
+        my str $rgen = FormCodeGen::generate($rc2_form, $reng, $ui_dir);
+        my str $rfile = $rc2_dir . "/FullParityForm_" . FormCodeGen::sanitize_ident($reng, "eng") . ".strada";
+        Workspace::write_file($rfile, $rgen);
+        my scalar $rchk = Compiler::check_code($rfile, $rgen, $ui_dir);
+        if ($rchk->{"ok"} != 1) {
+            say("# RC2 check failure for " . $reng . ": " . $rchk->{"raw"});
+        }
+        my int $has_nesting = ($reng eq "webview" || $reng eq "mobile")
+            ? (index($rgen, "strada-group") >= 0 && index($rgen, "strada-expander") >= 0)
+            : (index($rgen, "grp_box_") >= 0 || index($rgen, "gb_grp_main") >= 0);
+        my int $has_wctx = ($reng eq "webview" || $reng eq "mobile")
+            ? (index($rgen, "ctx_menu_w_btn_sub") >= 0 && index($rgen, "on_wctx_btn_inspect") >= 0)
+            : (index($rgen, "wctx_items") >= 0 && index($rgen, "on_wctx_btn_inspect") >= 0);
+        ok($rchk->{"ok"} == 1 && $has_nesting && $has_wctx &&
+           index($rgen, "on_ctx_compact") >= 0 &&
+           index($rgen, "on_wctx_ent_upper") >= 0,
+           "Full parity form (" . $reng . ") nests containers, emits submenus/widget ctx menus & passes strada --check");
+    }
+
+    ok(Analyzer::hover_info("FormContext::confirm")->{"found"} == 1 &&
+       Analyzer::hover_info("FormContext::prompt")->{"found"} == 1 &&
+       Analyzer::hover_info("FormContext::set_tooltip")->{"found"} == 1 &&
+       Analyzer::hover_info("FormContext::mouse_x")->{"found"} == 1 &&
+       Analyzer::hover_info("libui::dialog_confirm")->{"found"} == 1 &&
+       Analyzer::hover_info("gtk4::dialog_prompt")->{"found"} == 1 &&
+       Analyzer::hover_info("StradaGUI::widget_set_tooltip")->{"found"} == 1,
+       "Analyzer::hover_info indexes complete FormContext, dialog, and widget state APIs");
+
     core::system("rm -rf " . Compiler::shell_quote($tmp_ws));
     say("1.." . $g_tests);
     if ($g_fails > 0) {

@@ -140,6 +140,7 @@
       this.selectedMenuIndex = 0;
       this.selectedMenuItemIndex = 0;
       this.selectedContextMenuItemIndex = 0;
+      this._ctxTarget = "form";
       this.openMenuDropdown = -1;
       this.showUiPreview = false;
       this.generatedCode = "";
@@ -172,10 +173,19 @@
       const ctxBtn = document.getElementById("des-ctxmenu-btn");
       if (ctxBtn) {
         ctxBtn.addEventListener("click", () => {
-          this.inspectorMode = this.inspectorMode === "contextmenu" ? "widget" : "contextmenu";
+          if (this.inspectorMode !== "contextmenu") {
+            this._ctxTarget = "form";
+            this.inspectorMode = "contextmenu";
+          } else {
+            this.inspectorMode = "widget";
+          }
           this.render();
         });
       }
+      document.addEventListener("click", () => this._hidePreviewContextMenu());
+      document.addEventListener("keydown", (ev) => {
+        if (ev.key === "Escape") this._hidePreviewContextMenu();
+      });
 
       document.getElementById("des-view-code").addEventListener("click", () => this.viewCode());
       document.getElementById("des-toggle-ui").addEventListener("click", () => this.setUiPreview(!this.showUiPreview));
@@ -381,13 +391,14 @@
       }
     }
 
-    async openHandlerForContextMenuItem(itemObj, idx) {
+    async openHandlerForContextMenuItem(itemObj, idx, ownerWidgetId) {
       if (!itemObj) return;
       const curVal = String(itemObj.onClick || "").trim();
       const base = itemObj.action || itemObj.label || ("item_" + idx);
+      const prefix = ownerWidgetId ? ("on_wctx_" + sanitizeIdent(ownerWidgetId, "w") + "_") : "on_ctx_";
       const fnName = /^[A-Za-z_][A-Za-z0-9_]*$/.test(curVal)
         ? curVal
-        : ("on_ctx_" + sanitizeIdent(base, "item"));
+        : (prefix + sanitizeIdent(base, "item"));
       itemObj.onClick = fnName;
 
       this.render();
@@ -397,11 +408,92 @@
       if (this.hooks.onEditEvent) {
         await this.hooks.onEditEvent(this.form, this.formPath, {
           kind: "contextmenu",
-          wid: "context_" + (itemObj.label || "item"),
+          wid: ownerWidgetId ? (ownerWidgetId + "_ctx_" + (itemObj.label || "item")) : ("context_" + (itemObj.label || "item")),
           ev: "onClick",
           fnName
         });
       }
+    }
+
+    _hidePreviewContextMenu() {
+      const m = document.getElementById("des-preview-ctx");
+      if (m) {
+        m.classList.add("hidden");
+        m.innerHTML = "";
+      }
+    }
+
+    _showPreviewContextMenu(items, x, y, title, ownerWidgetId) {
+      const m = document.getElementById("des-preview-ctx");
+      if (!m || !Array.isArray(items) || items.length === 0) return;
+      m.innerHTML = "";
+      const hdr = document.createElement("div");
+      hdr.className = "des-preview-ctx-hdr";
+      hdr.textContent = title ? (title + " Context Menu") : "Context Menu";
+      m.appendChild(hdr);
+
+      const renderItems = (host, list) => {
+        list.forEach((it, idx) => {
+          const isObj = it && typeof it === "object";
+          const tp = isObj ? String(it.type || "item") : (it === "-" || it === "---" ? "separator" : "item");
+          if (tp === "separator" || tp === "-") {
+            const sep = document.createElement("div");
+            sep.className = "des-preview-ctx-sep";
+            host.appendChild(sep);
+            return;
+          }
+          const row = document.createElement("div");
+          row.className = "des-preview-ctx-row";
+          const lbl = isObj ? String(it.label || "Item") : String(it);
+          const sub = (isObj && Array.isArray(it.submenu)) ? it.submenu : [];
+          const isSub = tp === "submenu" || sub.length > 0;
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "des-preview-ctx-item";
+          if (isObj && (it.enabled === 0 || it.enabled === false)) btn.disabled = true;
+          const left = document.createElement("span");
+          left.textContent = (isObj && (it.checked === 1 || it.checked === true) ? "✓ " : "") + lbl;
+          btn.appendChild(left);
+          if (isSub) {
+            const ar = document.createElement("span");
+            ar.className = "des-preview-ctx-sc";
+            ar.textContent = "▸";
+            btn.appendChild(ar);
+          } else if (isObj && it.shortcut) {
+            const sc = document.createElement("span");
+            sc.className = "des-preview-ctx-sc";
+            sc.textContent = String(it.shortcut);
+            btn.appendChild(sc);
+          }
+          if (!isSub) {
+            btn.addEventListener("click", (ev) => {
+              ev.stopPropagation();
+              this._hidePreviewContextMenu();
+              if (this.hooks.onStatus) {
+                this.hooks.onStatus("Context menu preview: " + lbl + (it.onClick ? (" → " + it.onClick) : ""));
+              }
+              if (isObj) {
+                this.openHandlerForContextMenuItem(it, idx, ownerWidgetId);
+              }
+            });
+          }
+          row.appendChild(btn);
+          if (isSub && sub.length > 0) {
+            const subBox = document.createElement("div");
+            subBox.className = "des-preview-ctx-sub";
+            renderItems(subBox, sub);
+            row.appendChild(subBox);
+          }
+          host.appendChild(row);
+        });
+      };
+
+      renderItems(m, items);
+      m.classList.remove("hidden");
+      const maxX = Math.max(8, window.innerWidth - 230);
+      const maxY = Math.max(8, window.innerHeight - 240);
+      m.style.left = Math.max(8, Math.min(maxX, Number(x) || 24)) + "px";
+      m.style.top = Math.max(8, Math.min(maxY, Number(y) || 24)) + "px";
     }
 
     _renderPalette() {
@@ -647,6 +739,76 @@
           { id: "spl_view",  type: "split",    leftTitle: "Nodes", leftContent: "3 active clusters", rightTitle: "Alerts", rightContent: "0 critical alerts", colSpan: 2 },
           { id: "sb_dash",   type: "statusbar", text: "Updated just now", colSpan: 2 }
         ];
+      } else if (mk === "ctxworkspace") {
+        this.form.title = "Context-Menu Workspace";
+        this.form.layout = "vertical";
+        this.form.width = 660;
+        this.form.height = 500;
+        this.form.disableDefaultContextMenu = 1;
+        this.form.contextMenu = [
+          { label: "New Record", type: "item", action: "ctx.new", shortcut: "Cmd+N", onClick: "on_ctx_new" },
+          { label: "View Mode", type: "submenu", action: "ctx.view", submenu: [
+            { label: "Compact", type: "check", action: "ctx.view_compact", checked: 1, onClick: "on_ctx_compact" },
+            { label: "Detailed", type: "check", action: "ctx.view_detail", checked: 0, onClick: "on_ctx_detail" }
+          ]},
+          { type: "separator" },
+          { label: "Clear All", type: "item", action: "ctx.clear", enabled: 1, onClick: "on_ctx_clear" }
+        ];
+        this.form.widgets = [
+          { id: "lbl_ws", type: "label", text: "Right-Click Anywhere for Custom Menus", style: "heading", tooltip: "Right-click any widget or empty area" },
+          { id: "grp_ws", type: "group", text: "Workspace Controls" },
+          { id: "ent_ws", type: "entry", label: "Item Name", placeholder: "Right-click to edit...", containerParent: "grp_ws", tooltip: "Uses widget-level context menu", contextMenu: [
+            { label: "Uppercase", type: "item", action: "w.upper", onClick: "on_wctx_ent_upper" },
+            { label: "Clear Text", type: "item", action: "w.clear", onClick: "on_wctx_ent_clear" }
+          ]},
+          { id: "tbl_ws", type: "table", label: "Items", columns: ["Item", "Status"], rows: [["Task A", "Open"], ["Task B", "Done"]], contextMenu: [
+            { label: "Add Row", type: "item", action: "tbl.add", onClick: "on_wctx_tbl_add" },
+            { label: "Clear Rows", type: "item", action: "tbl.clear", onClick: "on_wctx_tbl_clear" }
+          ]},
+          { id: "sb_ws", type: "statusbar", text: "Right-click widgets or background to inspect menus" }
+        ];
+      } else if (mk === "dialog") {
+        this.form.title = "Confirm & Prompt Dialog";
+        this.form.layout = "vertical";
+        this.form.width = 460;
+        this.form.height = 360;
+        this.form.widgets = [
+          { id: "lbl_dlg", type: "label", text: "Interactive Native Dialogs", style: "heading" },
+          { id: "ent_res", type: "entry", label: "Prompt Result", value: "", tooltip: "Filled via ctx->prompt(...)" },
+          { id: "btn_ask", type: "button", text: "Ask Name (Prompt)", rowGroup: "dlg_btns", events: { onClick: "on_btn_ask_onClick" } },
+          { id: "btn_cfm", type: "button", text: "Confirm Action", style: "destructive", rowGroup: "dlg_btns", events: { onClick: "on_btn_cfm_onClick" } },
+          { id: "btn_close", type: "button", text: "Close Dialog", events: { onClick: "on_btn_close_onClick" } },
+          { id: "sb_dlg", type: "statusbar", text: "Click a button to invoke FormContext dialogs" }
+        ];
+      } else if (mk === "wizard") {
+        this.form.title = "Project Setup Wizard";
+        this.form.layout = "vertical";
+        this.form.width = 580;
+        this.form.height = 460;
+        this.form.widgets = [
+          { id: "lbl_wiz", type: "label", text: "Setup Wizard", style: "heading" },
+          { id: "tabs_wiz", type: "tabs", tabs: ["1. Basics", "2. Options", "3. Finish"] },
+          { id: "ent_wname", type: "entry", label: "App Name", value: "MyApp", tabParent: "tabs_wiz", tabPage: 0 },
+          { id: "cmb_wos", type: "combobox", label: "Target OS", options: ["macOS", "Linux", "Windows"], value: "macOS", tabParent: "tabs_wiz", tabPage: 0 },
+          { id: "chk_wtests", type: "checkbox", text: "Include unit tests", checked: 1, tabParent: "tabs_wiz", tabPage: 1 },
+          { id: "exp_wadv", type: "expander", text: "Advanced Flags", expanded: 1, tabParent: "tabs_wiz", tabPage: 1 },
+          { id: "chk_wopt", type: "checkbox", text: "Enable static linking", containerParent: "exp_wadv" },
+          { id: "prg_wiz", type: "progress", value: 100, tabParent: "tabs_wiz", tabPage: 2 },
+          { id: "btn_wiz_go", type: "button", text: "Create Project", style: "primary", events: { onClick: "on_btn_wiz_go_onClick" } }
+        ];
+      } else if (mk === "fileinspector") {
+        this.form.title = "File Inspector";
+        this.form.layout = "vertical";
+        this.form.width = 600;
+        this.form.height = 480;
+        this.form.widgets = [
+          { id: "fp_in", type: "filepicker", label: "Input File", mode: "open", buttonText: "Open...", tooltip: "Pick file to inspect" },
+          { id: "grp_meta", type: "group", text: "Metadata & Controls" },
+          { id: "ent_size", type: "entry", label: "Size / Summary", value: "", containerParent: "grp_meta", enabled: 0 },
+          { id: "btn_export", type: "button", text: "Save Report...", style: "primary", rowGroup: "fi_acts", events: { onClick: "on_btn_export_onClick" } },
+          { id: "btn_toggle", type: "button", text: "Enable Summary Field", rowGroup: "fi_acts", events: { onClick: "on_btn_toggle_onClick" } },
+          { id: "sb_fi", type: "statusbar", text: "Select a file to inspect" }
+        ];
       } else {
         return;
       }
@@ -767,13 +929,14 @@
         return;
       }
       const tabParents = new Set(this.form.widgets.filter((tw) => tw.type === "tabs").map((tw) => String(tw.id || "")));
-      const appendRow = (w, idx, isNested) => {
+      const containerParents = new Set(this.form.widgets.filter((cw) => cw.type === "group" || cw.type === "expander").map((cw) => String(cw.id || "")));
+      const appendRow = (w, idx, isNested, prefixLabel) => {
         const row = document.createElement("div");
         row.className = "des-outline-row" + (isNested ? " nested" : "") + (this.inspectorMode === "widget" && idx === this.selectedIndex ? " selected" : "");
         const meta = document.createElement("span");
         meta.className = "des-outline-meta";
         const lbl = w.id || w.type;
-        meta.innerHTML = (isNested ? ("↳ [T" + ((parseInt(w.tabPage, 10) || 0) + 1) + "] ") : "") + esc(lbl);
+        meta.innerHTML = (isNested ? esc(prefixLabel || ("↳ [T" + ((parseInt(w.tabPage, 10) || 0) + 1) + "] ")) : "") + esc(lbl);
         const tp = document.createElement("span");
         tp.className = "des-outline-type";
         tp.textContent = w.type;
@@ -795,11 +958,19 @@
 
       this.form.widgets.forEach((w, idx) => {
         if (w.type !== "tabs" && w.tabParent && tabParents.has(String(w.tabParent))) return;
-        appendRow(w, idx, false);
+        if (w.type !== "group" && w.type !== "expander" && w.type !== "tabs" && w.containerParent && containerParents.has(String(w.containerParent))) return;
+        appendRow(w, idx, false, "");
         if (w.type === "tabs") {
           this.form.widgets.forEach((cw, ci) => {
             if (cw.type !== "tabs" && String(cw.tabParent || "") === String(w.id || "")) {
-              appendRow(cw, ci, true);
+              appendRow(cw, ci, true, "↳ [T" + ((parseInt(cw.tabPage, 10) || 0) + 1) + "] ");
+            }
+          });
+        }
+        if (w.type === "group" || w.type === "expander") {
+          this.form.widgets.forEach((cw, ci) => {
+            if (cw.type !== "group" && cw.type !== "expander" && cw.type !== "tabs" && String(cw.containerParent || "") === String(w.id || "")) {
+              appendRow(cw, ci, true, "↳ ");
             }
           });
         }
@@ -809,9 +980,11 @@
     _buildWidgetNode(w, idx) {
       const node = document.createElement("div");
       const isSel = this.inspectorMode === "widget" && (idx === this.selectedIndex || (this.selectedIndices && this.selectedIndices.has(idx)));
-      node.className = "w-node" + (isSel ? " selected" : "");
+      const isDisabled = w.enabled === 0 || w.enabled === false;
+      const isHidden = w.visible === 0 || w.visible === false;
+      node.className = "w-node" + (isSel ? " selected" : "") + (isDisabled ? " is-disabled" : "") + (isHidden ? " is-hidden" : "");
       node.draggable = true;
-      node.title = "Click select · Shift/Cmd+Click multi-select · Double-click handler · Drag reorder";
+      node.title = w.tooltip ? (String(w.tooltip) + " — Right-click to preview context menu") : "Click select · Double-click handler · Right-click preview context menu · Drag reorder";
       const lay = this.form.layout || "vertical";
       if ((lay === "grid2" || lay === "grid3") && !String(w.rowGroup || "").trim() && Number(w.colSpan) > 1) {
         node.style.gridColumn = "span " + Math.min(lay === "grid3" ? 3 : 2, Math.max(1, parseInt(w.colSpan, 10) || 1));
@@ -836,6 +1009,21 @@
         this.selectedIndex = idx;
         this.inspectorMode = "widget";
         this.openHandlerForWidget(w, defaultEventForType(w.type));
+      });
+      node.addEventListener("contextmenu", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        this.selectedIndex = idx;
+        this.selectedIndices = new Set([idx]);
+        this.render();
+        const wctx = Array.isArray(w.contextMenu) ? w.contextMenu : [];
+        if (wctx.length > 0) {
+          this._showPreviewContextMenu(wctx, ev.clientX, ev.clientY, w.id || w.type, w.id || "");
+        } else if (Array.isArray(this.form.contextMenu) && this.form.contextMenu.length > 0) {
+          this._showPreviewContextMenu(this.form.contextMenu, ev.clientX, ev.clientY, "Form", "");
+        } else if (this.hooks.onStatus) {
+          this.hooks.onStatus("No context menu items on '" + (w.id || w.type) + "'. Use Inspector → Widget Context Menu to add items.");
+        }
       });
       node.addEventListener("dragstart", () => { this.dragIndex = idx; });
       node.addEventListener("dragover", (ev) => { ev.preventDefault(); node.classList.add("drag-over"); });
@@ -895,6 +1083,29 @@
             children.forEach((o) => nestedHost.appendChild(this._buildWidgetNode(o.cw, o.ci)));
           }
         }
+      }
+      if (w.type === "group" || w.type === "expander") {
+        const cChildren = this.form.widgets
+          .map((cw, ci) => ({ cw, ci }))
+          .filter((o) => o.cw.type !== "group" && o.cw.type !== "expander" && o.cw.type !== "tabs" && String(o.cw.containerParent || "") === String(w.id || ""));
+        if (cChildren.length > 0) {
+          const cHost = body.querySelector(".nested-container-children");
+          if (cHost) {
+            cHost.innerHTML = "";
+            cChildren.forEach((o) => cHost.appendChild(this._buildWidgetNode(o.cw, o.ci)));
+          }
+        }
+      }
+      const chips = [];
+      if (isHidden) chips.push('<span class="des-chip des-chip-hidden">hidden</span>');
+      if (isDisabled) chips.push('<span class="des-chip des-chip-disabled">disabled</span>');
+      if (Array.isArray(w.contextMenu) && w.contextMenu.length > 0) chips.push('<span class="des-chip des-chip-ctx">ctx:' + w.contextMenu.length + "</span>");
+      if (w.tooltip && String(w.tooltip).trim() !== "") chips.push('<span class="des-chip des-chip-tip">tip</span>');
+      if (chips.length > 0) {
+        const chipEl = document.createElement("div");
+        chipEl.className = "des-state-chips";
+        chipEl.innerHTML = chips.join("");
+        body.appendChild(chipEl);
       }
       const evs = collectWidgetEvents(w);
       const evKeys = Object.keys(evs);
@@ -1010,9 +1221,16 @@
       canvas.style.gap = Math.max(4, Math.min(24, Number(this.form.padding || 12))) + "px";
 
       canvas.addEventListener("click", () => {
+        this._hidePreviewContextMenu();
         if (this.openMenuDropdown >= 0) {
           this.openMenuDropdown = -1;
           this.render();
+        }
+      });
+      canvas.addEventListener("contextmenu", (ev) => {
+        ev.preventDefault();
+        if (Array.isArray(this.form.contextMenu) && this.form.contextMenu.length > 0) {
+          this._showPreviewContextMenu(this.form.contextMenu, ev.clientX, ev.clientY, "Form", "");
         }
       });
       canvas.addEventListener("dragover", (ev) => ev.preventDefault());
@@ -1032,8 +1250,10 @@
       let curRowName = "";
       let curRowEl = null;
       const tabsIdSet = new Set(this.form.widgets.filter((tw) => tw.type === "tabs").map((tw) => String(tw.id || "")));
+      const containerIdSet = new Set(this.form.widgets.filter((cw) => cw.type === "group" || cw.type === "expander").map((cw) => String(cw.id || "")));
       this.form.widgets.forEach((w, idx) => {
         if (w.type !== "tabs" && w.tabParent && tabsIdSet.has(String(w.tabParent))) return;
+        if (w.type !== "group" && w.type !== "expander" && w.type !== "tabs" && w.containerParent && containerIdSet.has(String(w.containerParent))) return;
         const node = this._buildWidgetNode(w, idx);
         const rg = String(w.rowGroup || "").trim();
         if (rg && layout !== "horizontal") {
@@ -1134,9 +1354,9 @@
           return lbl + '<div class="mock-input" style="display:flex;align-items:center;gap:8px;"><span class="mock-swatch" style="background:' + hex + ';"></span><span style="font-family:var(--font-mono);font-size:12px;">' + esc(hex) + "</span></div>";
         }
         case "group":
-          return '<div class="mock-group"><div class="mock-group-title"' + tyAttr + ">" + text + '</div><div style="font-size:12px;color:var(--text-dim);">' + esc(w.content || "Grouped content area") + "</div></div>";
+          return '<div class="mock-group"><div class="mock-group-title"' + tyAttr + ">" + text + '</div><div class="nested-container-children" style="font-size:12px;color:var(--text-dim);">' + esc(w.content || "Grouped content area") + "</div></div>";
         case "expander":
-          return '<div class="mock-expander"><div class="mock-exp-hdr"' + tyAttr + ">" + (w.expanded ? "▾ " : "▸ ") + text + "</div>" + (w.expanded ? '<div style="font-size:12px;color:var(--text-dim);padding-top:6px;">' + esc(w.content || "Collapsible details") + "</div>" : "") + "</div>";
+          return '<div class="mock-expander"><div class="mock-exp-hdr"' + tyAttr + ">" + (w.expanded ? "▾ " : "▸ ") + text + "</div>" + (w.expanded ? '<div class="nested-container-children" style="font-size:12px;color:var(--text-dim);padding-top:6px;">' + esc(w.content || "Collapsible details") + "</div>" : "") + "</div>";
         case "split":
           return '<div class="mock-split"><div class="mock-split-pane"><strong>' + esc(w.leftTitle || "Sidebar") + '</strong><div>' + esc(w.leftContent || "Navigation") + '</div></div><div class="mock-split-pane"><strong>' + esc(w.rightTitle || "Details") + '</strong><div>' + esc(w.rightContent || "Content") + "</div></div></div>";
         case "toolbar": {
@@ -1280,6 +1500,23 @@
           });
           html += '<div class="prop-row"><label>Container / Tab Page</label><select id="wp-tab-loc">' + optsHtml + "</select></div>";
         }
+        const containerParents = this.form.widgets.filter((cw) => (cw.type === "group" || cw.type === "expander") && cw.id !== w.id);
+        if (w.type !== "group" && w.type !== "expander" && w.type !== "tabs" && containerParents.length > 0) {
+          const curCp = String(w.containerParent || "");
+          let cpOpts = '<option value=""' + (!curCp ? " selected" : "") + ">None (Root / Tab)</option>";
+          containerParents.forEach((cw) => {
+            cpOpts += '<option value="' + esc(cw.id) + '"' + (curCp === cw.id ? " selected" : "") + ">" + esc(cw.id + " (" + cw.type + ")") + "</option>";
+          });
+          html += '<div class="prop-row"><label>Group / Expander Parent</label><select id="wp-container-loc">' + cpOpts + "</select></div>";
+        }
+        const wCtxArr = Array.isArray(w.contextMenu) ? w.contextMenu : [];
+        html +=
+          '<div class="prop-row"><label>Tooltip (Hover Hint)</label><input id="wp-tooltip" placeholder="Optional hover tooltip..." value="' + esc(w.tooltip || "") + '"></div>' +
+          '<div style="display:flex;gap:12px;align-items:center;font-size:12px;">' +
+          '<label><input id="wp-enabled" type="checkbox"' + (w.enabled === 0 || w.enabled === false ? "" : " checked") + '> Enabled</label>' +
+          '<label><input id="wp-visible" type="checkbox"' + (w.visible === 0 || w.visible === false ? "" : " checked") + '> Visible</label>' +
+          "</div>" +
+          '<button type="button" id="wp-edit-ctxmenu" class="tb-btn" style="width:100%;justify-content:center;font-size:11px;margin-top:4px;">▤ Widget Context Menu (' + wCtxArr.length + " item" + (wCtxArr.length === 1 ? "" : "s") + ")</button>";
         if (layout === "grid2" || layout === "grid3") {
           const maxSp = layout === "grid3" ? 3 : 2;
           const sp = Math.min(maxSp, Math.max(1, parseInt(w.colSpan, 10) || 1));
@@ -1471,7 +1708,7 @@
         this._changed();
       });
       const fpEditCtx = document.getElementById("fp-edit-ctxmenu");
-      if (fpEditCtx) fpEditCtx.addEventListener("click", () => { this.inspectorMode = "contextmenu"; this.render(); });
+      if (fpEditCtx) fpEditCtx.addEventListener("click", () => { this._ctxTarget = "form"; this.inspectorMode = "contextmenu"; this.selectedContextMenuItemIndex = 0; this.render(); });
 
       if (w) {
         const defBtn = document.getElementById("wp-edit-def");
@@ -1481,6 +1718,9 @@
           w.id = e.target.value;
           if (w.type === "tabs" && oldId) {
             this.form.widgets.forEach((cw) => { if (cw.tabParent === oldId) cw.tabParent = w.id; });
+          }
+          if ((w.type === "group" || w.type === "expander") && oldId) {
+            this.form.widgets.forEach((cw) => { if (cw.containerParent === oldId) cw.containerParent = w.id; });
           }
           this._changed();
         });
@@ -1495,8 +1735,32 @@
             const sep = v.lastIndexOf("::");
             w.tabParent = v.slice(0, sep);
             w.tabPage = parseInt(v.slice(sep + 2), 10) || 0;
+            delete w.containerParent;
           }
           this._changed();
+        });
+        const cpEl = document.getElementById("wp-container-loc");
+        if (cpEl) cpEl.addEventListener("change", (e) => {
+          const v = e.target.value;
+          if (!v) { delete w.containerParent; }
+          else {
+            w.containerParent = v;
+            delete w.tabParent;
+            delete w.tabPage;
+          }
+          this._changed();
+        });
+        bind("wp-tooltip", (e) => { w.tooltip = e.target.value; this._changed(); });
+        const enEl = document.getElementById("wp-enabled");
+        if (enEl) enEl.addEventListener("change", (e) => { if (e.target.checked) delete w.enabled; else w.enabled = 0; this._changed(); });
+        const visEl = document.getElementById("wp-visible");
+        if (visEl) visEl.addEventListener("change", (e) => { if (e.target.checked) delete w.visible; else w.visible = 0; this._changed(); });
+        const wCtxBtn = document.getElementById("wp-edit-ctxmenu");
+        if (wCtxBtn) wCtxBtn.addEventListener("click", () => {
+          this._ctxTarget = w.id || "form";
+          this.inspectorMode = "contextmenu";
+          this.selectedContextMenuItemIndex = 0;
+          this.render();
         });
         const csEl = document.getElementById("wp-cspan");
         if (csEl) csEl.addEventListener("change", (e) => { w.colSpan = parseInt(e.target.value, 10) || 1; this._changed(); });
@@ -1773,11 +2037,22 @@
 
     _renderContextMenuInspector(pane) {
       const esc = global.StradaLang.escHtml;
-      if (!Array.isArray(this.form.contextMenu)) this.form.contextMenu = [];
-      const items = this.form.contextMenu;
+      const targetWidget = (this._ctxTarget && this._ctxTarget !== "form")
+        ? this.form.widgets.find((tw) => String(tw.id || "") === String(this._ctxTarget))
+        : null;
+      if (!targetWidget) this._ctxTarget = "form";
+      const ownerObj = targetWidget || this.form;
+      if (!Array.isArray(ownerObj.contextMenu)) ownerObj.contextMenu = [];
+      const items = ownerObj.contextMenu;
       if (this.selectedContextMenuItemIndex >= items.length) {
         this.selectedContextMenuItemIndex = Math.max(0, items.length - 1);
       }
+
+      let tgtOpts = '<option value="form"' + (!targetWidget ? " selected" : "") + ">Form / Dialog Background (" + (Array.isArray(this.form.contextMenu) ? this.form.contextMenu.length : 0) + ")</option>";
+      this.form.widgets.forEach((tw) => {
+        const cnt = Array.isArray(tw.contextMenu) ? tw.contextMenu.length : 0;
+        tgtOpts += '<option value="' + esc(tw.id) + '"' + (targetWidget && targetWidget.id === tw.id ? " selected" : "") + ">Widget: " + esc(tw.id + " [" + tw.type + "] (" + cnt + ")") + "</option>";
+      });
 
       let html =
         '<div class="prop-group">' +
@@ -1785,23 +2060,27 @@
         '<span style="font-size:11px;font-weight:700;color:var(--teal);text-transform:uppercase;">Right-Click Context Menu</span>' +
         '<button type="button" id="cm-back-btn" class="tb-btn" style="padding:2px 7px;font-size:10.5px;">← Back</button>' +
         "</div>" +
-        '<div style="font-size:11px;color:var(--text-faint);">Shown natively when the user right-clicks anywhere on this dialog/form.</div>' +
+        '<div class="prop-row"><label>Menu Owner Target</label><select id="cm-target-sel">' + tgtOpts + "</select></div>" +
+        '<div style="font-size:11px;color:var(--text-faint);">Right-click any widget or form background in the canvas to test live.</div>' +
         '<div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:4px;">' +
         '<button type="button" id="cm-add-item" class="tb-btn" style="padding:2px 7px;font-size:11px;">+ Item</button>' +
+        '<button type="button" id="cm-add-sub" class="tb-btn" style="padding:2px 7px;font-size:11px;">+ Submenu</button>' +
         '<button type="button" id="cm-add-sep" class="tb-btn" style="padding:2px 7px;font-size:11px;">+ Separator</button>' +
         '<button type="button" id="cm-load-starter" class="tb-btn" style="padding:2px 7px;font-size:11px;">Starter Items</button>' +
         "</div>";
 
       if (items.length === 0) {
-        html += '<div style="font-size:11.5px;color:var(--text-faint);margin-top:4px;">No context menu items yet. Click + Item or Starter Items.</div>';
+        html += '<div style="font-size:11.5px;color:var(--text-faint);margin-top:4px;">No context menu items yet. Click + Item, + Submenu, or Starter Items.</div>';
       } else {
         html += '<div style="display:flex;flex-direction:column;gap:4px;margin-top:6px;">';
         items.forEach((it, idx) => {
           const isSel = idx === this.selectedContextMenuItemIndex;
-          const lbl = it.type === "separator" ? "─── Separator ───" : (it.label || "Item");
+          const prefix = it.type === "check" && it.checked ? "✓ " : "";
+          const suffix = it.type === "submenu" ? " ▸" : (it.shortcut ? (" [" + it.shortcut + "]") : "");
+          const lbl = it.type === "separator" ? "─── Separator ───" : (prefix + (it.label || "Item") + suffix);
           html +=
             '<div class="pmenu-item ' + (isSel ? "selected" : "") + '" style="border:1px solid var(--border);">' +
-            '<span class="cm-sel-item" data-ci="' + idx + '" style="flex:1;">' + esc(lbl) + "</span>" +
+            '<span class="cm-sel-item" data-ci="' + idx + '" style="flex:1;' + (it.enabled === 0 ? "opacity:0.5;" : "") + '">' + esc(lbl) + "</span>" +
             '<button type="button" class="icon-btn cm-up-item" data-ci="' + idx + '" title="Move Up">↑</button>' +
             '<button type="button" class="icon-btn cm-del-item" data-ci="' + idx + '" title="Delete Item">✕</button>' +
             "</div>";
@@ -1812,26 +2091,96 @@
 
       const cur = items[this.selectedContextMenuItemIndex];
       if (cur && cur.type !== "separator") {
+        const itp = cur.type || "item";
         html +=
           '<div class="prop-group">' +
           '<div style="display:flex;justify-content:space-between;align-items:center;">' +
           '<span style="font-size:11px;font-weight:700;color:var(--accent);text-transform:uppercase;">Context Item Details</span>' +
-          '<button type="button" id="cm-edit-code" class="tb-btn" style="padding:2px 7px;font-size:10.5px;">Edit Code ↗</button>' +
+          (itp !== "submenu" ? '<button type="button" id="cm-edit-code" class="tb-btn" style="padding:2px 7px;font-size:10.5px;">Edit Code ↗</button>' : "") +
           "</div>" +
+          '<div class="prop-row"><label>Type</label><select id="cm-type">' +
+          '<option value="item"' + (itp === "item" ? " selected" : "") + ">Standard Item</option>" +
+          '<option value="check"' + (itp === "check" ? " selected" : "") + ">Checkable Item</option>" +
+          '<option value="submenu"' + (itp === "submenu" ? " selected" : "") + ">Nested Submenu</option>" +
+          '<option value="separator">Separator</option>' +
+          "</select></div>" +
           '<div class="prop-row"><label>Label</label><input id="cm-label" value="' + esc(cur.label || "") + '"></div>' +
+          '<div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">' +
           '<div class="prop-row"><label>Action ID</label><input id="cm-action" value="' + esc(cur.action || "") + '"></div>' +
-          '<div class="prop-row"><label>Handler Function or Snippet</label><input id="cm-code" placeholder="on_ctx_action" value="' + esc(cur.onClick || "") + '"></div>' +
+          '<div class="prop-row"><label>Shortcut</label><input id="cm-shortcut" placeholder="Cmd+K" value="' + esc(cur.shortcut || "") + '"></div>' +
+          "</div>" +
+          '<div style="display:flex;gap:12px;align-items:center;font-size:12px;">' +
+          '<label><input id="cm-enabled" type="checkbox"' + (cur.enabled === 0 ? "" : " checked") + "> Enabled</label>" +
+          (itp === "check" ? '<label><input id="cm-checked" type="checkbox"' + (cur.checked ? " checked" : "") + "> Checked</label>" : "") +
           "</div>";
+        if (itp === "submenu") {
+          if (!Array.isArray(cur.submenu)) cur.submenu = [];
+          html +=
+            '<div class="cm-sub-box">' +
+            '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">' +
+            '<span style="font-size:10.5px;font-weight:700;color:var(--teal);">SUBMENU ITEMS (' + cur.submenu.length + ")</span>" +
+            '<div style="display:flex;gap:4px;">' +
+            '<button type="button" id="cm-sub-add" class="tb-btn" style="padding:1px 6px;font-size:10px;">+ Sub-item</button>' +
+            '<button type="button" id="cm-sub-sep" class="tb-btn" style="padding:1px 6px;font-size:10px;">+ Sep</button>' +
+            "</div></div>";
+          cur.submenu.forEach((sit, si) => {
+            if (sit.type === "separator") {
+              html +=
+                '<div style="display:flex;justify-content:space-between;align-items:center;font-size:10.5px;color:var(--text-faint);margin:3px 0;">' +
+                '<span>─── Separator ───</span>' +
+                '<button type="button" class="icon-btn cm-sub-del" data-si="' + si + '">✕</button>' +
+                "</div>";
+            } else {
+              html +=
+                '<div style="border:1px solid var(--border);border-radius:4px;padding:4px;margin-top:4px;display:flex;flex-direction:column;gap:4px;">' +
+                '<div style="display:flex;gap:4px;align-items:center;">' +
+                '<input class="cm-sub-lbl" data-si="' + si + '" placeholder="Label" value="' + esc(sit.label || "") + '" style="flex:1;font-size:11px;">' +
+                '<button type="button" class="icon-btn cm-sub-code" data-si="' + si + '" title="Edit Sub-item Handler">{ }</button>' +
+                '<button type="button" class="icon-btn cm-sub-del" data-si="' + si + '" title="Delete Sub-item">✕</button>' +
+                "</div>" +
+                '<div style="display:grid;grid-template-columns:1fr 1fr;gap:4px;">' +
+                '<input class="cm-sub-act" data-si="' + si + '" placeholder="action" value="' + esc(sit.action || "") + '" style="font-size:10.5px;">' +
+                '<input class="cm-sub-fn" data-si="' + si + '" placeholder="on_ctx_sub" value="' + esc(sit.onClick || "") + '" style="font-size:10.5px;">' +
+                "</div></div>";
+            }
+          });
+          html += "</div>";
+        } else {
+          html += '<div class="prop-row"><label>Handler Function or Snippet</label><input id="cm-code" placeholder="on_ctx_action" value="' + esc(cur.onClick || "") + '"></div>';
+        }
+        html += "</div>";
       }
 
       pane.innerHTML = html;
 
+      const ownerWId = targetWidget ? String(targetWidget.id || "") : "";
       const backBtn = document.getElementById("cm-back-btn");
       if (backBtn) backBtn.addEventListener("click", () => { this.inspectorMode = "widget"; this.render(); });
+      const tgtSel = document.getElementById("cm-target-sel");
+      if (tgtSel) tgtSel.addEventListener("change", (e) => {
+        this._ctxTarget = e.target.value || "form";
+        this.selectedContextMenuItemIndex = 0;
+        this.render();
+      });
       const addIt = document.getElementById("cm-add-item");
       if (addIt) addIt.addEventListener("click", () => {
         const n = items.length + 1;
-        items.push({ label: "Action " + n, type: "item", action: "ctx.action_" + n, onClick: "on_ctx_action_" + n });
+        const pfx = ownerWId ? ("on_wctx_" + sanitizeIdent(ownerWId, "w") + "_") : "on_ctx_";
+        items.push({ label: "Action " + n, type: "item", action: "ctx.action_" + n, enabled: 1, onClick: pfx + "action_" + n });
+        this.selectedContextMenuItemIndex = items.length - 1;
+        this._changed();
+      });
+      const addSub = document.getElementById("cm-add-sub");
+      if (addSub) addSub.addEventListener("click", () => {
+        const n = items.length + 1;
+        const pfx = ownerWId ? ("on_wctx_" + sanitizeIdent(ownerWId, "w") + "_") : "on_ctx_";
+        items.push({
+          label: "More " + n,
+          type: "submenu",
+          action: "ctx.more_" + n,
+          enabled: 1,
+          submenu: [{ label: "Sub Action", type: "item", action: "ctx.sub_" + n, enabled: 1, onClick: pfx + "sub_" + n }]
+        });
         this.selectedContextMenuItemIndex = items.length - 1;
         this._changed();
       });
@@ -1843,11 +2192,14 @@
       });
       const starterBtn = document.getElementById("cm-load-starter");
       if (starterBtn) starterBtn.addEventListener("click", () => {
-        this.form.contextMenu = [
-          { label: "Refresh", type: "item", action: "ctx.refresh", onClick: "on_ctx_refresh" },
-          { label: "Copy Info", type: "item", action: "ctx.copy_info", onClick: "on_ctx_copy_info" },
+        ownerObj.contextMenu = [
+          { label: "Refresh", type: "item", action: "ctx.refresh", shortcut: "Cmd+R", enabled: 1, onClick: "on_ctx_refresh" },
+          { label: "Options", type: "submenu", action: "ctx.opts", enabled: 1, submenu: [
+            { label: "Show Hints", type: "check", action: "ctx.hints", checked: 1, enabled: 1, onClick: "on_ctx_hints" },
+            { label: "Compact Mode", type: "check", action: "ctx.compact", checked: 0, enabled: 1, onClick: "on_ctx_compact" }
+          ]},
           { type: "separator" },
-          { label: "Reset Form", type: "item", action: "ctx.reset", onClick: "on_ctx_reset" }
+          { label: "Reset", type: "item", action: "ctx.reset", enabled: 1, onClick: "on_ctx_reset" }
         ];
         this.selectedContextMenuItemIndex = 0;
         this._changed();
@@ -1881,15 +2233,71 @@
 
       if (cur && cur.type !== "separator") {
         const bindC = (id, fn) => { const el = document.getElementById(id); if (el) el.addEventListener("input", fn); };
+        const tpEl = document.getElementById("cm-type");
+        if (tpEl) tpEl.addEventListener("change", (e) => {
+          cur.type = e.target.value;
+          if (cur.type === "submenu" && !Array.isArray(cur.submenu)) cur.submenu = [];
+          this._changed();
+        });
         bindC("cm-label", (e) => { cur.label = e.target.value; this._changed(); });
         bindC("cm-action", (e) => { cur.action = e.target.value; this._changed(); });
+        bindC("cm-shortcut", (e) => { cur.shortcut = e.target.value; this._changed(); });
+        const cEnEl = document.getElementById("cm-enabled");
+        if (cEnEl) cEnEl.addEventListener("change", (e) => { cur.enabled = e.target.checked ? 1 : 0; this._changed(); });
+        const cChkEl = document.getElementById("cm-checked");
+        if (cChkEl) cChkEl.addEventListener("change", (e) => { cur.checked = e.target.checked ? 1 : 0; this._changed(); });
         bindC("cm-code", (e) => {
           cur.onClick = e.target.value;
           if (this.hooks.onDirty) this.hooks.onDirty();
           this.refreshCodegen();
         });
         const cmEdit = document.getElementById("cm-edit-code");
-        if (cmEdit) cmEdit.addEventListener("click", () => this.openHandlerForContextMenuItem(cur, this.selectedContextMenuItemIndex));
+        if (cmEdit) cmEdit.addEventListener("click", () => this.openHandlerForContextMenuItem(cur, this.selectedContextMenuItemIndex, ownerWId));
+
+        const subAdd = document.getElementById("cm-sub-add");
+        if (subAdd) subAdd.addEventListener("click", () => {
+          if (!Array.isArray(cur.submenu)) cur.submenu = [];
+          const sn = cur.submenu.length + 1;
+          cur.submenu.push({ label: "Sub " + sn, type: "item", action: "ctx.sub_" + sn, enabled: 1, onClick: "on_ctx_sub_" + sn });
+          this._changed();
+        });
+        const subSep = document.getElementById("cm-sub-sep");
+        if (subSep) subSep.addEventListener("click", () => {
+          if (!Array.isArray(cur.submenu)) cur.submenu = [];
+          cur.submenu.push({ type: "separator" });
+          this._changed();
+        });
+        pane.querySelectorAll(".cm-sub-del").forEach((el) => {
+          el.addEventListener("click", () => {
+            const si = parseInt(el.dataset.si, 10);
+            if (Array.isArray(cur.submenu)) cur.submenu.splice(si, 1);
+            this._changed();
+          });
+        });
+        pane.querySelectorAll(".cm-sub-lbl").forEach((el) => {
+          el.addEventListener("input", () => {
+            const si = parseInt(el.dataset.si, 10);
+            if (cur.submenu && cur.submenu[si]) { cur.submenu[si].label = el.value; if (this.hooks.onDirty) this.hooks.onDirty(); this.refreshCodegen(); }
+          });
+        });
+        pane.querySelectorAll(".cm-sub-act").forEach((el) => {
+          el.addEventListener("input", () => {
+            const si = parseInt(el.dataset.si, 10);
+            if (cur.submenu && cur.submenu[si]) { cur.submenu[si].action = el.value; if (this.hooks.onDirty) this.hooks.onDirty(); this.refreshCodegen(); }
+          });
+        });
+        pane.querySelectorAll(".cm-sub-fn").forEach((el) => {
+          el.addEventListener("input", () => {
+            const si = parseInt(el.dataset.si, 10);
+            if (cur.submenu && cur.submenu[si]) { cur.submenu[si].onClick = el.value; if (this.hooks.onDirty) this.hooks.onDirty(); this.refreshCodegen(); }
+          });
+        });
+        pane.querySelectorAll(".cm-sub-code").forEach((el) => {
+          el.addEventListener("click", () => {
+            const si = parseInt(el.dataset.si, 10);
+            if (cur.submenu && cur.submenu[si]) this.openHandlerForContextMenuItem(cur.submenu[si], si, ownerWId);
+          });
+        });
       }
     }
   }
