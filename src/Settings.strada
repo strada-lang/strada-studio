@@ -87,3 +87,95 @@ func reset(str $strada_ui_dir, str $workspace) scalar {
     my scalar $cfg = Settings::defaults($strada_ui_dir, $workspace);
     return Settings::save($cfg);
 }
+
+func recent_path() str {
+    return Settings::config_dir() . "/recent.json";
+}
+
+func load_recent_from(str $path) scalar {
+    my array @out = ();
+    if (core::is_file($path) != 1) {
+        return \@out;
+    }
+    my scalar $raw = core::slurp($path);
+    if (!defined($raw)) {
+        return \@out;
+    }
+    my scalar $parsed = JSON::decode("" . $raw);
+    if (!defined($parsed) || ref($parsed) ne "ARRAY") {
+        return \@out;
+    }
+    my int $n = size($parsed);
+    for (my int $i = 0; $i < $n; $i = $i + 1) {
+        my scalar $it = $parsed->[$i];
+        if (!defined($it) || ref($it) ne "HASH") { next; }
+        my str $p = exists($it, "path") && defined($it->{"path"}) ? ("" . $it->{"path"}) : "";
+        if (length($p) == 0 || core::is_dir($p) != 1) { next; }
+        push(@out, {
+            "path"       => $p,
+            "name"       => exists($it, "name") && defined($it->{"name"}) ? ("" . $it->{"name"}) : ("" . core::basename($p)),
+            "engine"     => exists($it, "engine") && defined($it->{"engine"}) ? ("" . $it->{"engine"}) : "",
+            "main_file"  => exists($it, "main_file") && defined($it->{"main_file"}) ? ("" . $it->{"main_file"}) : "",
+            "is_project" => exists($it, "is_project") && defined($it->{"is_project"}) ? int($it->{"is_project"}) : 0
+        });
+    }
+    return \@out;
+}
+
+func load_recent() scalar {
+    return Settings::load_recent_from(Settings::recent_path());
+}
+
+func _save_recent_to(str $path, scalar $list) void {
+    my str $dir = "" . (core::dirname($path) // ".");
+    if (core::is_dir($dir) != 1) {
+        core::mkdir($dir, 493);
+    }
+    core::spew($path, JSON::encode($list));
+}
+
+func record_recent_to(str $path, str $proj_path, str $name, str $engine, str $main_file, int $is_project) scalar {
+    my scalar $real = core::realpath($proj_path);
+    my str $clean = (defined($real) && length("" . $real) > 0) ? ("" . $real) : $proj_path;
+    my array @out = ();
+    if (length($clean) > 0 && core::is_dir($clean) == 1) {
+        push(@out, {
+            "path"       => $clean,
+            "name"       => length($name) > 0 ? $name : ("" . core::basename($clean)),
+            "engine"     => $engine,
+            "main_file"  => $main_file,
+            "is_project" => $is_project
+        });
+    }
+    my scalar $cur = Settings::load_recent_from($path);
+    my int $n = size($cur);
+    for (my int $i = 0; $i < $n; $i = $i + 1) {
+        if (size(@out) >= 12) { last; }
+        my scalar $it = $cur->[$i];
+        if ("" . $it->{"path"} eq $clean) { next; }
+        push(@out, $it);
+    }
+    Settings::_save_recent_to($path, \@out);
+    return \@out;
+}
+
+func record_recent(str $proj_path, str $name, str $engine, str $main_file, int $is_project) scalar {
+    return Settings::record_recent_to(Settings::recent_path(), $proj_path, $name, $engine, $main_file, $is_project);
+}
+
+func remove_recent_from(str $path, str $proj_path) scalar {
+    my scalar $cur = Settings::load_recent_from($path);
+    my array @out = ();
+    my int $n = size($cur);
+    for (my int $i = 0; $i < $n; $i = $i + 1) {
+        my scalar $it = $cur->[$i];
+        if ("" . $it->{"path"} eq $proj_path) { next; }
+        push(@out, $it);
+    }
+    Settings::_save_recent_to($path, \@out);
+    return \@out;
+}
+
+func remove_recent(str $proj_path) scalar {
+    return Settings::remove_recent_from(Settings::recent_path(), $proj_path);
+}

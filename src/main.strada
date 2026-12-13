@@ -318,10 +318,22 @@ func main(int $argc, array @argv) int {
 
     if ($argc >= 2 && core::is_dir($argv[1]) == 1) {
         $g_workspace = "" . (core::realpath($argv[1]) // $argv[1]);
-    } elsif (length($g_strada_ui_dir) > 0 && core::is_dir($g_strada_ui_dir) == 1) {
-        $g_workspace = $g_strada_ui_dir;
     } else {
-        $g_workspace = $g_studio_dir;
+        my scalar $rec_boot = Settings::load_recent();
+        my str $picked = "";
+        if (defined($rec_boot) && ref($rec_boot) eq "ARRAY" && size($rec_boot) > 0) {
+            my str $cand = "" . ($rec_boot->[0]->{"path"} // "");
+            if (length($cand) > 0 && core::is_dir($cand) == 1) {
+                $picked = $cand;
+            }
+        }
+        if (length($picked) > 0) {
+            $g_workspace = $picked;
+        } elsif (length($g_strada_ui_dir) > 0 && core::is_dir($g_strada_ui_dir) == 1) {
+            $g_workspace = $g_strada_ui_dir;
+        } else {
+            $g_workspace = $g_studio_dir;
+        }
     }
 
     $g_settings = Settings::load($g_strada_ui_dir, $g_workspace);
@@ -341,15 +353,20 @@ func main(int $argc, array @argv) int {
     WebView::set_size($w, 1420, 900, WebView::HINT_NONE());
 
     WebView::bind_sync($w, "studio_init", func (str $req) str {
+        my int $has_proj = core::is_file($g_workspace . "/strada-project.json") == 1 ? 1 : 0;
+        my scalar $pmeta = ProjectMeta::load($g_workspace);
         return JSON::encode({
-            "workspace"     => $g_workspace,
-            "strada_ui_dir" => $g_strada_ui_dir,
-            "studio_dir"    => $g_studio_dir,
-            "is_macos"      => Compiler::is_macos(),
-            "completions"   => Analyzer::completions(),
-            "doc_topics"    => Compiler::list_docs(),
-            "settings"      => $g_settings,
-            "settings_path" => Settings::config_path()
+            "workspace"       => $g_workspace,
+            "strada_ui_dir"   => $g_strada_ui_dir,
+            "studio_dir"      => $g_studio_dir,
+            "is_macos"        => Compiler::is_macos(),
+            "completions"     => Analyzer::completions(),
+            "doc_topics"      => Compiler::list_docs(),
+            "settings"        => $g_settings,
+            "settings_path"   => Settings::config_path(),
+            "has_project"     => $has_proj,
+            "project_meta"    => $pmeta,
+            "recent_projects" => Settings::load_recent()
         });
     });
 
@@ -407,9 +424,48 @@ func main(int $argc, array @argv) int {
         my scalar $res = Workspace::list_tree($root, 5);
         if ($res->{"ok"} == 1) {
             $g_workspace = $res->{"root"};
-            WebView::set_title($w, "Strada Studio — " . $res->{"name"});
+            my int $has_proj = core::is_file($g_workspace . "/strada-project.json") == 1 ? 1 : 0;
+            my scalar $pmeta = ProjectMeta::load($g_workspace);
+            my scalar $recent = Settings::record_recent(
+                $g_workspace,
+                "" . ($pmeta->{"name"} // $res->{"name"}),
+                $has_proj ? ("" . ($pmeta->{"engine"} // "")) : "",
+                $has_proj ? ("" . ($pmeta->{"main_file"} // "")) : "",
+                $has_proj
+            );
+            $res->{"has_project"} = $has_proj;
+            $res->{"project_meta"} = $pmeta;
+            $res->{"recent_projects"} = $recent;
+            WebView::set_title($w, "Strada Studio — " . ($has_proj ? ("" . ($pmeta->{"name"} // $res->{"name"})) : $res->{"name"}));
         }
         return JSON::encode($res);
+    });
+
+    WebView::bind_sync($w, "fs_browse_dir", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(Workspace::list_dir_entries(_arg_str($a, 0, "")));
+    });
+
+    WebView::bind_sync($w, "fs_duplicate", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(Workspace::duplicate_path(_arg_str($a, 0, "")));
+    });
+
+    WebView::bind_sync($w, "fs_reveal", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        my str $target = _arg_str($a, 0, $g_workspace);
+        if (Compiler::is_macos() == 1) {
+            my str $q = Compiler::shell_quote($target);
+            if (core::is_file($target) == 1) {
+                core::system("open -R " . $q . " >/dev/null 2>&1 </dev/null &");
+            } else {
+                core::system("open " . $q . " >/dev/null 2>&1 </dev/null &");
+            }
+        } else {
+            my str $dir = core::is_dir($target) == 1 ? $target : core::dirname($target);
+            core::system("xdg-open " . Compiler::shell_quote($dir) . " >/dev/null 2>&1 </dev/null &");
+        }
+        return JSON::encode({ "ok" => 1 });
     });
 
     WebView::bind_sync($w, "fs_read", func (str $req) str {
@@ -533,7 +589,7 @@ func main(int $argc, array @argv) int {
         return JSON::encode(FormHandlers::sync_form_files($fp, $form, $hc, $g_strada_ui_dir));
     });
 
-    # Project scaffolding wizard
+    # Project scaffolding wizard & project management
     WebView::bind_sync($w, "project_create", func (str $req) str {
         my scalar $a = _decode_args($req);
         my scalar $res = ProjectGen::create_project(
@@ -544,9 +600,45 @@ func main(int $argc, array @argv) int {
         );
         if ($res->{"ok"} == 1) {
             $g_workspace = $res->{"path"};
+            my scalar $pmeta = ProjectMeta::load($g_workspace);
+            $res->{"project_meta"} = $pmeta;
+            $res->{"recent_projects"} = Settings::record_recent(
+                $g_workspace,
+                "" . ($pmeta->{"name"} // $res->{"name"}),
+                "" . ($pmeta->{"engine"} // ""),
+                "" . ($pmeta->{"main_file"} // ""),
+                1
+            );
             WebView::set_title($w, "Strada Studio — " . $res->{"name"});
         }
         return JSON::encode($res);
+    });
+
+    WebView::bind_sync($w, "project_init", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        my str $ws = _arg_str($a, 0, $g_workspace);
+        my scalar $meta = ProjectMeta::defaults($ws);
+        my scalar $sres = ProjectMeta::save($ws, $meta);
+        if ($sres->{"ok"} == 1) {
+            my scalar $recent = Settings::record_recent(
+                $ws,
+                "" . $meta->{"name"},
+                "" . $meta->{"engine"},
+                "" . $meta->{"main_file"},
+                1
+            );
+            return JSON::encode({ "ok" => 1, "meta" => $meta, "has_project" => 1, "recent_projects" => $recent });
+        }
+        return JSON::encode($sres);
+    });
+
+    WebView::bind_sync($w, "project_recent_list", func (str $req) str {
+        return JSON::encode({ "ok" => 1, "recent" => Settings::load_recent() });
+    });
+
+    WebView::bind_sync($w, "project_recent_remove", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode({ "ok" => 1, "recent" => Settings::remove_recent(_arg_str($a, 0, "")) });
     });
 
     # Terminal & Docs

@@ -25,7 +25,13 @@
     projectOpen: false,
     vbContext: null,
     applyingHistory: false,
+    hasProject: false,
     projectMeta: null,
+    recentProjects: [],
+    selectedDir: "",
+    treeFilter: "",
+    openEditorsCollapsed: false,
+    importedIconImg: null,
     importedIconImg: null,
     settingsCat: "all",
     settingsPath: "~/.strada-studio/settings.json",
@@ -149,60 +155,334 @@
   }
 
   // ------------------------------------------------------------------
-  // File Tree & Workspace
+  // In-App Input / Confirm / Alert Modal (replaces WKWebView prompt/confirm/alert)
   // ------------------------------------------------------------------
-  async function loadWorkspace(root) {
-    setStatus("Loading workspace...");
+  let dlgState = null;
+
+  function openDialogModal(opts) {
+    return new Promise((resolve) => {
+      dlgState = { resolve, isInput: !!opts.input };
+      $("dlg-title").textContent = opts.title || "Strada Studio";
+      $("dlg-msg").textContent = opts.message || "";
+      $("dlg-msg").classList.toggle("hidden", !opts.message);
+      const inp = $("dlg-input");
+      inp.classList.toggle("hidden", !opts.input);
+      if (opts.input) inp.value = opts.defaultValue || "";
+      $("dlg-cancel").classList.toggle("hidden", !!opts.alertOnly);
+      $("dlg-ok").textContent = opts.okLabel || "OK";
+      $("dlg-ok").className = "tb-btn " + (opts.danger ? "" : "primary");
+      if (opts.danger) $("dlg-ok").style.background = "var(--red)";
+      else $("dlg-ok").style.background = "";
+      $("dialog-modal").classList.remove("hidden");
+      setTimeout(() => {
+        if (opts.input) { inp.focus(); inp.select(); }
+        else $("dlg-ok").focus();
+      }, 20);
+    });
+  }
+
+  function closeDialogModal(accepted) {
+    $("dialog-modal").classList.add("hidden");
+    if (!dlgState) return;
+    const { resolve, isInput } = dlgState;
+    dlgState = null;
+    if (isInput) resolve(accepted ? $("dlg-input").value : null);
+    else resolve(!!accepted);
+  }
+
+  function showInputDialog(title, defaultValue, message) {
+    return openDialogModal({ title, defaultValue, message, input: true, okLabel: "Create" });
+  }
+
+  function showConfirmDialog(title, message, okLabel, danger) {
+    return openDialogModal({ title, message, input: false, okLabel: okLabel || "OK", danger: !!danger });
+  }
+
+  function showAlertDialog(title, message) {
+    return openDialogModal({ title, message, input: false, alertOnly: true, okLabel: "OK" });
+  }
+
+  // ------------------------------------------------------------------
+  // File Tree, Project Manifest & Workspace Explorer
+  // ------------------------------------------------------------------
+  function normalizeRelPath(absPath) {
+    const ws = String(state.info.workspace || "").replace(/\/+$/, "");
+    if (ws && absPath.startsWith(ws + "/")) return absPath.slice(ws.length + 1);
+    return absPath;
+  }
+
+  function targetBaseDir(explicitDir) {
+    if (explicitDir) return explicitDir;
+    if (state.selectedDir) return state.selectedDir;
+    return state.info.workspace;
+  }
+
+  function findFormNodeInTree(nodes, stemName) {
+    for (const n of nodes || []) {
+      if (!n.is_dir && n.name === stemName + ".sform.json") return n.path;
+      if (n.is_dir && n.children) {
+        const hit = findFormNodeInTree(n.children, stemName);
+        if (hit) return hit;
+      }
+    }
+    return "";
+  }
+
+  function findFirstFileInTree(nodes, predicate) {
+    for (const n of nodes || []) {
+      if (!n.is_dir && predicate(n)) return n.path;
+    }
+    for (const n of nodes || []) {
+      if (n.is_dir && n.children) {
+        const hit = findFirstFileInTree(n.children, predicate);
+        if (hit) return hit;
+      }
+    }
+    return "";
+  }
+
+  function renderProjectCard() {
+    const wsName = $("ws-name");
+    const engBadge = $("proj-engine-badge");
+    const entryLbl = $("proj-entry-label");
+    const runBtn = $("proj-run-btn");
+    const initBtn = $("proj-init-btn");
+    if (!wsName || !engBadge || !entryLbl) return;
+
+    const meta = state.projectMeta || {};
+    if (state.hasProject) {
+      wsName.textContent = meta.name || state.info.workspace.replace(/^.*\//, "") || "Project";
+      engBadge.textContent = meta.engine || "libui";
+      entryLbl.textContent = "Entry: " + (meta.main_file || "main.strada");
+      if (runBtn) runBtn.classList.remove("hidden");
+      if (initBtn) initBtn.classList.add("hidden");
+    } else {
+      wsName.textContent = state.info.workspace.replace(/^.*\//, "") || "Workspace";
+      engBadge.textContent = "folder";
+      entryLbl.textContent = "No strada-project.json";
+      if (runBtn) runBtn.classList.add("hidden");
+      if (initBtn) initBtn.classList.remove("hidden");
+    }
+  }
+
+  function renderWelcomeRecent() {
+    const box = $("welcome-recent");
+    if (!box) return;
+    const list = (state.recentProjects || []).slice(0, 6);
+    if (list.length === 0) {
+      box.classList.add("hidden");
+      box.innerHTML = "";
+      return;
+    }
+    box.classList.remove("hidden");
+    let html = '<div class="welcome-recent-title">Recent Projects &amp; Folders</div><div class="recent-grid">';
+    list.forEach((it, idx) => {
+      html +=
+        '<div class="recent-card" data-ridx="' + idx + '">' +
+        '<div class="recent-card-top">' +
+        '<span class="recent-card-name">' + (it.is_project ? "◈ " : "📁 ") + esc(it.name || it.path) + "</span>" +
+        (it.engine ? '<span class="proj-eng-pill">' + esc(it.engine) + "</span>" : "") +
+        '<button type="button" class="recent-del" data-del-path="' + esc(it.path) + '" title="Remove from Recent">×</button>' +
+        "</div>" +
+        '<div class="recent-card-path">' + esc(it.path) + "</div>" +
+        "</div>";
+    });
+    html += "</div>";
+    box.innerHTML = html;
+
+    box.querySelectorAll(".recent-del").forEach((b) => {
+      b.addEventListener("click", async (ev) => {
+        ev.stopPropagation();
+        if (!window.project_recent_remove) return;
+        const r = await window.project_recent_remove(b.dataset.delPath);
+        if (r && r.ok) {
+          state.recentProjects = r.recent || [];
+          renderWelcomeRecent();
+        }
+      });
+    });
+    box.querySelectorAll(".recent-card").forEach((c) => {
+      c.addEventListener("click", () => {
+        const it = list[parseInt(c.dataset.ridx, 10)];
+        if (it && it.path) loadWorkspace(it.path);
+      });
+    });
+  }
+
+  function renderOpenEditors() {
+    const sec = $("open-editors-sec");
+    const list = $("open-editors-list");
+    const cnt = $("open-editors-count");
+    const hdr = $("open-editors-hdr");
+    if (!sec || !list || !cnt) return;
+
+    if (state.tabs.length === 0) {
+      sec.classList.add("hidden");
+      return;
+    }
+    sec.classList.remove("hidden");
+    cnt.textContent = String(state.tabs.length);
+    if (hdr) {
+      hdr.querySelector("span").textContent = (state.openEditorsCollapsed ? "▸ " : "▾ ") + "OPEN EDITORS";
+    }
+    list.classList.toggle("hidden", !!state.openEditorsCollapsed);
+    if (state.openEditorsCollapsed) return;
+
+    list.innerHTML = "";
+    state.tabs.forEach((tab, idx) => {
+      const row = document.createElement("div");
+      row.className = "tree-row" + (idx === state.activeIdx ? " selected" : "");
+      const ico = tab.isForm ? "◈" : (tab.name.endsWith(".strada") ? "⚡" : "📄");
+      row.innerHTML =
+        '<span class="tree-icon">' + ico + "</span>" +
+        '<span style="overflow:hidden;text-overflow:ellipsis;">' + esc(tab.name) + "</span>" +
+        (tab.dirty ? '<span class="dirty-dot" style="margin-left:auto;"></span>' : "");
+      row.title = tab.path;
+      row.addEventListener("click", () => activateTab(idx));
+      list.appendChild(row);
+    });
+  }
+
+  async function loadWorkspace(root, opts) {
+    const options = opts || {};
+    const prevRoot = state.info.workspace;
+    if (prevRoot && root !== prevRoot && state.tabs.some((t) => t.dirty)) {
+      const ok = await showConfirmDialog(
+        "Switch Project",
+        "You have unsaved edits open in " + prevRoot.replace(/^.*\//, "") + ". Discard unsaved changes and switch?",
+        "Discard & Switch",
+        true
+      );
+      if (!ok) return false;
+    }
+
+    setStatus("Loading project...");
     const res = await window.fs_open_workspace(root);
     if (!res || !res.ok) {
       setStatus("Failed to open folder: " + root);
-      return;
+      return false;
     }
+
+    if (prevRoot && res.root !== prevRoot) {
+      state.tabs = [];
+      state.activeIdx = -1;
+      renderTabs();
+      renderStage();
+    }
+
     state.info.workspace = res.root;
+    state.selectedDir = res.root;
     state.tree = res.tree || [];
+    state.hasProject = !!res.has_project;
+    state.projectMeta = res.project_meta || null;
+    if (Array.isArray(res.recent_projects)) state.recentProjects = res.recent_projects;
+
     state.expanded.clear();
-    // Auto-expand first-level src/ and ui/ directories
     state.tree.forEach((n) => {
-      if (n.is_dir && (n.name === "src" || n.name === "ui" || n.name === "t")) {
+      if (n.is_dir && (n.name === "src" || n.name === "ui" || n.name === "t" || n.name === "assets")) {
         state.expanded.add(n.path);
       }
     });
-    $("ws-name").textContent = res.name || res.root;
-    $("term-cwd").textContent = res.name || ".";
-    if (window.studio_set_title) {
-      window.studio_set_title("Strada Studio — " + (res.name || res.root));
+
+    if (state.hasProject && state.projectMeta && state.projectMeta.engine) {
+      const engEl = $("engine-select");
+      if (engEl) engEl.value = state.projectMeta.engine;
     }
+
+    $("term-cwd").textContent = (state.projectMeta && state.hasProject ? state.projectMeta.name : res.name) || ".";
+    if (window.studio_set_title) {
+      const titleName = (state.hasProject && state.projectMeta && state.projectMeta.name) ? state.projectMeta.name : (res.name || res.root);
+      window.studio_set_title("Strada Studio — " + titleName);
+    }
+
+    renderProjectCard();
+    renderWelcomeRecent();
+    renderOpenEditors();
     renderTree();
+
+    if (options.autoOpen !== false && state.tabs.length === 0) {
+      if (state.hasProject && state.projectMeta && state.projectMeta.main_file) {
+        const entry = String(state.projectMeta.main_file);
+        const entryAbs = joinPath(res.root, entry);
+        const stem = entry.replace(/^.*\//, "").replace(/\.strada$/, "");
+        const formMatch = findFormNodeInTree(state.tree, stem) || findFormNodeInTree(state.tree, "MainForm");
+        if (formMatch) await openFile(formMatch);
+        else {
+          const rCheck = await window.fs_read(entryAbs);
+          if (rCheck && rCheck.ok) await openFile(entryAbs);
+        }
+      } else {
+        const preferred = state.tree.find((n) => !n.is_dir && n.name.endsWith(".strada"));
+        if (preferred) await openFile(preferred.path);
+      }
+    }
+
     setStatus("Opened " + res.root);
+    return true;
   }
 
   function fileBadge(node) {
     if (node.is_dir) return "";
+    if (node.name === "strada-project.json") return '<span class="tree-badge" style="color:var(--amber);">PROJECT</span>';
     if (node.name.endsWith(".sform.json")) return '<span class="tree-badge" style="color:var(--teal);">FORM</span>';
-    if (node.ext === ".strada") return '<span class="tree-badge" style="color:var(--tok-fn);">.strada</span>';
+    if (node.name.endsWith("Handlers.strada")) return '<span class="tree-badge" style="color:var(--purple);">EVENTS</span>';
+    if (node.ext === "strada") return '<span class="tree-badge" style="color:var(--tok-fn);">.strada</span>';
     if (node.name === "Makefile") return '<span class="tree-badge">make</span>';
+    if (node.ext === "json" || node.ext === "md") return '<span class="tree-badge">' + esc(node.ext) + "</span>";
+    if (node.ext === "png" || node.ext === "icns") return '<span class="tree-badge">img</span>';
     return "";
   }
 
-  function renderTreeNodes(nodes, depth, container) {
+  function isStartupFile(node) {
+    if (!state.hasProject || !state.projectMeta || !state.projectMeta.main_file || node.is_dir) return false;
+    return normalizeRelPath(node.path) === String(state.projectMeta.main_file);
+  }
+
+  function filterTreeNodes(nodes, q) {
+    if (!q) return nodes;
+    const qlc = q.toLowerCase();
+    const out = [];
+    for (const n of nodes || []) {
+      if (n.is_dir) {
+        const kids = filterTreeNodes(n.children || [], q);
+        if (n.name.toLowerCase().includes(qlc) || kids.length > 0) {
+          out.push(Object.assign({}, n, { children: kids }));
+        }
+      } else if (n.name.toLowerCase().includes(qlc) || (n.rel && n.rel.toLowerCase().includes(qlc))) {
+        out.push(n);
+      }
+    }
+    return out;
+  }
+
+  function renderTreeNodes(nodes, depth, container, forceExpand) {
     const tab = activeTab();
     nodes.forEach((node) => {
       const row = document.createElement("div");
-      row.className = "tree-row" + (tab && tab.path === node.path ? " selected" : "");
+      const isSelectedFile = tab && tab.path === node.path;
+      const isSelectedDir = node.is_dir && state.selectedDir === node.path;
+      row.className = "tree-row" + (isSelectedFile ? " selected" : "") + (isSelectedDir ? " selected-dir" : "");
       row.style.paddingLeft = (10 + depth * 14) + "px";
-      const isOpen = state.expanded.has(node.path);
-      const ico = node.is_dir ? (isOpen ? "▾" : "▸") : (node.name.endsWith(".sform.json") ? "◈" : "📄");
+      row.title = node.path;
+      const isOpen = forceExpand || state.expanded.has(node.path);
+      const ico = node.is_dir
+        ? (isOpen ? "▾" : "▸")
+        : (node.name.endsWith(".sform.json") ? "◈" : (node.name === "strada-project.json" ? "⚙" : (node.ext === "strada" ? "⚡" : "📄")));
+      const star = isStartupFile(node) ? '<span class="tree-startup-star" title="Project Startup Entry File">★</span>' : "";
       row.innerHTML =
         '<span class="tree-icon">' + ico + "</span>" +
+        star +
         '<span style="overflow:hidden;text-overflow:ellipsis;">' + esc(node.name) + "</span>" +
         fileBadge(node);
 
       row.addEventListener("click", () => {
         if (node.is_dir) {
+          state.selectedDir = node.path;
           if (isOpen) state.expanded.delete(node.path);
           else state.expanded.add(node.path);
           renderTree();
         } else {
+          state.selectedDir = node.path.replace(/\/[^/]+$/, "");
           openFile(node.path);
         }
       });
@@ -210,9 +490,13 @@
       row.addEventListener("contextmenu", (ev) => {
         ev.preventDefault();
         ev.stopPropagation();
+        const dirForCreate = node.is_dir ? node.path : node.path.replace(/\/[^/]+$/, "");
         const items = [];
         if (!node.is_dir) {
           items.push({ label: "Open File", run: () => openFile(node.path) });
+          if (node.ext === "strada" && state.hasProject) {
+            items.push({ label: "Set as Startup Entry File", run: () => setProjectStartupFile(node) });
+          }
         } else {
           items.push({
             label: isOpen ? "Collapse Folder" : "Expand Folder",
@@ -223,20 +507,30 @@
             }
           });
         }
-        items.push({ label: "New File...", run: () => promptNewFile() });
-        items.push({ label: "New Folder...", run: () => promptNewFolder() });
+        items.push({ sep: true });
+        items.push({ label: "New Strada File...", run: () => promptNewFile(dirForCreate) });
+        items.push({ label: "New Visual Form...", run: () => promptNewForm(dirForCreate) });
+        items.push({ label: "New Folder...", run: () => promptNewFolder(dirForCreate) });
+        items.push({ sep: true });
+        items.push({ label: "Rename...", run: () => promptRenameEntry(node) });
+        if (!node.is_dir) {
+          items.push({ label: "Duplicate File", run: () => duplicateEntry(node) });
+        }
+        if (window.fs_reveal) {
+          items.push({ label: "Reveal in Finder", run: () => window.fs_reveal(node.path) });
+        }
         items.push({ sep: true });
         items.push({
           label: "Delete " + node.name,
           danger: true,
-          run: () => { if (confirm("Delete " + node.name + "?")) deleteEntry(node.path); }
+          run: () => deleteEntry(node.path, node.name)
         });
         showContextMenu(ev.clientX, ev.clientY, items);
       });
 
       container.appendChild(row);
       if (node.is_dir && isOpen && Array.isArray(node.children)) {
-        renderTreeNodes(node.children, depth + 1, container);
+        renderTreeNodes(node.children, depth + 1, container, forceExpand);
       }
     });
   }
@@ -244,11 +538,19 @@
   function renderTree() {
     const container = $("tree-container");
     container.innerHTML = "";
-    if (!state.tree || state.tree.length === 0) {
-      container.innerHTML = '<div style="padding:12px;color:var(--text-faint);font-size:12px;">Empty folder. Click + to create a file or New Project.</div>';
+    const filtered = filterTreeNodes(state.tree, state.treeFilter);
+    if (!filtered || filtered.length === 0) {
+      container.innerHTML = state.treeFilter
+        ? '<div style="padding:12px;color:var(--text-faint);font-size:12px;">No files match "' + esc(state.treeFilter) + '".</div>'
+        : '<div style="padding:12px;color:var(--text-faint);font-size:12px;">Empty folder. Click +📄 or New Project.</div>';
       return;
     }
-    renderTreeNodes(state.tree, 0, container);
+    renderTreeNodes(filtered, 0, container, !!state.treeFilter);
+  }
+
+  function collapseAllTree() {
+    state.expanded.clear();
+    renderTree();
   }
 
   async function refreshTree() {
@@ -259,15 +561,69 @@
     }
   }
 
-  async function deleteEntry(path) {
+  async function setProjectStartupFile(node) {
+    if (!node || node.is_dir) return;
+    const rel = normalizeRelPath(node.path);
+    const meta = Object.assign({}, state.projectMeta || {}, { main_file: rel });
+    const res = await window.project_meta_save(state.info.workspace, meta);
+    if (res && res.ok) {
+      state.hasProject = true;
+      state.projectMeta = res.meta;
+      renderProjectCard();
+      renderTree();
+      setStatus("Project startup entry set to " + rel);
+    }
+  }
+
+  async function duplicateEntry(node) {
+    if (!node || node.is_dir || !window.fs_duplicate) return;
+    const res = await window.fs_duplicate(node.path);
+    if (res && res.ok) {
+      await refreshTree();
+      await openFile(res.path);
+      setStatus("Duplicated -> " + res.name);
+    } else {
+      setStatus("Duplicate failed: " + ((res && res.error) || ""));
+    }
+  }
+
+  async function promptRenameEntry(node) {
+    if (!node) return;
+    const nextName = await showInputDialog("Rename", node.name, "Enter new name for " + node.name + ":");
+    if (!nextName || !nextName.trim() || nextName.trim() === node.name) return;
+    const dir = node.path.replace(/\/[^/]+$/, "");
+    const nextPath = joinPath(dir, nextName.trim());
+    const res = await window.fs_rename(node.path, nextPath);
+    if (res && res.ok) {
+      state.tabs.forEach((t) => {
+        if (t.path === node.path) {
+          t.path = nextPath;
+          t.name = nextName.trim();
+        } else if (node.is_dir && t.path.startsWith(node.path + "/")) {
+          t.path = nextPath + t.path.slice(node.path.length);
+        }
+      });
+      await refreshTree();
+      renderTabs();
+      renderOpenEditors();
+      renderStage();
+      setStatus("Renamed to " + nextName.trim());
+    } else {
+      await showAlertDialog("Rename Failed", (res && res.error) || "Could not rename entry.");
+    }
+  }
+
+  async function deleteEntry(path, label) {
+    const ok = await showConfirmDialog("Delete", "Delete " + (label || path.replace(/^.*\//, "")) + "? This cannot be undone.", "Delete", true);
+    if (!ok) return;
     const res = await window.fs_delete(path);
     if (res && res.ok) {
       const idx = state.tabs.findIndex((t) => t.path === path);
-      if (idx >= 0) closeTab(idx, true);
+      if (idx >= 0) await closeTab(idx, true);
       await refreshTree();
       setStatus("Deleted " + path);
     } else {
-      setStatus("Delete failed (directories must be empty).");
+      await showAlertDialog("Delete Failed", (res && res.error) || "Could not delete path.");
     }
   }
 
@@ -322,6 +678,7 @@
     }
     renderTabs();
     renderTree();
+    renderOpenEditors();
     renderStage();
     renderProblems();
     if (!tab.isForm) {
@@ -333,13 +690,15 @@
     setStatus("Opened " + tab.name);
   }
 
-  function closeTab(idx, force) {
+  async function closeTab(idx, force) {
     const tab = state.tabs[idx];
     if (!tab) return;
     if (tab.dirty && !force) {
-      if (!confirm("Discard unsaved changes to " + tab.name + "?")) return;
+      const ok = await showConfirmDialog("Unsaved Changes", "Discard unsaved changes to " + tab.name + "?", "Discard", true);
+      if (!ok) return;
     }
     state.tabs.splice(idx, 1);
+    renderOpenEditors();
     if (state.tabs.length === 0) {
       activateTab(-1);
     } else {
@@ -428,6 +787,7 @@
       });
       bar.appendChild(el);
     });
+    renderOpenEditors();
   }
 
   function renderStage() {
@@ -1002,9 +1362,55 @@
     return $("engine-select").value || "";
   }
 
+  async function runProject(alsoRun) {
+    if (!state.hasProject || !state.projectMeta || !state.projectMeta.main_file) {
+      setStatus("No strada-project.json startup entry configured.");
+      return;
+    }
+    await saveAll();
+    const entryRel = String(state.projectMeta.main_file);
+    const entryAbs = joinPath(state.info.workspace, entryRel);
+    const stem = entryRel.replace(/^.*\//, "").replace(/\.strada$/, "");
+    const formPath = findFormNodeInTree(state.tree, stem);
+    if (formPath && window.form_sync_files) {
+      const fobj = await readFormObjForPath(formPath);
+      if (fobj) {
+        const hPath = formHandlersPathFor(formPath, fobj);
+        let hText = await flushOpenHandlersTab(hPath);
+        if (!hText && window.form_handlers_load) {
+          const hl = await window.form_handlers_load(formPath, fobj);
+          if (hl && hl.ok) hText = hl.content || "";
+        }
+        const sres = await window.form_sync_files(formPath, fobj, hText);
+        if (sres && sres.ok) updateOpenTabContent(sres.ui_path, sres.code || "");
+      }
+    }
+
+    const eng = state.projectMeta.engine || selectedEngine();
+    switchBottomTab("output");
+    appendOutput((alsoRun ? "=== Build & Run Project: " : "=== Build Project: ") + (state.projectMeta.name || entryRel) + " ===", true);
+    setStatus((alsoRun ? "Running " : "Building ") + (state.projectMeta.name || entryRel) + "...");
+
+    const res = alsoRun
+      ? await window.code_run(entryAbs, eng)
+      : await window.code_build(entryAbs, eng);
+    if (!res) {
+      appendOutput("RPC error calling compiler.");
+      return;
+    }
+    appendOutput("Engine: " + (res.engine || eng || "auto"));
+    if (res.output) appendOutput(res.output);
+    if (res.ok) setStatus((alsoRun ? "Launched " : "Built ") + (res.binary || entryRel));
+    else setStatus("Project build failed (exit " + res.code + ")");
+  }
+
   async function runBuild(alsoRun) {
     const tab = activeTab();
     if (!tab) {
+      if (state.hasProject) {
+        await runProject(alsoRun);
+        return;
+      }
       setStatus("Open a .strada file or Form Designer first.");
       return;
     }
@@ -1027,6 +1433,12 @@
           targetLabel = synced.sres.ui_path.replace(/^.*\//, "");
           if (synced.formObj && synced.formObj.engine) eng = synced.formObj.engine;
         }
+      }
+    } else if (state.hasProject && state.projectMeta && state.projectMeta.main_file) {
+      const hasMain = /(?:^|\n)\s*func\s+main\s*\(/.test(tab.content || "");
+      if (!hasMain) {
+        await runProject(alsoRun);
+        return;
       }
     }
 
@@ -1747,7 +2159,9 @@
     const m = readProjectFormMeta();
     const res = await window.project_meta_save(state.info.workspace, m);
     if (res && res.ok) {
+      state.hasProject = true;
       state.projectMeta = res.meta;
+      renderProjectCard();
       await refreshTree();
       setStatus("Saved " + res.path);
       $("pm-icon-status").textContent = "Saved strada-project.json";
@@ -1918,7 +2332,9 @@
     { label: "File: New Strada File...", key: "", run: () => promptNewFile() },
     { label: "Design: New Visual Form (.sform.json)", key: "", run: () => openNewForm() },
     { label: "Project: New App Wizard (cli / libui / gtk4 / webview / mobile)...", key: "", run: () => openNewProjectModal() },
-    { label: "Workspace: Open Folder...", key: "", run: () => openFolderModal() },
+    { label: "Workspace: Open Project / Folder...", key: "", run: () => openFolderModal() },
+    { label: "Project: Initialize strada-project.json here", key: "", run: () => initProjectHere() },
+    { label: "Project: Run Project Entry", key: "", run: () => runProject(true) },
     { label: "File: Save", key: "Ctrl/Cmd+S", run: () => saveTab() },
     { label: "File: Save All", key: "", run: () => saveAll() },
     { label: "Edit: Undo", key: "Ctrl/Cmd+Z", run: () => undoActiveTab() },
@@ -1977,25 +2393,74 @@
     });
   }
 
-  async function promptNewFile() {
-    const name = prompt("New file name (relative to workspace):", "src/untitled.strada");
-    if (!name) return;
-    const path = joinPath(state.info.workspace, name);
-    const initial = name.endsWith(".strada")
-      ? '/* ' + name + ' */\n\nfunc main() int {\n    say("Hello from Strada!");\n    return 0;\n}\n'
-      : (name.endsWith(".sform.json") ? JSON.stringify(global.createDefaultForm("libui"), null, 2) : "");
+  async function promptNewFile(targetDir) {
+    const base = targetBaseDir(targetDir);
+    const relHint = base === state.info.workspace ? "untitled.strada" : (normalizeRelPath(base) + "/untitled.strada");
+    const name = await showInputDialog("New File", relHint, "Create file inside workspace:");
+    if (!name || !name.trim()) return;
+    const clean = name.trim();
+    const path = clean.startsWith("/") ? clean : joinPath(state.info.workspace, clean);
+    const initial = path.endsWith(".strada")
+      ? '/* ' + path.replace(/^.*\//, "") + ' */\n\nfunc main() int {\n    say("Hello from Strada!");\n    return 0;\n}\n'
+      : (path.endsWith(".sform.json") ? JSON.stringify(global.createDefaultForm((state.projectMeta && state.projectMeta.engine) || "libui"), null, 2) : "");
     const res = await window.fs_create_file(path, initial);
     if (res && res.ok) {
       await refreshTree();
       await openFile(path);
+    } else {
+      await showAlertDialog("Create File Failed", (res && res.error) || "Could not create file.");
     }
   }
 
-  async function promptNewFolder() {
-    const name = prompt("New folder name (relative to workspace):", "src");
-    if (!name) return;
-    const res = await window.fs_create_dir(joinPath(state.info.workspace, name));
-    if (res && res.ok) await refreshTree();
+  async function promptNewForm(targetDir) {
+    const base = targetBaseDir(targetDir);
+    const defName = "NewForm";
+    const name = await showInputDialog("New Visual Form", defName, "Form name (creates <Name>.sform.json):");
+    if (!name || !name.trim()) return;
+    const stem = name.trim().replace(/\.sform\.json$/, "").replace(/[^A-Za-z0-9_]/g, "") || "NewForm";
+    const path = joinPath(base, stem + ".sform.json");
+    const eng = (state.hasProject && state.projectMeta && state.projectMeta.engine && state.projectMeta.engine !== "cli")
+      ? state.projectMeta.engine
+      : ((state.settings && state.settings.default_engine) || "libui");
+    const fobj = global.createDefaultForm(eng);
+    fobj.name = stem;
+    fobj.title = stem;
+    const res = await window.fs_create_file(path, JSON.stringify(fobj, null, 2));
+    if (res && res.ok) {
+      await refreshTree();
+      await openFile(path);
+    } else {
+      await showAlertDialog("Create Form Failed", (res && res.error) || "Could not create form.");
+    }
+  }
+
+  async function promptNewFolder(targetDir) {
+    const base = targetBaseDir(targetDir);
+    const hint = base === state.info.workspace ? "src" : (normalizeRelPath(base) + "/sub");
+    const name = await showInputDialog("New Folder", hint, "Folder path relative to workspace:");
+    if (!name || !name.trim()) return;
+    const clean = name.trim();
+    const res = await window.fs_create_dir(clean.startsWith("/") ? clean : joinPath(state.info.workspace, clean));
+    if (res && res.ok) {
+      state.expanded.add(res.path);
+      await refreshTree();
+    } else {
+      await showAlertDialog("Create Folder Failed", (res && res.error) || "Could not create folder.");
+    }
+  }
+
+  async function initProjectHere() {
+    if (!window.project_init) return;
+    const res = await window.project_init(state.info.workspace);
+    if (res && res.ok) {
+      state.hasProject = true;
+      state.projectMeta = res.meta;
+      if (Array.isArray(res.recent_projects)) state.recentProjects = res.recent_projects;
+      renderProjectCard();
+      renderWelcomeRecent();
+      await refreshTree();
+      setStatus("Initialized Strada project in " + state.info.workspace);
+    }
   }
 
   function openNewProjectModal() {
@@ -2010,9 +2475,104 @@
     setTimeout(() => $("np-name").focus(), 20);
   }
 
-  function openFolderModal() {
-    $("of-path").value = state.info.workspace;
+  const browserState = {
+    mode: "open", // "open" | "pick-parent"
+    currentDir: "",
+    parentDir: "",
+    homeDir: "",
+    selectedPath: ""
+  };
+
+  function updateBrowserSelectionLabel() {
+    const lbl = $("of-selected-lbl");
+    if (!lbl) return;
+    const eff = browserState.selectedPath || browserState.currentDir;
+    lbl.textContent = eff ? ("Target: " + eff) : "";
+  }
+
+  function renderBrowserRecentStrip() {
+    const wrap = $("of-recent-wrap");
+    const strip = $("of-recent-list");
+    if (!wrap || !strip) return;
+    if (browserState.mode !== "open" || !state.recentProjects || state.recentProjects.length === 0) {
+      wrap.classList.add("hidden");
+      strip.innerHTML = "";
+      return;
+    }
+    wrap.classList.remove("hidden");
+    strip.innerHTML = "";
+    state.recentProjects.slice(0, 8).forEach((it) => {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "recent-chip";
+      chip.title = it.path;
+      chip.innerHTML =
+        "<span>" + (it.is_project ? "◈" : "📁") + " " + esc(it.name || it.path) + "</span>" +
+        (it.engine ? '<span class="proj-eng-pill">' + esc(it.engine) + "</span>" : "");
+      chip.addEventListener("click", async () => {
+        $("of-modal").classList.add("hidden");
+        await loadWorkspace(it.path);
+      });
+      strip.appendChild(chip);
+    });
+  }
+
+  async function browseDirectoryModal(dirPath) {
+    const res = await window.fs_browse_dir(dirPath || "");
+    if (!res || !res.ok) return;
+    browserState.currentDir = res.path;
+    browserState.parentDir = res.parent || "/";
+    browserState.homeDir = res.home || "/";
+    browserState.selectedPath = "";
+    $("of-path").value = res.path;
+    updateBrowserSelectionLabel();
+
+    const list = $("of-dir-list");
+    list.innerHTML = "";
+
+    (res.dirs || []).forEach((d) => {
+      const row = document.createElement("div");
+      row.className = "dir-entry";
+      row.innerHTML =
+        "<span>" + (d.has_project ? "◈" : "📁") + "</span>" +
+        '<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + esc(d.name) + "</span>" +
+        (d.has_project ? '<span class="dir-proj-tag">★ Project' + (d.engine ? " (" + esc(d.engine) + ")" : "") + "</span>" : "");
+      row.addEventListener("click", () => {
+        list.querySelectorAll(".dir-entry.selected").forEach((x) => x.classList.remove("selected"));
+        row.classList.add("selected");
+        browserState.selectedPath = d.path;
+        updateBrowserSelectionLabel();
+      });
+      row.addEventListener("dblclick", () => {
+        browseDirectoryModal(d.path);
+      });
+      list.appendChild(row);
+    });
+
+    (res.files || []).slice(0, 60).forEach((f) => {
+      const row = document.createElement("div");
+      row.className = "dir-entry file";
+      row.innerHTML =
+        "<span>" + (f.name.endsWith(".sform.json") ? "◈" : (f.ext === "strada" ? "⚡" : "📄")) + "</span>" +
+        '<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + esc(f.name) + "</span>";
+      list.appendChild(row);
+    });
+
+    if ((res.dirs || []).length === 0 && (res.files || []).length === 0) {
+      list.innerHTML = '<div style="padding:14px;color:var(--text-faint);font-size:12px;">(Empty directory)</div>';
+    }
+  }
+
+  function openFolderModal(mode, initialDir) {
+    browserState.mode = mode === "pick-parent" ? "pick-parent" : "open";
+    $("of-title").textContent = browserState.mode === "pick-parent"
+      ? "Select Parent Directory for New Project"
+      : "Open Strada Project or Folder";
+    $("of-open").textContent = browserState.mode === "pick-parent" ? "Select Folder" : "Open Project";
+    renderBrowserRecentStrip();
     $("of-modal").classList.remove("hidden");
+    const startDir = initialDir || state.info.workspace;
+    browseDirectoryModal(startDir);
     setTimeout(() => $("of-path").focus(), 20);
   }
 
@@ -2334,9 +2894,23 @@
       renderIconPreview();
     });
     $("syntax-filter").addEventListener("input", renderSyntaxHelper);
-    $("new-file-btn").addEventListener("click", promptNewFile);
-    $("new-dir-btn").addEventListener("click", promptNewFolder);
+    $("new-file-btn").addEventListener("click", () => promptNewFile());
+    $("new-form-side-btn").addEventListener("click", () => promptNewForm());
+    $("new-dir-btn").addEventListener("click", () => promptNewFolder());
+    $("collapse-tree-btn").addEventListener("click", collapseAllTree);
     $("refresh-tree-btn").addEventListener("click", refreshTree);
+    $("proj-run-btn").addEventListener("click", () => runProject(true));
+    $("proj-init-btn").addEventListener("click", initProjectHere);
+    $("proj-settings-btn").addEventListener("click", openProjectSettings);
+    $("proj-switch-btn").addEventListener("click", () => openFolderModal("open"));
+    $("open-editors-hdr").addEventListener("click", () => {
+      state.openEditorsCollapsed = !state.openEditorsCollapsed;
+      renderOpenEditors();
+    });
+    $("explorer-filter").addEventListener("input", (ev) => {
+      state.treeFilter = ev.target.value || "";
+      renderTree();
+    });
 
     // Settings Page
     $("settings-close-btn").addEventListener("click", closeSettings);
@@ -2398,6 +2972,7 @@
 
     // New Project Modal
     $("np-cancel").addEventListener("click", () => $("np-modal").classList.add("hidden"));
+    $("np-browse").addEventListener("click", () => openFolderModal("pick-parent", $("np-parent").value.trim()));
     $("np-create").addEventListener("click", async () => {
       const parent = $("np-parent").value.trim();
       const name = $("np-name").value.trim();
@@ -2406,22 +2981,46 @@
       const res = await window.project_create(parent, name, tpl);
       $("np-modal").classList.add("hidden");
       if (!res || !res.ok) {
-        alert("Failed to create project: " + (res && res.error ? res.error : "unknown error"));
+        await showAlertDialog("Create Project Failed", (res && res.error) ? res.error : "Unknown error creating project.");
         return;
       }
-      await loadWorkspace(res.path);
+      await loadWorkspace(res.path, { autoOpen: false });
       if (res.form_file) await openFile(res.form_file);
-      if (res.main_file) await openFile(res.main_file);
+      else if (res.main_file) await openFile(res.main_file);
       if (tpl !== "cli") $("engine-select").value = tpl;
       setStatus("Created " + tpl + " project: " + res.name);
     });
 
-    // Open Folder Modal
+    // Interactive Project & Directory Browser Modal
     $("of-cancel").addEventListener("click", () => $("of-modal").classList.add("hidden"));
+    $("of-home-btn").addEventListener("click", () => browseDirectoryModal(browserState.homeDir || ""));
+    $("of-projdir-btn").addEventListener("click", () => {
+      const pdir = (state.settings && state.settings.default_projects_dir) || browserState.homeDir || "";
+      browseDirectoryModal(pdir);
+    });
+    $("of-up-btn").addEventListener("click", () => browseDirectoryModal(browserState.parentDir || "/"));
+    $("of-go-btn").addEventListener("click", () => browseDirectoryModal($("of-path").value.trim()));
+    $("of-path").addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") { ev.preventDefault(); browseDirectoryModal($("of-path").value.trim()); }
+      if (ev.key === "Escape") $("of-modal").classList.add("hidden");
+    });
     $("of-open").addEventListener("click", async () => {
-      const p = $("of-path").value.trim();
+      const p = (browserState.selectedPath || $("of-path").value.trim() || browserState.currentDir).trim();
       $("of-modal").classList.add("hidden");
-      if (p) await loadWorkspace(p);
+      if (!p) return;
+      if (browserState.mode === "pick-parent") {
+        $("np-parent").value = p;
+      } else {
+        await loadWorkspace(p);
+      }
+    });
+
+    // In-App Input / Confirm Dialog Modal
+    $("dlg-cancel").addEventListener("click", () => closeDialogModal(false));
+    $("dlg-ok").addEventListener("click", () => closeDialogModal(true));
+    $("dlg-input").addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") { ev.preventDefault(); closeDialogModal(true); }
+      if (ev.key === "Escape") { ev.preventDefault(); closeDialogModal(false); }
     });
 
     // Command Palette Modal
@@ -2597,10 +3196,8 @@
         } catch (_) {}
       }
       renderDocTopics();
+      if (Array.isArray(init.recent_projects)) state.recentProjects = init.recent_projects;
       await loadWorkspace(init.workspace || ".");
-      // Auto-open starter file if present
-      const preferred = state.tree.find((n) => !n.is_dir && n.name.endsWith(".strada"));
-      if (preferred) await openFile(preferred.path);
     }
     setStatus("Strada Studio Ready");
   }

@@ -1,6 +1,8 @@
 package Workspace;
 version "1.0.0";
 
+use JSON;
+
 func clean_path(str $p) str {
     my str $res = $p;
     while (length($res) > 1 && substr($res, length($res) - 1, 1) eq "/") {
@@ -231,4 +233,109 @@ func search_files(str $root, str $query) scalar {
     my str $clean = Workspace::clean_path($root);
     Workspace::_search_dir($clean, $clean, lc($q), \@matches, 0);
     return { "ok" => 1, "matches" => \@matches };
+}
+
+func list_dir_entries(str $dir) scalar {
+    my str $home = "" . (core::getenv("HOME") // ".");
+    if (length($home) == 0) { $home = "."; }
+    my scalar $hreal = core::realpath($home);
+    if (defined($hreal) && length("" . $hreal) > 0) {
+        $home = "" . $hreal;
+    }
+
+    my str $target = Workspace::clean_path(trim($dir));
+    if (length($target) == 0 || core::is_dir($target) != 1) {
+        $target = $home;
+    }
+    my scalar $treal = core::realpath($target);
+    if (defined($treal) && length("" . $treal) > 0) {
+        $target = "" . $treal;
+    }
+    if (core::is_dir($target) != 1) {
+        return { "ok" => 0, "error" => "Not a directory: " . $target };
+    }
+
+    my str $parent = "" . (core::dirname($target) // "/");
+    if (length($parent) == 0) { $parent = "/"; }
+
+    my scalar $raw = core::readdir($target);
+    my array @dirs = ();
+    my array @files = ();
+    if (defined($raw)) {
+        my array @entries = sort($raw);
+        foreach my str $name (@entries) {
+            if ($name eq "." || $name eq ".." || $name eq ".DS_Store") { next; }
+            my str $full = Workspace::join_path($target, $name);
+            if (core::is_dir($full) == 1) {
+                my int $has_proj = 0;
+                my str $pname = $name;
+                my str $peng = "";
+                my str $pm_path = Workspace::join_path($full, "strada-project.json");
+                if (core::is_file($pm_path) == 1) {
+                    $has_proj = 1;
+                    my scalar $raw_pm = core::slurp($pm_path);
+                    if (defined($raw_pm)) {
+                        my scalar $parsed = JSON::decode("" . $raw_pm);
+                        if (defined($parsed) && ref($parsed) eq "HASH") {
+                            if (exists($parsed, "name") && defined($parsed->{"name"}) && length("" . $parsed->{"name"}) > 0) {
+                                $pname = "" . $parsed->{"name"};
+                            }
+                            if (exists($parsed, "engine") && defined($parsed->{"engine"})) {
+                                $peng = "" . $parsed->{"engine"};
+                            }
+                        }
+                    }
+                }
+                push(@dirs, {
+                    "name"         => $name,
+                    "path"         => $full,
+                    "has_project"  => $has_proj,
+                    "project_name" => $pname,
+                    "engine"       => $peng
+                });
+            } else {
+                push(@files, {
+                    "name" => $name,
+                    "path" => $full,
+                    "ext"  => Workspace::path_ext($name)
+                });
+            }
+        }
+    }
+
+    return {
+        "ok"     => 1,
+        "path"   => $target,
+        "parent" => $parent,
+        "home"   => $home,
+        "dirs"   => \@dirs,
+        "files"  => \@files
+    };
+}
+
+func duplicate_path(str $src_path) scalar {
+    if (core::is_file($src_path) != 1) {
+        return { "ok" => 0, "error" => "Not a regular file: " . $src_path };
+    }
+    my scalar $raw = core::slurp($src_path);
+    if (!defined($raw)) {
+        return { "ok" => 0, "error" => "Failed to read " . $src_path };
+    }
+    my str $dir = "" . (core::dirname($src_path) // ".");
+    my str $base = "" . (core::basename($src_path) // "copy");
+    my int $dot = rindex($base, ".");
+    my str $stem = $dot > 0 ? substr($base, 0, $dot) : $base;
+    my str $ext = $dot > 0 ? substr($base, $dot, length($base) - $dot) : "";
+
+    my str $dst = Workspace::join_path($dir, $stem . "_copy" . $ext);
+    my int $n = 2;
+    while (core::is_file($dst) == 1 || core::is_dir($dst) == 1) {
+        $dst = Workspace::join_path($dir, $stem . "_copy" . $n . $ext);
+        $n = $n + 1;
+    }
+    core::spew($dst, "" . $raw);
+    if (core::is_file($dst) != 1) {
+        return { "ok" => 0, "error" => "Failed to write duplicate: " . $dst };
+    }
+    return { "ok" => 1, "path" => $dst, "name" => core::basename($dst) };
 }

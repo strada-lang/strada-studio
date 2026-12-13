@@ -17,7 +17,7 @@
           <div class="brand-mark">S</div>
           <span>Strada Studio</span>
         </div>
-        <button id="open-ws-btn" class="tb-btn" title="Open Workspace Folder">Open Folder</button>
+        <button id="open-ws-btn" class="tb-btn" title="Open Project or Folder">Open Project</button>
         <button id="new-proj-btn" class="tb-btn" title="Create New Strada Project">New Project</button>
         <button id="new-form-btn" class="tb-btn" title="Create Visual UI Form">◈ Form Designer</button>
       </div>
@@ -69,13 +69,39 @@
           <span id="sidebar-title">Explorer</span>
           <div class="sidebar-actions">
             <button id="new-file-btn" class="icon-btn" title="New File">+📄</button>
+            <button id="new-form-side-btn" class="icon-btn" title="New Form">+◈</button>
             <button id="new-dir-btn" class="icon-btn" title="New Folder">+📁</button>
+            <button id="collapse-tree-btn" class="icon-btn" title="Collapse All">⊟</button>
             <button id="refresh-tree-btn" class="icon-btn" title="Refresh">↻</button>
           </div>
         </div>
 
         <div id="side-explorer" class="sidebar-body">
-          <div id="ws-name" style="padding:6px 10px;font-size:11.5px;font-weight:700;color:var(--teal);border-bottom:1px solid var(--border);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Workspace</div>
+          <div id="proj-card" class="proj-card">
+            <div class="proj-card-top">
+              <span id="ws-name" class="proj-card-name">Workspace</span>
+              <span id="proj-engine-badge" class="proj-eng-pill">folder</span>
+            </div>
+            <div id="proj-entry-label" class="proj-card-sub">No strada-project.json</div>
+            <div class="proj-card-btns">
+              <button id="proj-run-btn" class="tb-btn run" type="button" style="padding:2px 8px;font-size:11px;" title="Run Project Entry File">▶ Run Project</button>
+              <button id="proj-init-btn" class="tb-btn hidden" type="button" style="padding:2px 8px;font-size:11px;" title="Create strada-project.json in this folder">+ Init Project</button>
+              <button id="proj-settings-btn" class="tb-btn" type="button" style="padding:2px 7px;font-size:11px;" title="Project Settings &amp; Icon">⚙</button>
+              <button id="proj-switch-btn" class="tb-btn" type="button" style="padding:2px 7px;font-size:11px;" title="Switch Project / Browse">⇄</button>
+            </div>
+          </div>
+
+          <div id="open-editors-sec" class="explorer-sec hidden">
+            <div id="open-editors-hdr" class="explorer-sec-hdr">
+              <span>▾ OPEN EDITORS</span>
+              <span id="open-editors-count" class="panel-count">0</span>
+            </div>
+            <div id="open-editors-list"></div>
+          </div>
+
+          <div class="explorer-filter-row">
+            <input id="explorer-filter" type="text" placeholder="Filter files..." />
+          </div>
           <div id="tree-container"></div>
         </div>
 
@@ -133,8 +159,9 @@
             <div style="display:flex;gap:10px;flex-wrap:wrap;justify-content:center;">
               <button id="empty-new-proj" class="tb-btn primary">New App Project</button>
               <button id="empty-new-form" class="tb-btn">◈ Open Form Designer</button>
-              <button id="empty-open-ws" class="tb-btn">Open Workspace Folder</button>
+              <button id="empty-open-ws" class="tb-btn">Open Project / Folder</button>
             </div>
+            <div id="welcome-recent" class="welcome-recent hidden"></div>
           </div>
 
           <!-- Code Editor Stage -->
@@ -374,7 +401,10 @@
       </div>
       <div class="prop-row">
         <label>Parent Directory</label>
-        <input id="np-parent" type="text" />
+        <div style="display:flex;gap:6px;">
+          <input id="np-parent" type="text" style="flex:1;" />
+          <button id="np-browse" class="tb-btn" type="button">Browse...</button>
+        </div>
       </div>
       <div class="prop-row">
         <label>UI Engine / Template</label>
@@ -393,17 +423,39 @@
     </div>
   </div>
 
-  <!-- Open Folder Modal -->
+  <!-- Interactive Project & Directory Browser Modal -->
   <div id="of-modal" class="modal-bg hidden">
-    <div class="modal">
-      <h3>Open Workspace Folder</h3>
-      <div class="prop-row">
-        <label>Folder Path</label>
-        <input id="of-path" type="text" placeholder="/path/to/project" />
+    <div class="modal" style="width:620px;max-height:84vh;">
+      <h3 id="of-title">Open Project or Folder</h3>
+      <div id="of-recent-wrap" class="hidden">
+        <div class="browser-sec-label">Recent Strada Projects</div>
+        <div id="of-recent-list" class="recent-strip"></div>
       </div>
+      <div class="browser-nav">
+        <button id="of-home-btn" class="tb-btn" type="button" title="Home Directory">🏠</button>
+        <button id="of-projdir-btn" class="tb-btn" type="button" title="Projects Directory">📁 Projects</button>
+        <button id="of-up-btn" class="tb-btn" type="button" title="Parent Folder">↑ Up</button>
+        <input id="of-path" type="text" placeholder="/path/to/project" style="flex:1;padding:5px 8px;border-radius:5px;border:1px solid var(--border);background:var(--bg);font-family:var(--font-mono);font-size:12px;outline:none;" />
+        <button id="of-go-btn" class="tb-btn" type="button">Go</button>
+      </div>
+      <div id="of-dir-list" class="dir-browser-list"></div>
       <div class="modal-actions">
+        <span id="of-selected-lbl" style="margin-right:auto;font-family:var(--font-mono);font-size:11px;color:var(--text-dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"></span>
         <button id="of-cancel" class="tb-btn" type="button">Cancel</button>
-        <button id="of-open" class="tb-btn primary" type="button">Open</button>
+        <button id="of-open" class="tb-btn primary" type="button">Open Project</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- In-App Input / Confirm Dialog Modal (replaces WKWebView prompt/confirm/alert) -->
+  <div id="dialog-modal" class="modal-bg hidden">
+    <div class="modal" style="width:420px;">
+      <h3 id="dlg-title">Input</h3>
+      <div id="dlg-msg" style="font-size:12.5px;color:var(--text-dim);line-height:1.45;"></div>
+      <input id="dlg-input" type="text" style="padding:7px 10px;border-radius:6px;border:1px solid var(--border);background:var(--bg);font-family:var(--font-mono);font-size:12.5px;outline:none;" />
+      <div class="modal-actions">
+        <button id="dlg-cancel" class="tb-btn" type="button">Cancel</button>
+        <button id="dlg-ok" class="tb-btn primary" type="button">OK</button>
       </div>
     </div>
   </div>

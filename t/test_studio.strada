@@ -247,7 +247,9 @@ func main(int $argc, array @argv) int {
         my str $tpl = $tpls[$i];
         my str $pname = "proj_" . $tpl;
         my scalar $pr = ProjectGen::create_project($tmp_ws, $pname, $tpl, $ui_dir);
-        ok($pr->{"ok"} == 1, "ProjectGen creates " . $tpl . " project");
+        ok($pr->{"ok"} == 1 && core::is_file($pr->{"project_file"}) == 1, "ProjectGen creates " . $tpl . " project with strada-project.json");
+        my scalar $pmeta = ProjectMeta::load($pr->{"path"});
+        ok($pmeta->{"engine"} eq $tpl && length($pmeta->{"main_file"}) > 0, "ProjectGen " . $tpl . " writes matching engine and main_file");
         my scalar $mread = Workspace::read_file($pr->{"main_file"});
         my scalar $mchk = Compiler::check_code($pr->{"main_file"}, $mread->{"content"}, $ui_dir);
         if ($mchk->{"ok"} != 1) {
@@ -275,6 +277,34 @@ func main(int $argc, array @argv) int {
     if ($spid > 0) {
         core::system("kill -TERM " . $spid . " >/dev/null 2>&1");
     }
+
+    /* 10. Directory Browser, Duplicate File & Recent Projects Persistence */
+    my scalar $browsed = Workspace::list_dir_entries($tmp_ws);
+    ok($browsed->{"ok"} == 1 && size($browsed->{"dirs"}) >= 5, "Workspace::list_dir_entries lists project subdirectories");
+    my int $found_proj = 0;
+    my scalar $bdirs = $browsed->{"dirs"};
+    for (my int $bi = 0; $bi < size($bdirs); $bi = $bi + 1) {
+        if ("" . $bdirs->[$bi]->{"name"} eq "proj_libui" && int($bdirs->[$bi]->{"has_project"}) == 1 && "" . $bdirs->[$bi]->{"engine"} eq "libui") {
+            $found_proj = 1;
+            last;
+        }
+    }
+    ok($found_proj == 1, "Workspace::list_dir_entries flags Strada projects with engine");
+
+    my str $dup_src = $tmp_ws . "/sample_orig.strada";
+    Workspace::write_file($dup_src, "func orig() int { return 42; }\n");
+    my scalar $dupres = Workspace::duplicate_path($dup_src);
+    my scalar $dup_read = Workspace::read_file($dupres->{"path"});
+    ok($dupres->{"ok"} == 1 && $dupres->{"name"} eq "sample_orig_copy.strada" && index($dup_read->{"content"}, "42") >= 0, "Workspace::duplicate_path copies file with suffix");
+
+    my str $rec_path = $tmp_ws . "/recent.json";
+    Settings::record_recent_to($rec_path, $tmp_ws . "/proj_cli", "proj_cli", "cli", "main.strada", 1);
+    Settings::record_recent_to($rec_path, $tmp_ws . "/proj_libui", "proj_libui", "libui", "MainForm.strada", 1);
+    Settings::record_recent_to($rec_path, $tmp_ws . "/proj_cli", "proj_cli", "cli", "main.strada", 1);
+    my scalar $rlist = Settings::load_recent_from($rec_path);
+    ok(size($rlist) == 2 && "" . $rlist->[0]->{"name"} eq "proj_cli", "Settings::record_recent_to deduplicates and orders MRU");
+    my scalar $after_rm = Settings::remove_recent_from($rec_path, $tmp_ws . "/proj_cli");
+    ok(size($after_rm) == 1 && "" . $after_rm->[0]->{"name"} eq "proj_libui", "Settings::remove_recent_from removes entry cleanly");
 
     core::system("rm -rf " . Compiler::shell_quote($tmp_ws));
     say("1.." . $g_tests);
