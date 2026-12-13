@@ -109,6 +109,8 @@ func completions() scalar {
     push(@c, Analyzer::_entry("libui::window_set_margined", "ui", "libui::window_set_margined(int $win, int $margined) void", "Enable OS-standard outer padding inside a window.", "libui::window_set_margined("));
     push(@c, Analyzer::_entry("libui::window_set_child", "ui", "libui::window_set_child(int $win, int $child) void", "Attach the root container/widget to a window.", "libui::window_set_child("));
     push(@c, Analyzer::_entry("libui::window_on_closing", "ui", "libui::window_on_closing(int $win, scalar $cb) void", "Register close callback; return 1 to allow closing.", "libui::window_on_closing("));
+    push(@c, Analyzer::_entry("libui::window_set_fullscreen", "ui", "libui::window_set_fullscreen(int $win, int $fs) void", "Enter (1) or exit (0) native fullscreen mode.", "libui::window_set_fullscreen("));
+    push(@c, Analyzer::_entry("libui::window_fullscreen", "ui", "libui::window_fullscreen(int $win) int", "Return 1 if the window is currently fullscreen.", "libui::window_fullscreen("));
     push(@c, Analyzer::_entry("libui::new_vertical_box", "ui", "libui::new_vertical_box() int", "Create a vertical layout container.", "libui::new_vertical_box()"));
     push(@c, Analyzer::_entry("libui::new_horizontal_box", "ui", "libui::new_horizontal_box() int", "Create a horizontal layout container.", "libui::new_horizontal_box()"));
     push(@c, Analyzer::_entry("libui::box_append", "ui", "libui::box_append(int $box, int $child, int $stretchy) void", "Append a child control to a box (stretchy=1 expands).", "libui::box_append("));
@@ -170,6 +172,9 @@ func completions() scalar {
     push(@c, Analyzer::_entry("gtk4::window_set_default_size", "ui", "gtk4::window_set_default_size(int $win, int $w, int $h) void", "Set default window width and height.", "gtk4::window_set_default_size("));
     push(@c, Analyzer::_entry("gtk4::window_set_child", "ui", "gtk4::window_set_child(int $win, int $child) void", "Set the root widget inside a window.", "gtk4::window_set_child("));
     push(@c, Analyzer::_entry("gtk4::window_present", "ui", "gtk4::window_present(int $win) void", "Show and focus the window.", "gtk4::window_present("));
+    push(@c, Analyzer::_entry("gtk4::window_fullscreen", "ui", "gtk4::window_fullscreen(int $win) void", "Enter native fullscreen mode on a GTK4 window.", "gtk4::window_fullscreen("));
+    push(@c, Analyzer::_entry("gtk4::window_unfullscreen", "ui", "gtk4::window_unfullscreen(int $win) void", "Exit fullscreen mode on a GTK4 window.", "gtk4::window_unfullscreen("));
+    push(@c, Analyzer::_entry("gtk4::window_is_fullscreen", "ui", "gtk4::window_is_fullscreen(int $win) int", "Return 1 if a GTK4 window is fullscreen.", "gtk4::window_is_fullscreen("));
     push(@c, Analyzer::_entry("gtk4::box_new", "ui", "gtk4::box_new(int $orientation, int $spacing) int", "Create a GtkBox layout container.", "gtk4::box_new(gtk4::ORIENTATION_VERTICAL(), 12)"));
     push(@c, Analyzer::_entry("gtk4::box_append", "ui", "gtk4::box_append(int $box, int $child) void", "Append a child widget to a GtkBox.", "gtk4::box_append("));
     push(@c, Analyzer::_entry("gtk4::label_new", "ui", "gtk4::label_new(str $text) int", "Create a GtkLabel.", "gtk4::label_new("));
@@ -268,6 +273,8 @@ func completions() scalar {
     push(@c, Analyzer::_entry("StradaGUI::save_file_dialog", "ui", "StradaGUI::save_file_dialog(int $win, scalar $cb) void", "Open native save-file dialog invoking $cb($path).", "StradaGUI::save_file_dialog("));
     push(@c, Analyzer::_entry("StradaGUI::alert", "ui", "StradaGUI::alert(int $win, str $title, str $msg) void", "Display a native alert dialog.", "StradaGUI::alert("));
     push(@c, Analyzer::_entry("StradaGUI::quit", "ui", "StradaGUI::quit() void", "Exit the StradaGUI event loop cleanly.", "StradaGUI::quit();"));
+    push(@c, Analyzer::_entry("StradaGUI::window_set_fullscreen", "ui", "StradaGUI::window_set_fullscreen(int $win, int $fs) void", "Enter (1) or exit (0) native fullscreen mode on a StradaGUI window.", "StradaGUI::window_set_fullscreen("));
+    push(@c, Analyzer::_entry("StradaGUI::window_is_fullscreen", "ui", "StradaGUI::window_is_fullscreen(int $win) int", "Return 1 if a StradaGUI window is fullscreen.", "StradaGUI::window_is_fullscreen("));
 
     # FormContext ($ctx->...) OOP methods for form event handlers
     push(@c, Analyzer::_entry("FormContext::get_text", "method", "FormContext::get_text(str $id) str", "Read text from a label, button, entry, search, or textarea by widget ID.", "get_text("));
@@ -290,6 +297,7 @@ func completions() scalar {
     push(@c, Analyzer::_entry("FormContext::mouse_x", "method", "FormContext::mouse_x() num", "Return X coordinate of the latest right-click/hover mouse event.", "mouse_x()"));
     push(@c, Analyzer::_entry("FormContext::mouse_y", "method", "FormContext::mouse_y() num", "Return Y coordinate of the latest right-click/hover mouse event.", "mouse_y()"));
     push(@c, Analyzer::_entry("FormContext::close", "method", "FormContext::close() void", "Close the form window cleanly.", "close()"));
+    push(@c, Analyzer::_entry("FormContext::set_fullscreen", "method", "FormContext::set_fullscreen(int $fs) void", "Enter (1) or exit (0) native fullscreen mode cleanly.", "set_fullscreen("));
     push(@c, Analyzer::_entry("FormContext::state_get", "method", "FormContext::state_get(str $key) scalar", "Read a persistent value from the form shared %state hash.", "state_get("));
     push(@c, Analyzer::_entry("FormContext::state_set", "method", "FormContext::state_set(str $key, scalar $val) void", "Store a persistent value into the form shared %state hash.", "state_set("));
     push(@c, Analyzer::_entry("FormContext::widget", "method", "FormContext::widget() str", "Return the widget ID that triggered this handler event.", "widget()"));
@@ -304,6 +312,8 @@ func completions() scalar {
     push(@c, Analyzer::_entry("WebView::set_menu", "ui", "WebView::set_menu(int $w, str $app_name, scalar $menus, scalar $cb) void", "Install native macOS Cocoa menu bar (File/Edit/...) with Strada action callback.", "WebView::set_menu("));
     push(@c, Analyzer::_entry("WebView::set_icon", "ui", "WebView::set_icon(int $w, str $icon_path) int", "Set the application icon image (Dock / app switcher) on macOS.", "WebView::set_icon("));
     push(@c, Analyzer::_entry("WebView::activate", "ui", "WebView::activate(int $w) void", "Promote and activate the macOS WebView window & menu bar.", "WebView::activate("));
+    push(@c, Analyzer::_entry("WebView::set_fullscreen", "ui", "WebView::set_fullscreen(int $w, int $fs) void", "Enter (1) or exit (0) native fullscreen mode on the WebView window.", "WebView::set_fullscreen("));
+    push(@c, Analyzer::_entry("WebView::is_fullscreen", "ui", "WebView::is_fullscreen(int $w) int", "Return 1 if the WebView window is currently fullscreen.", "WebView::is_fullscreen("));
     push(@c, Analyzer::_entry("WebView::bind_sync", "ui", "WebView::bind_sync(int $w, str $name, scalar $cb) int", "Expose a Strada closure to JS returning JSON: func (str $req) str { ... }", "WebView::bind_sync("));
     push(@c, Analyzer::_entry("WebView::eval", "ui", "WebView::eval(int $w, str $js) int", "Evaluate JavaScript inside the WebView.", "WebView::eval("));
     push(@c, Analyzer::_entry("WebView::run", "ui", "WebView::run(int $w) int", "Run the native WebView event loop.", "WebView::run("));

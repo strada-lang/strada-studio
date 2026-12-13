@@ -1133,18 +1133,19 @@
 
       const tb = document.createElement("div");
       tb.className = "preview-titlebar";
+      const fsTag = this.form.fullscreen ? " ⛶" : "";
       if (eng === "libui" || eng === "webview" || eng === "stradagui") {
         tb.innerHTML = '<div class="mac-dots"><i></i><i></i><i></i></div><span>' +
           global.StradaLang.escHtml(this.form.title || "Strada App") +
-          '</span><span style="font-size:10px;color:var(--text-faint);">' + eng + "</span>";
+          '</span><span style="font-size:10px;color:var(--text-faint);">' + eng + fsTag + "</span>";
       } else if (eng === "gtk4" || eng === "stradagui-gtk4") {
-        tb.innerHTML = '<span style="font-size:10px;color:var(--teal);">' + (eng === "stradagui-gtk4" ? "StradaGUI (GTK 4)" : "GTK 4") + '</span><span>' +
+        tb.innerHTML = '<span style="font-size:10px;color:var(--teal);">' + (eng === "stradagui-gtk4" ? "StradaGUI (GTK 4)" : "GTK 4") + fsTag + '</span><span>' +
           global.StradaLang.escHtml(this.form.title || "Strada App") +
           '</span><span style="font-size:11px;color:var(--text-dim);">✕</span>';
       } else {
         tb.innerHTML = '<span style="font-size:11px;color:var(--teal);">9:41</span><span>' +
           global.StradaLang.escHtml(this.form.title || "Mobile App") +
-          '</span><span style="font-size:10px;color:var(--text-faint);">iOS/Android</span>';
+          '</span><span style="font-size:10px;color:var(--text-faint);">iOS/Android' + fsTag + "</span>";
       }
       frame.appendChild(tb);
 
@@ -1456,6 +1457,7 @@
         '<div class="prop-row"><label>Height</label><input id="fp-h" type="number" value="' + (this.form.height || 440) + '"></div>' +
         "</div>" +
         '<div class="prop-row"><label>Padding / Spacing</label><input id="fp-pad" type="number" value="' + (this.form.padding ?? 16) + '"></div>' +
+        '<div class="prop-row"><label><input id="fp-fullscreen" type="checkbox"' + (this.form.fullscreen ? " checked" : "") + "> Start Fullscreen</label></div>" +
         '<div style="border-top:1px solid var(--border);margin-top:4px;padding-top:6px;">' +
         '<div style="font-size:10.5px;font-weight:700;color:var(--accent);text-transform:uppercase;margin-bottom:4px;">Right-Click &amp; Context Menu</div>' +
         '<div class="prop-row"><label><input id="fp-no-ctx" type="checkbox"' + (this.form.disableDefaultContextMenu ? " checked" : "") + "> Suppress default OS/browser right-click menu</label></div>" +
@@ -1698,6 +1700,8 @@
       bind("fp-w", (e) => { this.form.width = parseInt(e.target.value, 10) || 400; this._changed(); });
       bind("fp-h", (e) => { this.form.height = parseInt(e.target.value, 10) || 300; this._changed(); });
       bind("fp-pad", (e) => { this.form.padding = parseInt(e.target.value, 10) || 0; this._changed(); });
+      const fpFs = document.getElementById("fp-fullscreen");
+      if (fpFs) fpFs.addEventListener("change", (e) => { this.form.fullscreen = e.target.checked ? 1 : 0; this._changed(); });
       const fpNoCtx = document.getElementById("fp-no-ctx");
       if (fpNoCtx) fpNoCtx.addEventListener("change", (e) => { this.form.disableDefaultContextMenu = e.target.checked ? 1 : 0; this._changed(); });
       const fpRcJump = document.getElementById("fp-ev-rclick-jump");

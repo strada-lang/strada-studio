@@ -1252,6 +1252,42 @@ func main(int $argc, array @argv) int {
        $sync_chk->{"ok"} == 1,
        "FormHandlers::sync_form_files auto-creates missing template/submenu stubs & passes strada --check");
 
+    # Fullscreen flag & FormContext::set_fullscreen parity across all 6 engines
+    my str $fs_dir = $tmp_ws . "/fs_proj";
+    core::mkdir($fs_dir, 493);
+    my scalar $fs_form = {
+        "name" => "FullscreenApp",
+        "title" => "Fullscreen App",
+        "engine" => "libui",
+        "width" => 800,
+        "height" => 600,
+        "fullscreen" => 1,
+        "widgets" => [
+            { "id" => "btn_toggle_fs", "type" => "button", "text" => "Toggle Fullscreen", "events" => { "onClick" => "on_btn_toggle_fs" } }
+        ]
+    };
+    my str $fs_hsrc = "package FullscreenAppHandlers;\nversion \"1.0.0\";\n\nfunc on_btn_toggle_fs(scalar \$ctx) void {\n    \$ctx->set_fullscreen(1);\n}\n";
+    Workspace::write_file($fs_dir . "/FullscreenAppHandlers.strada", $fs_hsrc);
+    my array @fs_engines = ("libui", "gtk4", "stradagui", "stradagui-gtk4", "webview", "mobile");
+    for (my int $ei = 0; $ei < size(@fs_engines); $ei = $ei + 1) {
+        my str $feng = $fs_engines[$ei];
+        my str $fgen = FormCodeGen::generate($fs_form, $feng, $ui_dir);
+        my str $ffile = $fs_dir . "/FullscreenApp_" . FormCodeGen::sanitize_ident($feng, "eng") . ".strada";
+        Workspace::write_file($ffile, $fgen);
+        my scalar $fchk = Compiler::check_code($ffile, $fgen, $ui_dir);
+        my int $has_init_fs = ($feng eq "mobile")
+            ? (index($fgen, "set_fullscreen") >= 0)
+            : (index($fgen, "fullscreen(") >= 0 && index($fgen, "set_fullscreen") >= 0);
+        ok($fchk->{"ok"} == 1 && $has_init_fs,
+           "Fullscreen startup & set_fullscreen (" . $feng . ") passes strada --check");
+    }
+    ok(Analyzer::hover_info("FormContext::set_fullscreen")->{"found"} == 1 &&
+       Analyzer::hover_info("libui::window_set_fullscreen")->{"found"} == 1 &&
+       Analyzer::hover_info("gtk4::window_fullscreen")->{"found"} == 1 &&
+       Analyzer::hover_info("StradaGUI::window_set_fullscreen")->{"found"} == 1 &&
+       Analyzer::hover_info("WebView::set_fullscreen")->{"found"} == 1,
+       "Analyzer::hover_info indexes fullscreen APIs across all toolkits");
+
     core::system("rm -rf " . Compiler::shell_quote($tmp_ws));
     say("1.." . $g_tests);
     if ($g_fails > 0) {
