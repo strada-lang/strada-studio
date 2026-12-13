@@ -335,11 +335,13 @@ func detect_engine(str $file_path, str $content) str {
     }
     if ($content =~ /use\s+MobileBridge\b/) { return "mobile"; }
     if ($content =~ /use\s+WebView\b/) { return "webview"; }
+    if ($content =~ /use\s+raylib\b/) { return "raylib"; }
     if ($content =~ /use\s+gtk4\b/) { return "gtk4"; }
     if ($content =~ /use\s+libui\b/) { return "libui"; }
     if (index($file_path, "/stradagui/") >= 0) { return "stradagui"; }
     if (index($file_path, "/mobile/") >= 0) { return "mobile"; }
     if (index($file_path, "/webview/") >= 0) { return "webview"; }
+    if (index($file_path, "/raylib/") >= 0) { return "raylib"; }
     if (index($file_path, "/gtk4/") >= 0) { return "gtk4"; }
     if (index($file_path, "/libui/") >= 0) { return "libui"; }
     return "cli";
@@ -384,6 +386,10 @@ func check_code(str $file_path, str $content, str $strada_ui_dir) scalar {
         }
         if ($content =~ /use\s+MobileBridge\b/ && !($content =~ /use\s+lib\s+["'][^"']*mobile/)) {
             $prefix = $prefix . "use lib \"" . $strada_ui_dir . "/mobile/strada\";\n";
+            $line_offset = $line_offset + 1;
+        }
+        if ($content =~ /use\s+raylib\b/ && !($content =~ /use\s+lib\s+["'][^"']*raylib/)) {
+            $prefix = $prefix . "use lib \"" . $strada_ui_dir . "/raylib\";\n";
             $line_offset = $line_offset + 1;
         }
         if ($line_offset > 0) {
@@ -673,6 +679,13 @@ func prepare_build_cfg(str $file_path, str $engine_in, str $strada_ui_dir, str $
         $cmd = "cd " . Compiler::shell_quote($dir) . " && " . $strada .
                " " . $cflags . $extra_inc . " $(pkg-config --cflags gtk4) " . $qfile . " -o " . $qbin .
                " $(pkg-config --libs gtk4 | sed -E 's/-framework[[:space:]]+([^[:space:]]+)/-Wl,-framework,\\1/g')" .
+               (length($extra_ld) > 0 ? (" " . $extra_ld) : "") . " </dev/null 2>&1";
+    } elsif ($engine eq "raylib") {
+        my str $rl_inc = (length($strada_ui_dir) > 0 && !($extra_inc =~ /\/raylib/))
+                         ? (" -L " . Compiler::shell_quote($strada_ui_dir . "/raylib")) : "";
+        $cmd = "cd " . Compiler::shell_quote($dir) . " && " . $strada .
+               " " . $cflags . $rl_inc . $extra_inc . " $(pkg-config --cflags raylib) " . $qfile . " -o " . $qbin .
+               " $(pkg-config --libs raylib | sed -E 's/-framework[[:space:]]+([^[:space:]]+)/-Wl,-framework,\\1/g')" .
                (length($extra_ld) > 0 ? (" " . $extra_ld) : "") . " </dev/null 2>&1";
     } elsif ($engine eq "webview") {
         my str $inc = Compiler::shell_quote($strada_ui_dir . "/webview/vendor/webview/core/include");

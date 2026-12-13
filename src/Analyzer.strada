@@ -353,6 +353,29 @@ func completions() scalar {
     push(@c, Analyzer::_entry("MobileBridge::register", "ui", "MobileBridge::register(str $name, scalar $cb) void", "Register a mobile JSON-RPC handler for iOS & Android.", "MobileBridge::register("));
     push(@c, Analyzer::_entry("MobileBridge::set_html", "ui", "MobileBridge::set_html(str $html) void", "Set the HTML UI loaded by WKWebView (iOS) and WebView (Android).", "MobileBridge::set_html("));
 
+    # raylib 2D/3D Game Engine
+    push(@c, Analyzer::_entry("raylib::init_window", "ui", "raylib::init_window(int $w, int $h, str $title) void", "Initialize a hardware-accelerated raylib window.", "raylib::init_window(800, 600, \"My Game\");"));
+    push(@c, Analyzer::_entry("raylib::close_window", "ui", "raylib::close_window() void", "Close raylib window and free loaded textures.", "raylib::close_window();"));
+    push(@c, Analyzer::_entry("raylib::window_should_close", "ui", "raylib::window_should_close() int", "Return 1 when user pressed Escape or clicked close.", "raylib::window_should_close()"));
+    push(@c, Analyzer::_entry("raylib::set_target_fps", "ui", "raylib::set_target_fps(int $fps) void", "Set target frame rate (e.g. 60).", "raylib::set_target_fps(60);"));
+    push(@c, Analyzer::_entry("raylib::get_frame_time", "ui", "raylib::get_frame_time() num", "Return elapsed delta time in seconds for the last frame.", "raylib::get_frame_time()"));
+    push(@c, Analyzer::_entry("raylib::begin_drawing", "ui", "raylib::begin_drawing() void", "Begin rendering a frame.", "raylib::begin_drawing();"));
+    push(@c, Analyzer::_entry("raylib::end_drawing", "ui", "raylib::end_drawing() void", "Finish rendering and swap buffers.", "raylib::end_drawing();"));
+    push(@c, Analyzer::_entry("raylib::clear_background", "ui", "raylib::clear_background(int $r, int $g, int $b, int $a) void", "Clear frame background with RGBA color.", "raylib::clear_background(15, 23, 42, 255);"));
+    push(@c, Analyzer::_entry("raylib::draw_rectangle", "ui", "raylib::draw_rectangle(int $x, int $y, int $w, int $h, int $r, int $g, int $b, int $a) void", "Draw a filled 2D rectangle.", "raylib::draw_rectangle("));
+    push(@c, Analyzer::_entry("raylib::draw_circle", "ui", "raylib::draw_circle(int $cx, int $cy, num $radius, int $r, int $g, int $b, int $a) void", "Draw a filled 2D circle.", "raylib::draw_circle("));
+    push(@c, Analyzer::_entry("raylib::draw_text", "ui", "raylib::draw_text(str $text, int $x, int $y, int $size, int $r, int $g, int $b, int $a) void", "Draw 2D text at ($x, $y).", "raylib::draw_text("));
+    push(@c, Analyzer::_entry("raylib::begin_mode_3d", "ui", "raylib::begin_mode_3d(num $px, num $py, num $pz, num $tx, num $ty, num $tz, num $fovy) void", "Begin 3D perspective camera mode.", "raylib::begin_mode_3d(4.0, 4.0, 4.0, 0.0, 0.0, 0.0, 45.0);"));
+    push(@c, Analyzer::_entry("raylib::end_mode_3d", "ui", "raylib::end_mode_3d() void", "End 3D camera mode.", "raylib::end_mode_3d();"));
+    push(@c, Analyzer::_entry("raylib::draw_cube", "ui", "raylib::draw_cube(num $x, num $y, num $z, num $w, num $h, num $len, int $r, int $g, int $b, int $a) void", "Draw a 3D cube.", "raylib::draw_cube("));
+    push(@c, Analyzer::_entry("raylib::draw_grid", "ui", "raylib::draw_grid(int $slices, num $spacing) void", "Draw a 3D reference grid centered at the origin.", "raylib::draw_grid(12, 1.0);"));
+    push(@c, Analyzer::_entry("raylib::is_key_down", "ui", "raylib::is_key_down(int $key) int", "Return 1 while key is held down.", "raylib::is_key_down(raylib::KEY_SPACE())"));
+    push(@c, Analyzer::_entry("raylib::is_key_pressed", "ui", "raylib::is_key_pressed(int $key) int", "Return 1 on the frame key was pressed.", "raylib::is_key_pressed("));
+    push(@c, Analyzer::_entry("raylib::gen_beep_sound", "ui", "raylib::gen_beep_sound(num $freq, num $seconds, num $vol) int", "Synthesize an in-memory retro synth Sound handle.", "raylib::gen_beep_sound(440.0, 0.1, 0.3)"));
+    push(@c, Analyzer::_entry("raylib::play_sound", "ui", "raylib::play_sound(int $sound) void", "Play a loaded or synthesized Sound handle.", "raylib::play_sound("));
+    push(@c, Analyzer::_entry("raylib::toggle_fullscreen", "ui", "raylib::toggle_fullscreen() void", "Toggle fullscreen window mode.", "raylib::toggle_fullscreen();"));
+    push(@c, Analyzer::_entry("raylib::check_collision_circle_rec", "ui", "raylib::check_collision_circle_rec(num $cx, num $cy, num $cr, num $rx, num $ry, num $rw, num $rh) int", "Return 1 if a circle overlaps a rectangle.", "raylib::check_collision_circle_rec("));
+
     return \@c;
 }
 

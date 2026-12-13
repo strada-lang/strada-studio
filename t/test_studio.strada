@@ -1328,6 +1328,18 @@ func main(int $argc, array @argv) int {
        Analyzer::hover_info("StradaGUI::new_browser")->{"found"} == 1,
        "Analyzer::hover_info indexes embedded browser APIs across all toolkits");
 
+    # raylib game engine detection, Compiler::check_code & Analyzer hover
+    my str $rl_src = "use raylib;\nfunc main() int {\n    raylib::set_target_fps(60);\n    raylib::init_window(640, 480, \"Game\");\n    raylib::begin_drawing();\n    raylib::clear_background(0, 0, 0, 255);\n    raylib::draw_circle(320, 240, 20.0, 45, 212, 191, 255);\n    raylib::end_drawing();\n    raylib::close_window();\n    return 0;\n}\n";
+    my str $rl_file = $tmp_ws . "/game_demo.strada";
+    Workspace::write_file($rl_file, $rl_src);
+    my scalar $rl_chk = Compiler::check_code($rl_file, $rl_src, $ui_dir);
+    ok(Compiler::detect_engine($rl_file, $rl_src) eq "raylib" &&
+       $rl_chk->{"ok"} == 1 &&
+       Analyzer::hover_info("raylib::init_window")->{"found"} == 1 &&
+       Analyzer::hover_info("raylib::begin_mode_3d")->{"found"} == 1 &&
+       Analyzer::hover_info("raylib::gen_beep_sound")->{"found"} == 1,
+       "Compiler detects & checks raylib programs and Analyzer indexes raylib game APIs");
+
     core::system("rm -rf " . Compiler::shell_quote($tmp_ws));
     say("1.." . $g_tests);
     if ($g_fails > 0) {
