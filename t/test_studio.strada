@@ -12,6 +12,7 @@ use FormHandlers;
 use Git;
 use TestRunner;
 use Debugger;
+use Terminal;
 
 my int $g_tests = 0;
 my int $g_fails = 0;
@@ -497,7 +498,107 @@ func main(int $argc, array @argv) int {
     Debugger::set_launch_args("--check");
     my scalar $cdbg = Debugger::start($cond_src, "cli", $ui_dir, [{ "file" => "cond_dbg.strada", "line" => 4, "condition" => "i > 2" }]);
     ok($cdbg->{"ok"} == 1 && int($cdbg->{"active"}) == 1, "Debugger::start accepts conditional breakpoints & launch_args");
+    my scalar $dregs = Debugger::registers();
+    my scalar $ddis = Debugger::disassemble();
+    my scalar $dfrm = Debugger::select_frame(0);
+    ok($dregs->{"ok"} == 1 && length($dregs->{"output"}) > 0, "Debugger::registers reads CPU registers");
+    ok($ddis->{"ok"} == 1 && length($ddis->{"output"}) > 0, "Debugger::disassemble dumps active frame instructions");
+    ok($dfrm->{"ok"} == 1 && int($dfrm->{"selected_frame"}) == 0, "Debugger::select_frame switches stack frame");
+    my scalar $drtc = Debugger::run_to_cursor($cond_src, 5);
+    ok($drtc->{"ok"} == 1, "Debugger::run_to_cursor executes one-shot breakpoint");
     Debugger::stop();
+
+    /* 18. Deep VS Completeness II: Symbols, Call Hierarchy, Adv Search, Mtime, Workspace Check, Doctor, Git Pro, PTY, Test Stub, Nested Tabs */
+    my str $vs2_dir = $tmp_ws . "/vs2_ws";
+    Workspace::create_dir($vs2_dir . "/src");
+    Workspace::write_file($vs2_dir . "/src/Helper.strada",
+        "package Helper;\nfunc greet(str \$who) str {\n    return \"hi \" . \$who;\n}\nfunc run_greet() void {\n    say(Helper::greet(\"world\"));\n}\n");
+    Workspace::write_file($vs2_dir . "/src/Main.strada",
+        "use lib \"src\";\nuse Helper;\nfunc main() int {\n    Helper::run_greet();\n    return 0;\n}\n");
+
+    my scalar $wsyms = Analyzer::workspace_symbols($vs2_dir, "greet");
+    ok($wsyms->{"ok"} == 1 && size($wsyms->{"symbols"}) >= 2, "Analyzer::workspace_symbols indexes workspace symbols");
+    my scalar $chier = Analyzer::call_hierarchy($vs2_dir, "run_greet");
+    ok($chier->{"ok"} == 1 && size($chier->{"incoming"}) >= 1 && size($chier->{"outgoing"}) >= 1, "Analyzer::call_hierarchy finds incoming & outgoing calls");
+
+    my scalar $mt = Workspace::file_mtime($vs2_dir . "/src/Helper.strada");
+    ok($mt->{"ok"} == 1 && int($mt->{"exists"}) == 1 && int($mt->{"mtime"}) > 0, "Workspace::file_mtime reports file timestamp");
+
+    my scalar $sadv_re = Workspace::search_files_adv($vs2_dir, "Helper::[a-z_]+\\(", 1, 1, 0, "*.strada");
+    my scalar $sadv_ww = Workspace::search_files_adv($vs2_dir, "greet", 0, 1, 1, "src/*");
+    my scalar $sadv_bad = Workspace::search_files_adv($vs2_dir, "[invalid(", 1, 0, 0, "");
+    ok($sadv_re->{"ok"} == 1 && size($sadv_re->{"matches"}) >= 2, "Workspace::search_files_adv matches regex + glob filter");
+    ok($sadv_ww->{"ok"} == 1 && size($sadv_ww->{"matches"}) >= 2, "Workspace::search_files_adv matches whole-word + case");
+    ok($sadv_bad->{"ok"} == 0, "Workspace::search_files_adv rejects invalid regex safely");
+
+    my scalar $wchk = Compiler::check_workspace($vs2_dir, $ui_dir);
+    ok($wchk->{"ok"} == 1 && int($wchk->{"files_checked"}) >= 2 && int($wchk->{"errors"}) == 0, "Compiler::check_workspace validates all workspace files");
+
+    my scalar $tdoc = Compiler::toolchain_doctor($ui_dir);
+    ok($tdoc->{"ok"} == 1 && size($tdoc->{"checks"}) >= 6, "Compiler::toolchain_doctor checks compiler and UI toolkits");
+
+    /* Git line_diff, stash push/list/pop, file_history */
+    Git::init_repo($vs2_dir);
+    core::system("git -C " . Compiler::shell_quote($vs2_dir) . " config user.email t2@example.com && git -C " . Compiler::shell_quote($vs2_dir) . " config user.name T2");
+    Git::stage_all($vs2_dir);
+    Git::commit($vs2_dir, "Initial vs2 commit");
+    Workspace::write_file($vs2_dir . "/src/Helper.strada",
+        "package Helper;\n# added header comment\nfunc greet(str \$who) str {\n    return \"hello \" . \$who;\n}\nfunc run_greet() void {\n    say(Helper::greet(\"world\"));\n}\n");
+    my scalar $gld = Git::line_diff($vs2_dir, "src/Helper.strada");
+    ok($gld->{"ok"} == 1 && (size($gld->{"added"}) + size($gld->{"modified"})) >= 1, "Git::line_diff computes changed gutter line numbers");
+    my scalar $gst_push = Git::stash_push($vs2_dir, "wip-vs2");
+    my scalar $gst_list = Git::stash_list($vs2_dir);
+    my scalar $gst_pop = Git::stash_pop($vs2_dir, "");
+    my scalar $gfh = Git::file_history($vs2_dir, "src/Helper.strada", 5);
+    ok($gst_push->{"ok"} == 1 && size($gst_list->{"stashes"}) == 1 && $gst_pop->{"ok"} == 1, "Git::stash_push/list/pop round-trips working changes");
+    ok($gfh->{"ok"} == 1 && size($gfh->{"commits"}) >= 1, "Git::file_history lists commits for file");
+
+    /* TestRunner timing & stub generation */
+    my scalar $tstub = TestRunner::create_test_stub($vs2_dir, "alpha");
+    ok($tstub->{"ok"} == 1 && core::is_file($tstub->{"path"}) == 1, "TestRunner::create_test_stub generates TAP test starter");
+    my scalar $vs2_trun = TestRunner::run_test_file($vs2_dir, $tstub->{"path"}, $ui_dir);
+    ok($vs2_trun->{"ok"} == 1 && int($vs2_trun->{"passed"}) == 1 && exists($vs2_trun, "duration_ms"), "TestRunner::run_test_file reports TAP counts & duration_ms");
+
+    /* Interactive PTY Terminal round-trip */
+    my scalar $pty_st = Terminal::start($vs2_dir);
+    ok($pty_st->{"ok"} == 1 && int($pty_st->{"pid"}) > 0, "Terminal::start spawns interactive PTY shell");
+    Terminal::write_input("echo PTY_OK_42\n");
+    my str $pty_acc = "";
+    for (my int $pi = 0; $pi < 12; $pi = $pi + 1) {
+        core::usleep(50000);
+        my scalar $pr = Terminal::read_output();
+        $pty_acc = $pty_acc . ("" . ($pr->{"output"} // ""));
+        if (index($pty_acc, "PTY_OK_42") >= 0) { last; }
+    }
+    ok(index($pty_acc, "PTY_OK_42") >= 0, "Terminal PTY executes command and streams output");
+    Terminal::interrupt();
+    Terminal::stop();
+
+    /* Nested Tab Child Widgets across all UI engines */
+    my scalar $nest_form = {
+        "name" => "NestForm", "title" => "Nested Tabs", "engine" => "libui", "layout" => "vertical",
+        "widgets" => [
+            { "id" => "main_tabs", "type" => "tabs", "tabs" => ["Account", "Options"], "events" => { "onChange" => "on_tab_sw" } },
+            { "id" => "ent_user", "type" => "entry", "label" => "Username", "value" => "ada", "tabParent" => "main_tabs", "tabPage" => 0 },
+            { "id" => "btn_save_tab", "type" => "button", "text" => "Save Account", "tabParent" => "main_tabs", "tabPage" => 0, "events" => { "onClick" => "on_save_acc" } },
+            { "id" => "chk_dark", "type" => "checkbox", "text" => "Enable Telemetry", "checked" => 1, "tabParent" => "main_tabs", "tabPage" => 1 }
+        ]
+    };
+    FormHandlers::ensure_handler($vs2_dir . "/NestForm.sform.json", $nest_form, "on_tab_sw", "main_tabs", "onChange");
+    FormHandlers::ensure_handler($vs2_dir . "/NestForm.sform.json", $nest_form, "on_save_acc", "btn_save_tab", "onClick");
+    my scalar $nest_hsync = FormHandlers::sync_form_files($vs2_dir . "/NestForm.sform.json", $nest_form, "", $ui_dir);
+    ok($nest_hsync->{"ok"} == 1, "FormHandlers syncs handlers for nested tab child widgets");
+    my array @nest_engs = ("libui", "gtk4", "webview", "stradagui", "stradagui-gtk4", "mobile");
+    for (my int $ni = 0; $ni < size(@nest_engs); $ni = $ni + 1) {
+        my str $ne = $nest_engs[$ni];
+        $nest_form->{"engine"} = $ne;
+        my str $nc = FormCodeGen::generate($nest_form, "", $ui_dir);
+        my scalar $nchk = Compiler::check_code($vs2_dir . "/Nest_" . $ne . ".strada", $nc, $ui_dir);
+        if ($nchk->{"ok"} != 1) {
+            say("# NestForm check failure (" . $ne . "): " . $nchk->{"raw"});
+        }
+        ok($nchk->{"ok"} == 1 && index($nc, "btn_save_tab") >= 0, "Nested tab child widgets (" . $ne . ") compile & pass strada --check");
+    }
 
     core::system("rm -rf " . Compiler::shell_quote($tmp_ws));
     say("1.." . $g_tests);

@@ -57,6 +57,17 @@
     termCwd: "",
     quickOpenItems: [],
     quickOpenIdx: 0,
+    wsSymbols: [],
+    symOpenItems: [],
+    symOpenIdx: 0,
+    searchFlags: { regex: false, caseSens: false, wholeWord: false },
+    diffSbs: false,
+    gitStashes: [],
+    ptyStarted: false,
+    ptyTimer: null,
+    testFilter: "",
+    wsDiagnostics: [],
+    reloadPendingPath: "",
     settingsCat: "all",
     settingsPath: "~/.strada-studio/settings.json",
     settings: {
@@ -150,6 +161,8 @@
       if (el) el.classList.toggle("hidden", p !== name);
     });
     if (name === "terminal") {
+      ensurePtyStarted();
+      startPtyPoller();
       setTimeout(() => $("term-input").focus(), 20);
     } else if (name === "immediate") {
       setTimeout(() => $("imm-input").focus(), 20);
@@ -453,6 +466,7 @@
     discoverTests();
     refreshMakeTasks();
     refreshTasks();
+    refreshWorkspaceSymbols();
 
     let restoredAny = false;
     if (options.autoOpen !== false && options.restoreSession !== false && state.tabs.length === 0) {
@@ -703,6 +717,11 @@
     }
     const isForm = path.endsWith(".sform.json");
     const initText = res.content || "";
+    let mtime = 0;
+    if (window.file_mtime) {
+      const mt = await window.file_mtime(res.path);
+      if (mt && mt.ok) mtime = Number(mt.mtime) || 0;
+    }
     state.tabs.push({
       path: res.path,
       name: res.name,
@@ -712,9 +731,15 @@
       isForm,
       viewMode: isForm ? "designer" : "code",
       history: global.UndoHistory ? new global.UndoHistory(initText, 0, 0) : null,
-      diagList: []
+      diagList: [],
+      mtime,
+      foldStore: {},
+      nextFoldId: 0,
+      gitDiff: null
     });
-    activateTab(state.tabs.length - 1);
+    const newIdx = state.tabs.length - 1;
+    activateTab(newIdx);
+    refreshFileGitDiff(state.tabs[newIdx]);
     if (targetLine && !isForm) jumpToLine(targetLine);
     saveWorkspaceSession();
   }
@@ -809,6 +834,10 @@
     state.diffView = null;
     const tab = state.tabs[idx];
     if (tab.history) tab.history.breakGroup();
+    if (!tab.foldStore) tab.foldStore = {};
+    if (tab.mtime === undefined && window.file_mtime) {
+      window.file_mtime(tab.path).then((mt) => { if (mt && mt.ok) tab.mtime = Number(mt.mtime) || 0; });
+    }
     if (tab.isForm && tab.viewMode === "designer" && designer) {
       designer.loadForm(tab.content, tab.path);
     } else {
@@ -824,6 +853,8 @@
       renderEditor();
       renderSplitEditor();
       updateCursorTelemetry();
+      refreshFileGitDiff(tab);
+      checkActiveFileMtime();
       scheduleCheck(100);
       refreshOutline();
     } else {
@@ -859,11 +890,19 @@
     if (!tab) return false;
     if (tab.isForm && tab.viewMode === "designer" && designer) {
       tab.content = designer.toJSON();
+    } else if (!tab.isForm) {
+      expandAllFoldsForTab(tab);
     }
-    const res = await window.fs_write(tab.path, tab.content);
+    const writeText = getRealTabContent(tab);
+    const res = await window.fs_write(tab.path, writeText);
     if (res && res.ok) {
-      tab.savedContent = tab.content;
+      tab.savedContent = writeText;
       tab.dirty = false;
+      if (window.file_mtime) {
+        const mt = await window.file_mtime(tab.path);
+        if (mt && mt.ok) tab.mtime = Number(mt.mtime) || 0;
+      }
+      refreshFileGitDiff(tab);
       if (tab.history) tab.history.breakGroup();
       if (tab.isForm && designer && window.form_sync_files) {
         let hText = "";
@@ -897,6 +936,7 @@
       if (tab.path.endsWith(".strada")) {
         await runCheckNow();
         await refreshOutline();
+        refreshWorkspaceSymbols();
       }
       return true;
     }
@@ -1043,14 +1083,20 @@
       if (vbBar) vbBar.classList.add("hidden");
       diffStage.classList.remove("hidden");
       $("diff-title").textContent = (state.diffView.staged ? "[Staged] " : "[Working] ") + state.diffView.rel;
-      const lines = String(state.diffView.text || "(No diff)").split("\n");
-      $("diff-body").innerHTML = lines.map((ln) => {
-        let cls = "diff-line";
-        if (ln.startsWith("+") && !ln.startsWith("+++")) cls += " diff-add";
-        else if (ln.startsWith("-") && !ln.startsWith("---")) cls += " diff-del";
-        else if (ln.startsWith("@@")) cls += " diff-hunk";
-        return '<span class="' + cls + '">' + (esc(ln) || " ") + "</span>";
-      }).join("");
+      const sbsBtn = $("diff-sbs-btn");
+      if (sbsBtn) sbsBtn.classList.toggle("active", !!state.diffSbs);
+      if (state.diffSbs) {
+        $("diff-body").innerHTML = renderSideBySideDiffHtml(state.diffView.text || "");
+      } else {
+        const lines = String(state.diffView.text || "(No diff)").split("\n");
+        $("diff-body").innerHTML = lines.map((ln) => {
+          let cls = "diff-line";
+          if (ln.startsWith("+") && !ln.startsWith("+++")) cls += " diff-add";
+          else if (ln.startsWith("-") && !ln.startsWith("---")) cls += " diff-del";
+          else if (ln.startsWith("@@")) cls += " diff-hunk";
+          return '<span class="' + cls + '">' + (esc(ln) || " ") + "</span>";
+        }).join("");
+      }
       return;
     }
     if (diffStage) diffStage.classList.add("hidden");
@@ -1281,6 +1327,172 @@
     return (w && w.length >= 2 && /^[A-Za-z_]/.test(w)) ? w : "";
   }
 
+  function getRealTabContent(tab, overrideDisplay) {
+    if (!tab) return "";
+    const txt = overrideDisplay !== undefined ? overrideDisplay : (tab.content || "");
+    if (!tab.foldStore) return txt;
+    return txt.replace(/ \/\* ▸FOLD#(\d+) \(\d+ lines\) \*\/$/gm, (m, idStr) => {
+      const f = tab.foldStore[idStr];
+      if (!f) return m;
+      return f.suffix ? ("\n" + f.rest.join("\n")) : ("\n" + f.rest.join("\n"));
+    });
+  }
+
+  function expandAllFoldsForTab(tab) {
+    if (!tab || !tab.foldStore) return;
+    const keys = Object.keys(tab.foldStore);
+    if (keys.length === 0) return;
+    const real = getRealTabContent(tab);
+    tab.foldStore = {};
+    tab.content = real;
+    if (activeTab() === tab && $("code-input")) {
+      $("code-input").value = real;
+    }
+  }
+
+  function computeFoldableLines(lines) {
+    const map = {};
+    const stack = [];
+    for (let i = 0; i < lines.length; i++) {
+      const ln = lines[i];
+      if (/\/\* ▸FOLD#(\d+) \(\d+ lines\) \*\/$/.test(ln)) {
+        map[i + 1] = { folded: true, end: i + 1 };
+        continue;
+      }
+      let inStr = false;
+      for (let j = 0; j < ln.length; j++) {
+        const ch = ln[j];
+        if (ch === "\\" && inStr) { j++; continue; }
+        if (ch === '"') { inStr = !inStr; continue; }
+        if (inStr) continue;
+        if (ch === "#") break;
+        if (ch === "{") stack.push(i + 1);
+        else if (ch === "}" && stack.length > 0) {
+          const s = stack.pop();
+          if (i + 1 - s >= 2 && map[s] === undefined) map[s] = { folded: false, end: i + 1 };
+        }
+      }
+    }
+    return map;
+  }
+
+  function toggleFoldAtLine(tab, lineNum) {
+    if (!tab || tab.isForm) return;
+    const ta = $("code-input");
+    const lines = ta.value.split("\n");
+    const lnIdx = lineNum - 1;
+    if (lnIdx < 0 || lnIdx >= lines.length) return;
+    if (!tab.foldStore) tab.foldStore = {};
+
+    const mFold = lines[lnIdx].match(/^(.*) \/\* ▸FOLD#(\d+) \(\d+ lines\) \*\/$/);
+    if (mFold) {
+      const idStr = mFold[2];
+      const f = tab.foldStore[idStr];
+      if (f) {
+        delete tab.foldStore[idStr];
+        lines.splice(lnIdx, 1, mFold[1], ...f.rest);
+        ta.value = lines.join("\n");
+        tab.content = ta.value;
+        renderEditor();
+      }
+      return;
+    }
+
+    const foldMap = computeFoldableLines(lines);
+    const info = foldMap[lineNum];
+    if (!info || info.folded || info.end <= lineNum) return;
+    const endIdx = info.end - 1;
+    const rest = lines.slice(lnIdx + 1, endIdx + 1).map((rl) => {
+      const rm = rl.match(/^(.*) \/\* ▸FOLD#(\d+) \(\d+ lines\) \*\/$/);
+      if (rm && tab.foldStore[rm[2]]) {
+        const sub = tab.foldStore[rm[2]];
+        delete tab.foldStore[rm[2]];
+        return rm[1] + "\n" + sub.rest.join("\n");
+      }
+      return rl;
+    }).join("\n").split("\n");
+    tab.nextFoldId = (tab.nextFoldId || 0) + 1;
+    const fid = String(tab.nextFoldId);
+    tab.foldStore[fid] = { rest };
+    lines.splice(lnIdx, endIdx - lnIdx + 1, lines[lnIdx] + " /* ▸FOLD#" + fid + " (" + rest.length + " lines) */");
+    ta.value = lines.join("\n");
+    tab.content = ta.value;
+    renderEditor();
+  }
+
+  async function refreshFileGitDiff(tab) {
+    if (!tab || tab.isForm || !window.git_line_diff || !state.info.workspace) return;
+    const rel = normalizeRelPath(tab.path);
+    if (!rel) return;
+    const r = await window.git_line_diff(state.info.workspace, rel);
+    if (r && r.ok) {
+      tab.gitDiff = {
+        added: new Set(r.added || []),
+        modified: new Set(r.modified || []),
+        deleted: new Set(r.deleted || [])
+      };
+      if (activeTab() === tab) renderEditor();
+    }
+  }
+
+  async function checkActiveFileMtime() {
+    const tab = activeTab();
+    const banner = $("reload-banner");
+    if (!tab || !window.file_mtime || tab.mtime === undefined) {
+      if (banner) banner.classList.add("hidden");
+      return;
+    }
+    const mt = await window.file_mtime(tab.path);
+    if (mt && mt.ok && mt.exists && Number(mt.mtime) > Number(tab.mtime || 0)) {
+      state.reloadPendingPath = tab.path;
+      if ($("reload-msg")) $("reload-msg").textContent = tab.name + " changed on disk outside Strada Studio.";
+      if (banner) banner.classList.remove("hidden");
+    } else if (banner) {
+      banner.classList.add("hidden");
+    }
+  }
+
+  function renderSideBySideDiffHtml(diffText) {
+    const lines = String(diffText || "").split("\n");
+    const rows = [];
+    let oldLn = 0;
+    let newLn = 0;
+    let i = 0;
+    while (i < lines.length) {
+      const ln = lines[i];
+      if (ln.startsWith("@@")) {
+        const hm = ln.match(/^@@\s+-(\d+)(?:,\d+)?\s+\+(\d+)(?:,\d+)?/);
+        if (hm) { oldLn = parseInt(hm[1], 10); newLn = parseInt(hm[2], 10); }
+        rows.push('<tr><td class="diff-sbs-lno">…</td><td class="diff-sbs-hunk">' + esc(ln) + '</td><td class="diff-sbs-lno">…</td><td class="diff-sbs-hunk"></td></tr>');
+        i++;
+      } else if (ln.startsWith("---") || ln.startsWith("+++") || ln.startsWith("diff ") || ln.startsWith("index ")) {
+        i++;
+      } else if (ln.startsWith("-")) {
+        const dels = [];
+        while (i < lines.length && lines[i].startsWith("-") && !lines[i].startsWith("---")) { dels.push(lines[i].slice(1)); i++; }
+        const adds = [];
+        while (i < lines.length && lines[i].startsWith("+") && !lines[i].startsWith("+++")) { adds.push(lines[i].slice(1)); i++; }
+        const pairs = Math.max(dels.length, adds.length);
+        for (let k = 0; k < pairs; k++) {
+          const dl = k < dels.length ? String(oldLn++) : "";
+          const al = k < adds.length ? String(newLn++) : "";
+          const dt = k < dels.length ? esc(dels[k]) : "";
+          const at = k < adds.length ? esc(adds[k]) : "";
+          rows.push('<tr><td class="diff-sbs-lno">' + dl + '</td><td class="' + (dl ? "diff-sbs-del" : "") + '">' + dt +
+            '</td><td class="diff-sbs-lno">' + al + '</td><td class="' + (al ? "diff-sbs-add" : "") + '">' + at + "</td></tr>");
+        }
+      } else if (ln.startsWith("+")) {
+        rows.push('<tr><td class="diff-sbs-lno"></td><td></td><td class="diff-sbs-lno">' + String(newLn++) + '</td><td class="diff-sbs-add">' + esc(ln.slice(1)) + "</td></tr>");
+        i++;
+      } else {
+        const txt = ln.startsWith(" ") ? ln.slice(1) : ln;
+        rows.push('<tr><td class="diff-sbs-lno">' + String(oldLn++) + '</td><td>' + esc(txt) + '</td><td class="diff-sbs-lno">' + String(newLn++) + '</td><td>' + esc(txt) + "</td></tr>");
+        i++;
+      }
+    }
+    return '<table class="diff-sbs-table"><tbody>' + (rows.join("") || '<tr><td colspan="4" style="padding:10px;color:var(--text-faint);">No changes to display.</td></tr>') + "</tbody></table>";
+  }
+
   function renderEditor() {
     const tab = activeTab();
     if (!tab || (tab.isForm && tab.viewMode === "designer")) return;
@@ -1308,7 +1520,10 @@
 
     backdrop.innerHTML = html + "\n";
 
-    const lineCount = text.split("\n").length;
+    const linesArr = text.split("\n");
+    const lineCount = linesArr.length;
+    const foldMap = isStrada ? computeFoldableLines(linesArr) : {};
+    const gd = tab.gitDiff;
     let gHtml = "";
     for (let i = 1; i <= lineCount; i++) {
       const d = diagMap[i];
@@ -1317,9 +1532,16 @@
       if (hasBreakpoint(tab.path, i)) cls += " has-bp";
       if (dbgLine === i) cls += " is-dbg";
       if (d) cls += d.severity === "warning" ? " has-warn" : " has-err";
+      if (gd) {
+        if (gd.added.has(i)) cls += " g-diff-add";
+        else if (gd.modified.has(i)) cls += " g-diff-mod";
+        else if (gd.deleted.has(i)) cls += " g-diff-del";
+      }
+      const fi = foldMap[i];
+      const foldMark = fi ? ('<span class="g-fold" data-fold="' + i + '" title="Toggle Code Fold">' + (fi.folded ? "▸" : "▾") + "</span>") : "";
       const bmMark = hasBookmark(tab.path, i) ? '<span class="gutter-bm">⚑</span>' : "";
       const title = d ? ' title="' + esc(d.message) + '"' : ' title="Click to toggle breakpoint · Right-click for condition"';
-      gHtml += '<div class="' + cls + '" data-ln="' + i + '"' + title + ">" + bmMark + i + "</div>";
+      gHtml += '<div class="' + cls + '" data-ln="' + i + '"' + title + ">" + foldMark + bmMark + i + "</div>";
     }
     gutter.innerHTML = gHtml;
 
@@ -1387,7 +1609,12 @@
     if (info && info.found) {
       $("hint-banner").textContent = info.label + (info.signature ? "  " + info.signature : "") + (info.doc ? " — " + info.doc : "");
     } else {
-      $("hint-banner").textContent = sym;
+      const wsMatch = (state.wsSymbols || []).find((s) => s.fqname === sym || s.name === sym);
+      if (wsMatch) {
+        $("hint-banner").textContent = (wsMatch.signature || wsMatch.fqname) + " — " + (wsMatch.rel || "") + ":" + wsMatch.line;
+      } else {
+        $("hint-banner").textContent = sym;
+      }
     }
   }
 
@@ -1483,7 +1710,14 @@
     }
     const q = prefix.toLowerCase();
     const locals = extractLocalSymbols($("code-input").value);
-    const catalog = locals.concat(STRADA_SNIPPETS).concat(state.info.completions || []);
+    const wsItems = (state.wsSymbols || []).map((s) => ({
+      label: s.fqname || s.name,
+      kind: "ws-" + (s.kind || "sym"),
+      detail: s.signature || "",
+      doc: (s.rel || "") + ":" + (s.line || 1),
+      insert: s.kind === "func" ? ((s.fqname || s.name) + "(") : (s.fqname || s.name)
+    }));
+    const catalog = locals.concat(wsItems).concat(STRADA_SNIPPETS).concat(state.info.completions || []);
     const seenLabels = new Set();
     const scored = [];
 
@@ -1597,7 +1831,9 @@
     if (!fnName) { closeSignatureHelp(); return; }
 
     const locals = extractLocalSymbols(text);
+    const wsMatch = (state.wsSymbols || []).find((s) => (s.fqname === fnName || s.name === fnName) && s.kind === "func");
     const match = locals.find((c) => c.label === fnName && c.kind === "local-fn") ||
+                  (wsMatch ? { label: wsMatch.fqname, detail: wsMatch.signature, doc: (wsMatch.rel || "") + ":" + (wsMatch.line || 1) } : null) ||
                   (state.info.completions || []).find((c) => c.label === fnName);
     if (!match || !match.detail || match.detail.indexOf("(") < 0) {
       closeSignatureHelp();
@@ -1708,32 +1944,66 @@
   async function runCheckNow() {
     const tab = activeTab();
     if (!tab || !tab.path.endsWith(".strada") || tab.isForm) return;
-    const res = await window.code_check(tab.path, tab.content);
+    const res = await window.code_check(tab.path, getRealTabContent(tab));
     if (!res) return;
     tab.diagList = res.diagnostics || [];
+    state.wsDiagnostics = [];
     renderEditor();
     renderProblems();
   }
 
+  async function checkWorkspace() {
+    if (!window.code_check_workspace || !state.info.workspace) return;
+    await saveAll();
+    setStatus("Checking all .strada files in workspace...");
+    switchBottomTab("problems");
+    const res = await window.code_check_workspace(state.info.workspace);
+    if (!res) return;
+    state.wsDiagnostics = res.diagnostics || [];
+    renderProblems();
+    setStatus("Workspace check: " + (res.files_checked || 0) + " file(s), " + (res.errors || 0) + " error(s), " + (res.warnings || 0) + " warning(s).");
+  }
+
   function renderProblems() {
     const tab = activeTab();
-    const list = tab ? (tab.diagList || []) : [];
+    const useWs = state.wsDiagnostics && state.wsDiagnostics.length > 0;
+    const list = useWs ? state.wsDiagnostics : (tab ? (tab.diagList || []) : []);
     $("prob-count").textContent = String(list.length);
     const wrap = $("pane-problems");
     wrap.innerHTML = "";
+
+    const bar = document.createElement("div");
+    bar.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:8px;padding-bottom:6px;margin-bottom:6px;border-bottom:1px solid var(--border);";
+    bar.innerHTML = '<span style="font-size:11px;color:var(--text-dim);">' +
+      (useWs ? ("Workspace Diagnostics (" + list.length + ")") : ("Active File Diagnostics (" + list.length + ")")) +
+      '</span><div style="display:flex;gap:6px;">' +
+      '<button type="button" id="check-ws-btn" class="tb-btn" style="padding:2px 8px;font-size:11px;">✓ Check Entire Project</button>' +
+      '<button type="button" id="doctor-open-btn" class="tb-btn" style="padding:2px 8px;font-size:11px;">🩺 Toolchain Doctor</button>' +
+      "</div>";
+    wrap.appendChild(bar);
+    const cwsBtn = bar.querySelector("#check-ws-btn");
+    if (cwsBtn) cwsBtn.addEventListener("click", checkWorkspace);
+    const docBtn = bar.querySelector("#doctor-open-btn");
+    if (docBtn) docBtn.addEventListener("click", openDoctorModal);
+
     if (list.length === 0) {
-      wrap.innerHTML = '<div style="color:var(--text-faint);font-size:12px;">No syntax or type diagnostics in active file.</div>';
+      const okEl = document.createElement("div");
+      okEl.style.cssText = "color:var(--text-faint);font-size:12px;";
+      okEl.textContent = "No syntax or type diagnostics in active file.";
+      wrap.appendChild(okEl);
       return;
     }
     list.forEach((d) => {
       const row = document.createElement("div");
       row.className = "diag-row";
+      const fileLbl = d.rel ? (esc(d.rel) + ":") : "";
       row.innerHTML =
         '<span class="diag-sev ' + esc(d.severity || "error") + '">' + esc(d.severity || "error") + "</span>" +
-        '<span style="color:var(--text-dim);">Ln ' + (d.line || 1) + "</span>" +
+        '<span style="color:var(--text-dim);">' + fileLbl + "Ln " + (d.line || 1) + "</span>" +
         "<span>" + esc(d.message || "") + "</span>";
       row.addEventListener("click", () => {
-        if (d.line) jumpToLine(d.line);
+        if (d.file && (!tab || d.file !== tab.path)) openFile(d.file, d.line || 1);
+        else if (d.line) jumpToLine(d.line);
       });
       wrap.appendChild(row);
     });
@@ -2766,7 +3036,21 @@
     const out = $("search-results");
     if (!q) { out.innerHTML = ""; return; }
     out.innerHTML = '<div style="padding:10px;color:var(--text-faint);">Searching...</div>';
-    const res = await window.fs_search(state.info.workspace, q);
+    const glob = $("srch-glob-input") ? $("srch-glob-input").value.trim() : "";
+    const res = window.ws_search_adv
+      ? await window.ws_search_adv(
+          state.info.workspace,
+          q,
+          state.searchFlags.regex ? 1 : 0,
+          state.searchFlags.caseSens ? 1 : 0,
+          state.searchFlags.wholeWord ? 1 : 0,
+          glob
+        )
+      : await window.fs_search(state.info.workspace, q);
+    if (res && res.ok === 0 && res.error) {
+      out.innerHTML = '<div style="padding:10px;color:var(--red);">' + esc(res.error) + "</div>";
+      return;
+    }
     const hits = (res && res.matches) || [];
     out.innerHTML = "";
     if (hits.length === 0) {
@@ -2892,6 +3176,7 @@
       setStatus("Format Document applies to .strada files.");
       return;
     }
+    expandAllFoldsForTab(tab);
     const ta = $("code-input");
     const ts = (state.settings && state.settings.tab_size) || 4;
     const formatted = global.StradaLang.formatStrada(ta.value, ts);
@@ -2948,6 +3233,114 @@
       row.addEventListener("click", () => { closeQuickOpen(); openFile(f.path); });
       list.appendChild(row);
     });
+  }
+
+  async function refreshWorkspaceSymbols() {
+    if (!window.analyzer_workspace_symbols || !state.info.workspace) return;
+    const res = await window.analyzer_workspace_symbols(state.info.workspace, "");
+    if (res && res.ok && Array.isArray(res.symbols)) {
+      state.wsSymbols = res.symbols;
+    }
+  }
+
+  async function openSymOpen() {
+    const m = $("symopen-modal");
+    if (!m) return;
+    m.classList.remove("hidden");
+    $("symopen-input").value = "";
+    state.symOpenIdx = 0;
+    if (state.wsSymbols.length === 0) await refreshWorkspaceSymbols();
+    filterSymOpen();
+    setTimeout(() => $("symopen-input").focus(), 20);
+  }
+
+  function closeSymOpen() {
+    const m = $("symopen-modal");
+    if (m) m.classList.add("hidden");
+  }
+
+  function filterSymOpen() {
+    const q = ($("symopen-input").value || "").trim().toLowerCase();
+    state.symOpenItems = (state.wsSymbols || []).filter((s) =>
+      !q || (s.fqname || "").toLowerCase().includes(q) || (s.name || "").toLowerCase().includes(q) || (s.rel || "").toLowerCase().includes(q)
+    ).slice(0, 60);
+    state.symOpenIdx = Math.min(state.symOpenIdx, Math.max(0, state.symOpenItems.length - 1));
+    const list = $("symopen-list");
+    if (!list) return;
+    list.innerHTML = "";
+    state.symOpenItems.forEach((s, idx) => {
+      const row = document.createElement("div");
+      row.className = "palette-item" + (idx === state.symOpenIdx ? " selected" : "");
+      row.innerHTML =
+        '<span><span style="color:var(--teal);font-family:var(--font-mono);font-size:10.5px;">[' + esc(s.kind || "sym") + "]</span> " +
+        esc(s.fqname || s.name) +
+        '</span><span style="color:var(--text-faint);font-family:var(--font-mono);font-size:11px;">' + esc((s.rel || "") + ":" + (s.line || 1)) + "</span>";
+      row.addEventListener("click", () => { closeSymOpen(); openFile(s.file, s.line || 1); });
+      list.appendChild(row);
+    });
+  }
+
+  async function showCallHierarchy(explicitSym) {
+    const sym = explicitSym || getSymbolUnderCursor();
+    if (!sym || !window.analyzer_call_hierarchy) {
+      setStatus("Place cursor on a function symbol to view Call Hierarchy (Shift+Alt+H).");
+      return;
+    }
+    await saveAll();
+    const res = await window.analyzer_call_hierarchy(state.info.workspace, sym);
+    const inc = (res && res.incoming) || [];
+    const out = (res && res.outgoing) || [];
+    const cnt = $("refs-count");
+    if (cnt) cnt.textContent = String(inc.length + out.length);
+    const pane = $("pane-refs");
+    if (pane) {
+      pane.innerHTML = '<div style="font-size:11px;font-weight:700;color:var(--teal);margin-bottom:4px;">CALL HIERARCHY: ' + esc(sym) + "</div>";
+      const addSection = (title, items, badge, color) => {
+        const hdr = document.createElement("div");
+        hdr.style.cssText = "font-size:10.5px;font-weight:700;color:var(--text-dim);margin:6px 0 3px 0;";
+        hdr.textContent = title + " (" + items.length + ")";
+        pane.appendChild(hdr);
+        if (items.length === 0) {
+          const emp = document.createElement("div");
+          emp.style.cssText = "color:var(--text-faint);font-size:11.5px;padding-left:8px;";
+          emp.textContent = "None";
+          pane.appendChild(emp);
+          return;
+        }
+        items.forEach((it) => {
+          const row = document.createElement("div");
+          row.className = "diag-row";
+          const label = it.caller || it.callee || "";
+          row.innerHTML =
+            '<span class="diag-sev" style="background:rgba(0,0,0,0.22);color:' + color + ';">' + badge + "</span>" +
+            '<span style="color:var(--teal);font-weight:600;">' + esc(label) + "</span>" +
+            '<span style="color:var(--text-dim);">' + esc((it.rel || it.file || "") + ":" + (it.line || 1)) + "</span>";
+          row.addEventListener("click", () => openFile(it.file, it.line || 1));
+          pane.appendChild(row);
+        });
+      };
+      addSection("INCOMING CALLERS", inc, "caller", "var(--amber)");
+      addSection("OUTGOING CALLEES", out, "calls", "var(--green)");
+    }
+    switchBottomTab("refs");
+    setStatus("Call Hierarchy for " + sym + ": " + inc.length + " incoming, " + out.length + " outgoing.");
+  }
+
+  async function openDoctorModal() {
+    const m = $("doctor-modal");
+    const body = $("doctor-body");
+    if (!m || !body || !window.toolchain_doctor) return;
+    m.classList.remove("hidden");
+    body.innerHTML = '<div style="padding:12px;color:var(--text-faint);">Inspecting Strada toolchain...</div>';
+    const res = await window.toolchain_doctor();
+    const checks = (res && res.checks) || [];
+    body.innerHTML = checks.map((c) =>
+      '<div class="doc-check-row">' +
+      '<div><strong>' + (c.ok ? '<span style="color:var(--green);">✓</span> ' : '<span style="color:var(--red);">✗</span> ') +
+      esc(c.name) + '</strong><div style="font-size:11px;color:var(--text-dim);font-family:var(--font-mono);margin-top:2px;">' + esc(c.detail || "") + "</div></div>" +
+      '<span class="diag-sev" style="background:' + (c.ok ? "rgba(16,185,129,0.16);color:var(--green)" : "rgba(239,68,68,0.16);color:var(--red)") + ';">' +
+      (c.ok ? "READY" : "MISSING") + "</span></div>"
+    ).join("");
   }
 
   // ------------------------------------------------------------------
@@ -3054,6 +3447,52 @@
         logEl.appendChild(el);
       });
     }
+    const stashHdr = $("git-stash-hdr");
+    const stashList = $("git-stash-list");
+    if (stashHdr && stashList && window.git_stash_list) {
+      const sr = await window.git_stash_list(state.info.workspace);
+      const stashes = (sr && sr.stashes) || [];
+      state.gitStashes = stashes;
+      stashHdr.classList.toggle("hidden", stashes.length === 0);
+      stashList.innerHTML = "";
+      stashes.forEach((stItem) => {
+        const row = document.createElement("div");
+        row.className = "git-row";
+        row.innerHTML =
+          '<span style="font-family:var(--font-mono);color:var(--amber);font-size:10.5px;">' + esc(stItem.ref) + "</span>" +
+          '<span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + esc(stItem.subject) + "</span>" +
+          '<button type="button" class="icon-btn" title="Pop Stash">⊞</button>';
+        row.querySelector("button").addEventListener("click", async (ev) => {
+          ev.stopPropagation();
+          const pr = await window.git_stash_pop(state.info.workspace, stItem.ref);
+          setStatus((pr && pr.ok) ? ("Popped " + stItem.ref) : ((pr && pr.output) || "Stash pop failed"));
+          await refreshTree();
+          refreshGit();
+        });
+        stashList.appendChild(row);
+      });
+    }
+    const curTab = activeTab();
+    if (curTab && !curTab.isForm) refreshFileGitDiff(curTab);
+  }
+
+  async function openGitFileHistoryActive() {
+    const tab = activeTab();
+    if (!tab || tab.isForm || !window.git_file_history) {
+      setStatus("Open a tracked file to view its Git commit history.");
+      return;
+    }
+    const rel = normalizeRelPath(tab.path);
+    const res = await window.git_file_history(state.info.workspace, rel, 25);
+    const commits = (res && res.commits) || [];
+    if (commits.length === 0) {
+      setStatus("No commit history found for " + rel);
+      return;
+    }
+    const txt = commits.map((c) => c.hash + "  |  " + c.when + "  |  " + c.author + "  |  " + c.subject).join("\n");
+    state.diffView = { rel: "History: " + rel, staged: false, text: txt };
+    state.diffSbs = false;
+    renderStage();
   }
 
   async function openGitDiff(relPath, staged) {
@@ -3157,14 +3596,19 @@
       (state.dbg.frames || []).forEach((fr) => {
         const row = document.createElement("div");
         row.className = "dbg-row";
-        row.innerHTML = '<span style="color:var(--tok-fn);">' + esc(fr.func || "?") + '</span><span style="color:var(--text-faint);">' + esc((fr.file || "").replace(/^.*\//, "") + (fr.line ? (":" + fr.line) : "")) + "</span>";
-        if (fr.file && fr.line > 0) {
-          const base = fr.file.replace(/^.*\//, "");
-          row.addEventListener("click", async () => {
+        row.innerHTML = '<span style="color:var(--tok-fn);">#' + esc(String(fr.index ?? 0)) + " " + esc(fr.func || "?") + '</span><span style="color:var(--text-faint);">' + esc((fr.file || "").replace(/^.*\//, "") + (fr.line ? (":" + fr.line) : "")) + "</span>";
+        row.title = "Click to switch active stack frame";
+        row.addEventListener("click", async () => {
+          if (state.dbg.active && window.dbg_select_frame) {
+            const sr = await window.dbg_select_frame(Number(fr.index) || 0);
+            if (sr && sr.ok) { await applyDebugStopState(sr); return; }
+          }
+          if (fr.file && fr.line > 0) {
+            const base = fr.file.replace(/^.*\//, "");
             const p = fr.file.startsWith("/") ? fr.file : findFirstFileInTree(state.tree, (n) => n.name === base);
             if (p) await openFile(p, fr.line);
-          });
-        }
+          }
+        });
         stackEl.appendChild(row);
       });
     }
@@ -3176,7 +3620,21 @@
         const row = document.createElement("div");
         row.className = "dbg-row";
         row.innerHTML = '<span style="color:var(--tok-sigil);">' + esc(v.name) + '</span><span style="color:var(--text);overflow:hidden;text-overflow:ellipsis;">' + esc(v.value) + "</span>";
-        row.title = v.type + " " + v.name + " = " + v.value;
+        row.title = v.type + " " + v.name + " = " + v.value + " (Double-click to set value)";
+        row.addEventListener("dblclick", async () => {
+          if (!state.dbg.active || !window.dbg_set_var) return;
+          const nv = await showInputDialog("Set Local Variable", v.value, "Evaluate " + v.name + " = ... in LLDB:");
+          if (nv === null) return;
+          const r = await window.dbg_set_var(v.name, nv);
+          if (r && Array.isArray(r.locals)) {
+            state.dbg.locals = r.locals;
+            renderDebugSidebar();
+          }
+          if (r && r.output) {
+            const cout = $("dbg-console-out");
+            if (cout) { cout.textContent += "\n" + r.output; cout.scrollTop = cout.scrollHeight; }
+          }
+        });
         locEl.appendChild(row);
       });
     }
@@ -3262,6 +3720,38 @@
     await applyDebugStopState(res);
   }
 
+  async function dbgRunToCursor() {
+    const tab = activeTab();
+    if (!state.dbg.active || !tab || tab.isForm || !window.dbg_run_to_cursor) {
+      setStatus("Run to Cursor requires an active LLDB session.");
+      return;
+    }
+    const { line } = getCursorLineCol();
+    const res = await window.dbg_run_to_cursor(tab.path, line);
+    await applyDebugStopState(res);
+  }
+
+  async function dbgAttachPid() {
+    if (!window.dbg_attach_pid) return;
+    const ans = await showInputDialog("Attach Debugger to PID", "", "Enter running process ID (PID):");
+    if (!ans) return;
+    const pid = parseInt(ans.trim(), 10);
+    if (!pid || pid <= 1) return;
+    setStatus("Attaching LLDB to PID " + pid + "...");
+    const res = await window.dbg_attach_pid(pid);
+    await applyDebugStopState(res);
+  }
+
+  async function dbgInspectCommand(kind) {
+    if (!state.dbg.active) { setStatus("Start a debug session first."); return; }
+    const res = kind === "regs" ? await window.dbg_registers() : await window.dbg_disassemble();
+    const out = $("dbg-console-out");
+    if (out && res) {
+      out.textContent += "\n=== " + (kind === "regs" ? "REGISTERS" : "DISASSEMBLY") + " ===\n" + (res.output || "");
+      out.scrollTop = out.scrollHeight;
+    }
+  }
+
   // ------------------------------------------------------------------
   // Test Explorer (TAP)
   // ------------------------------------------------------------------
@@ -3274,7 +3764,9 @@
 
   async function runSingleTest(filePath) {
     setStatus("Running test: " + filePath.replace(/^.*\//, "") + "...");
+    const t0 = performance.now();
     const res = await window.test_run_file(filePath);
+    const durMs = Math.max(0, Math.round(performance.now() - t0));
     let parsed = { passed: 0, failed: 0, total: 0, cases: [] };
     if (res && res.output && window.test_parse_tap) {
       parsed = await window.test_parse_tap(res.output);
@@ -3284,13 +3776,14 @@
       ok: passed,
       passed: parsed.passed || 0,
       failed: parsed.failed || (passed ? 0 : 1),
+      durationMs: durMs,
       cases: parsed.cases || [],
       output: (res && res.output) || ""
     };
     renderTestsSidebar();
     switchBottomTab("output");
-    appendOutput("=== Test: " + filePath + " ===\n" + ((res && res.output) || ""), false);
-    setStatus("Test " + (passed ? "PASSED" : "FAILED") + ": " + filePath.replace(/^.*\//, ""));
+    appendOutput("=== Test: " + filePath + " (" + durMs + "ms) ===\n" + ((res && res.output) || ""), false);
+    setStatus("Test " + (passed ? "PASSED" : "FAILED") + ": " + filePath.replace(/^.*\//, "") + " (" + durMs + "ms)");
   }
 
   async function runAllTests() {
@@ -3301,31 +3794,66 @@
     }
   }
 
+  async function runFailedTests() {
+    await saveAll();
+    const failedFiles = state.tests.files.filter((f) => {
+      const r = state.tests.resultsByFile[f.path];
+      return r && !r.ok;
+    });
+    if (failedFiles.length === 0) {
+      setStatus("No failed tests to re-run.");
+      return;
+    }
+    for (const f of failedFiles) {
+      await runSingleTest(f.path);
+    }
+  }
+
+  async function createNewTestFile() {
+    if (!window.tests_create_stub || !state.info.workspace) return;
+    const nm = await showInputDialog("Create New Test Suite", "feature", "Name for t/test_<name>.strada:");
+    if (!nm || !nm.trim()) return;
+    const res = await window.tests_create_stub(state.info.workspace, nm.trim());
+    if (res && res.ok && res.path) {
+      await refreshTree();
+      await discoverTests();
+      await openFile(res.path, 12);
+    }
+  }
+
   function renderTestsSidebar() {
     const sum = $("test-summary");
     const list = $("test-list");
     if (!list) return;
     let totalP = 0;
     let totalF = 0;
+    const q = (state.testFilter || "").trim().toLowerCase();
+    const filtered = state.tests.files.filter((f) => !q || (f.rel || f.name || "").toLowerCase().includes(q));
     list.innerHTML = "";
     if (state.tests.files.length === 0) {
       if (sum) sum.textContent = "No t/*.strada test files found";
-      list.innerHTML = '<div style="padding:10px;color:var(--text-faint);font-size:12px;">Create a test file under t/test_*.strada to run TAP tests here.</div>';
+      list.innerHTML = '<div style="padding:10px;color:var(--text-faint);font-size:12px;">Click + New above to generate a TAP test file under t/.</div>';
       return;
     }
-    state.tests.files.forEach((f) => {
+    filtered.forEach((f) => {
       const r = state.tests.resultsByFile[f.path];
       if (r) { totalP += r.passed; totalF += r.failed; }
       const icon = !r ? "○" : (r.ok ? '<span style="color:var(--green);">✓</span>' : '<span style="color:var(--red);">✗</span>');
       const row = document.createElement("div");
       row.className = "dbg-row";
       row.innerHTML =
-        "<span>" + icon + " " + esc(f.rel || f.name) + "</span>" +
-        '<div style="display:flex;align-items:center;gap:6px;">' +
-        (r ? ('<span style="font-size:10px;color:var(--text-faint);">' + r.passed + "/" + (r.passed + r.failed) + "</span>") : "") +
-        '<button type="button" class="icon-btn" title="Run Test File">▶</button></div>';
+        '<span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + icon + " " + esc(f.rel || f.name) + "</span>" +
+        '<div style="display:flex;align-items:center;gap:4px;">' +
+        (r ? ('<span style="font-size:10px;color:var(--text-faint);">' + r.passed + "/" + (r.passed + r.failed) + " · " + (r.durationMs || 0) + "ms</span>") : "") +
+        '<button type="button" class="icon-btn test-dbg-btn" title="Debug Test in LLDB">🐞</button>' +
+        '<button type="button" class="icon-btn test-run-btn" title="Run Test File">▶</button></div>';
       row.addEventListener("click", (ev) => { if (!ev.target.closest("button")) openFile(f.path); });
-      row.querySelector("button").addEventListener("click", () => runSingleTest(f.path));
+      row.querySelector(".test-run-btn").addEventListener("click", () => runSingleTest(f.path));
+      row.querySelector(".test-dbg-btn").addEventListener("click", async () => {
+        await openFile(f.path);
+        const res = await window.dbg_start(f.path, "auto", state.breakpoints);
+        await applyDebugStopState(res);
+      });
       list.appendChild(row);
       if (r && r.cases && r.cases.length > 0 && r.failed > 0) {
         r.cases.filter((c) => !c.ok).slice(0, 10).forEach((c) => {
@@ -3338,7 +3866,7 @@
         });
       }
     });
-    if (sum) sum.textContent = (totalP + totalF) > 0 ? (totalP + " passed, " + totalF + " failed") : (state.tests.files.length + " test file(s) discovered");
+    if (sum) sum.textContent = (totalP + totalF) > 0 ? (totalP + " passed, " + totalF + " failed") : (filtered.length + " test file(s)");
   }
 
   function initSplitters() {
@@ -3380,36 +3908,102 @@
     }
   }
 
+  function ansiToHtml(raw) {
+    let cleaned = String(raw || "").replace(/\r\n/g, "\n").replace(/\r/g, "");
+    // Strip OSC sequences and non-SGR CSI sequences cleanly
+    cleaned = cleaned.replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "");
+    cleaned = cleaned.replace(/\x1b\[[0-9;?]*[A-LN-Za-ln-z~]/g, "");
+    const parts = cleaned.split(/(\x1b\[[0-9;]*m)/);
+    let out = "";
+    let openSpan = false;
+    let curCls = "";
+    parts.forEach((p) => {
+      const m = p.match(/^\x1b\[([0-9;]*)m$/);
+      if (m) {
+        if (openSpan) { out += "</span>"; openSpan = false; curCls = ""; }
+        const codes = (m[1] || "0").split(";").map((n) => parseInt(n, 10));
+        const clsList = [];
+        codes.forEach((c) => {
+          if (c === 1) clsList.push("ansi-bold");
+          else if ((c >= 30 && c <= 37) || (c >= 90 && c <= 97)) clsList.push("ansi-" + c);
+        });
+        curCls = clsList.join(" ");
+        if (curCls) { out += '<span class="' + curCls + '">'; openSpan = true; }
+      } else if (p) {
+        out += esc(p);
+      }
+    });
+    if (openSpan) out += "</span>";
+    return out;
+  }
+
+  async function ensurePtyStarted() {
+    if (state.ptyStarted || !window.term_pty_start) return;
+    const cwd = state.termCwd || state.info.workspace || ".";
+    const res = await window.term_pty_start(cwd);
+    if (res && res.ok) {
+      state.ptyStarted = true;
+      const st = $("term-pty-status");
+      if (st) st.textContent = "PTY Shell (PID " + (res.pid || 0) + ")";
+    }
+  }
+
+  async function pollPtyOnce() {
+    if (!state.ptyStarted || !window.term_pty_read) return;
+    const r = await window.term_pty_read();
+    if (r && r.output) {
+      const out = $("term-out");
+      if (out) {
+        out.insertAdjacentHTML("beforeend", ansiToHtml(r.output));
+        out.scrollTop = out.scrollHeight;
+      }
+    }
+    if (r && !r.alive && state.ptyStarted) {
+      state.ptyStarted = false;
+      const st = $("term-pty-status");
+      if (st) st.textContent = "PTY Exited (Restart ↻)";
+    }
+  }
+
+  function startPtyPoller() {
+    if (state.ptyTimer) return;
+    state.ptyTimer = setInterval(() => {
+      if (state.bottomTab === "terminal" && !state.bottomCollapsed && state.ptyStarted) {
+        pollPtyOnce();
+      }
+    }, 120);
+  }
+
   async function execTerminal() {
     const inp = $("term-input");
-    const cmd = inp.value.trim();
-    if (!cmd) return;
+    const cmd = inp.value;
+    if (cmd === undefined) return;
     inp.value = "";
-    state.termHistory.unshift(cmd);
-    state.termHistIdx = -1;
+    const trimmed = cmd.trim();
+    if (trimmed) {
+      state.termHistory.unshift(trimmed);
+      state.termHistIdx = -1;
+    }
     const out = $("term-out");
-    if (cmd === "clear" || cmd === "cls") {
-      out.textContent = "";
+    if (trimmed === "clear" || trimmed === "cls") {
+      if (out) out.innerHTML = "";
       return;
     }
-    const cwd = state.termCwd || state.info.workspace;
-    out.textContent += "$ " + cmd + "\n";
-    if (/^cd(?:\s+.*)?$/.test(cmd)) {
-      const arg = cmd.slice(2).trim() || "~";
-      const r = await window.term_exec(cwd, "cd " + arg + " && pwd");
-      const np = r && r.ok ? String(r.output || "").trim().split("\n").pop() : "";
-      if (np) {
-        state.termCwd = np;
-        $("term-cwd").textContent = np.replace(/^.*\//, "") || "/";
-      } else {
-        out.textContent += (r && r.output ? r.output : "cd: directory not found") + "\n";
+    if (window.term_pty_start) {
+      await ensurePtyStarted();
+      if (state.ptyStarted && window.term_pty_write) {
+        await window.term_pty_write(cmd + "\n");
+        setTimeout(() => pollPtyOnce(), 40);
+        setTimeout(() => pollPtyOnce(), 160);
+        return;
       }
-      out.scrollTop = out.scrollHeight;
-      return;
     }
-    const res = await window.term_exec(cwd, cmd);
-    if (res && res.output) out.textContent += res.output + "\n";
-    out.scrollTop = out.scrollHeight;
+    if (!trimmed) return;
+    const cwd = state.termCwd || state.info.workspace;
+    if (out) out.textContent += "$ " + trimmed + "\n";
+    const res = await window.term_exec(cwd, trimmed);
+    if (res && res.output && out) out.textContent += res.output + "\n";
+    if (out) out.scrollTop = out.scrollHeight;
   }
 
   function renderDocTopics() {
@@ -3634,6 +4228,8 @@
     const list = [
       ["Command Palette", "Shift+Cmd+P"],
       ["Quick Open File", "Cmd+P"],
+      ["Go to Symbol in Workspace", "Cmd+T"],
+      ["Call Hierarchy", "Shift+Alt+H"],
       ["Go to Line", "Cmd+G"],
       ["Go to Definition", "F12"],
       ["Find All References", "Shift+F12"],
@@ -3649,6 +4245,7 @@
       ["Build / Run App", "Cmd+B / F5 (Cmd+R)"],
       ["Stop App or Debugger", "Shift+F5"],
       ["LLDB Step Over / Into / Out", "F10 / F11 / Shift+F11"],
+      ["LLDB Run to Cursor", "Ctrl+F10"],
       ["Form Designer <-> Code View", "F7 / Shift+F7"],
       ["Open Settings / Shortcuts", "Cmd+, / Command Palette"]
     ].filter(([desc, key]) => !q || desc.toLowerCase().includes(q) || key.toLowerCase().includes(q));
@@ -3656,6 +4253,29 @@
   }
 
   COMMANDS.push(
+    { label: "Go to Symbol in Workspace", key: "Cmd+T", run: () => openSymOpen() },
+    { label: "View: Call Hierarchy", key: "Shift+Alt+H", run: () => showCallHierarchy() },
+    { label: "Problems: Check Entire Workspace", key: "", run: () => checkWorkspace() },
+    { label: "Help: Strada Toolchain Doctor", key: "", run: () => openDoctorModal() },
+    { label: "Debug: Run to Cursor", key: "Ctrl+F10", run: () => dbgRunToCursor() },
+    { label: "Debug: Attach to Process (PID)", key: "", run: () => dbgAttachPid() },
+    { label: "Debug: Inspect CPU Registers", key: "", run: () => dbgInspectCommand("regs") },
+    { label: "Debug: Disassemble Frame", key: "", run: () => dbgInspectCommand("disasm") },
+    { label: "Git: Stash Changes", key: "", run: async () => {
+      const m = await showInputDialog("Git Stash", "", "Optional stash message:");
+      if (m === null) return;
+      const r = await window.git_stash_push(state.info.workspace, m);
+      setStatus((r && r.output) || "Stashed changes");
+      await refreshTree(); refreshGit();
+    } },
+    { label: "Git: Pop Latest Stash", key: "", run: async () => {
+      const r = await window.git_stash_pop(state.info.workspace, "");
+      setStatus((r && r.output) || "Popped stash");
+      await refreshTree(); refreshGit();
+    } },
+    { label: "Git: Active File History", key: "", run: () => openGitFileHistoryActive() },
+    { label: "Tests: Create New Test Suite", key: "", run: () => createNewTestFile() },
+    { label: "Tests: Re-run Failed Tests", key: "", run: () => runFailedTests() },
     { label: "View: Toggle Split Editor Right", key: "Cmd+\\", run: () => toggleSplitEditor() },
     { label: "Navigate: Back", key: "Ctrl+-", run: () => navigateBack() },
     { label: "Navigate: Forward", key: "Ctrl+Shift+-", run: () => navigateForward() },
@@ -4202,9 +4822,17 @@
       $("code-gutter").scrollTop = $("editor-scroll").scrollTop;
     });
     $("code-gutter").addEventListener("click", (ev) => {
-      const row = ev.target.closest(".gutter-line");
       const tab = activeTab();
-      if (!row || !tab || tab.isForm) return;
+      if (!tab || tab.isForm) return;
+      const foldEl = ev.target.closest(".g-fold");
+      if (foldEl) {
+        ev.stopPropagation();
+        const fl = parseInt(foldEl.dataset.fold, 10);
+        if (fl > 0) toggleFoldAtLine(tab, fl);
+        return;
+      }
+      const row = ev.target.closest(".gutter-line");
+      if (!row) return;
       const ln = parseInt(row.dataset.ln, 10);
       if (ln > 0) toggleBreakpoint(tab.path, ln);
     });
@@ -4409,6 +5037,56 @@
     $("search-input").addEventListener("keydown", (ev) => {
       if (ev.key === "Enter") runWorkspaceSearch();
     });
+    const bindSrchFlag = (id, key) => {
+      const el = $(id);
+      if (!el) return;
+      el.addEventListener("click", () => {
+        state.searchFlags[key] = !state.searchFlags[key];
+        el.classList.toggle("active", state.searchFlags[key]);
+        if ($("search-input").value.trim()) runWorkspaceSearch();
+      });
+    };
+    bindSrchFlag("srch-case-btn", "caseSens");
+    bindSrchFlag("srch-word-btn", "wholeWord");
+    bindSrchFlag("srch-regex-btn", "regex");
+    if ($("srch-glob-input")) $("srch-glob-input").addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") runWorkspaceSearch();
+    });
+
+    // External reload banner
+    if ($("reload-accept-btn")) $("reload-accept-btn").addEventListener("click", async () => {
+      const tab = activeTab();
+      if (!tab) return;
+      const r = await window.fs_read(tab.path);
+      if (r && r.ok) {
+        tab.content = r.content || "";
+        tab.savedContent = tab.content;
+        tab.dirty = false;
+        tab.foldStore = {};
+        if (window.file_mtime) {
+          const mt = await window.file_mtime(tab.path);
+          if (mt && mt.ok) tab.mtime = Number(mt.mtime) || 0;
+        }
+        $("code-input").value = tab.content;
+        renderTabs();
+        renderEditor();
+        runCheckNow();
+      }
+      $("reload-banner").classList.add("hidden");
+    });
+    if ($("reload-ignore-btn")) $("reload-ignore-btn").addEventListener("click", async () => {
+      const tab = activeTab();
+      if (tab && window.file_mtime) {
+        const mt = await window.file_mtime(tab.path);
+        if (mt && mt.ok) tab.mtime = Number(mt.mtime) || 0;
+      }
+      $("reload-banner").classList.add("hidden");
+    });
+    window.addEventListener("focus", checkActiveFileMtime);
+    setInterval(() => {
+      const tab = activeTab();
+      if (tab && !tab.isForm && document.hasFocus && document.hasFocus()) checkActiveFileMtime();
+    }, 5000);
 
     // Git Source Control
     $("git-refresh-btn").addEventListener("click", refreshGit);
@@ -4445,7 +5123,26 @@
       appendOutput("=== git push ===\n" + ((r && r.output) || ""), true);
       refreshGit();
     });
+    if ($("git-stash-btn")) $("git-stash-btn").addEventListener("click", async () => {
+      const msg = await showInputDialog("Git Stash Changes", "", "Optional stash message:");
+      if (msg === null) return;
+      const r = await window.git_stash_push(state.info.workspace, msg);
+      setStatus((r && r.ok) ? "Stashed working changes" : ((r && r.output) || "Stash failed"));
+      await refreshTree();
+      refreshGit();
+    });
+    if ($("git-stash-pop-btn")) $("git-stash-pop-btn").addEventListener("click", async () => {
+      const r = await window.git_stash_pop(state.info.workspace, "");
+      setStatus((r && r.ok) ? "Popped latest stash" : ((r && r.output) || "Pop failed"));
+      await refreshTree();
+      refreshGit();
+    });
+    if ($("git-file-hist-btn")) $("git-file-hist-btn").addEventListener("click", openGitFileHistoryActive);
     if ($("git-blame-btn")) $("git-blame-btn").addEventListener("click", openGitBlameActive);
+    if ($("diff-sbs-btn")) $("diff-sbs-btn").addEventListener("click", () => {
+      state.diffSbs = !state.diffSbs;
+      renderStage();
+    });
     $("git-stage-all-btn").addEventListener("click", async () => { await window.git_stage_all(state.info.workspace); refreshGit(); });
     $("git-commit-btn").addEventListener("click", async () => {
       const msg = $("git-msg").value.trim();
@@ -4476,7 +5173,11 @@
     $("dbg-over-btn").addEventListener("click", () => dbgStep("over"));
     $("dbg-into-btn").addEventListener("click", () => dbgStep("into"));
     $("dbg-out-btn").addEventListener("click", () => dbgStep("out"));
+    if ($("dbg-rtc-btn")) $("dbg-rtc-btn").addEventListener("click", dbgRunToCursor);
     $("dbg-stop-btn").addEventListener("click", () => dbgStep("stop"));
+    if ($("dbg-attach-btn")) $("dbg-attach-btn").addEventListener("click", dbgAttachPid);
+    if ($("dbg-regs-btn")) $("dbg-regs-btn").addEventListener("click", () => dbgInspectCommand("regs"));
+    if ($("dbg-disasm-btn")) $("dbg-disasm-btn").addEventListener("click", () => dbgInspectCommand("disasm"));
     $("dbg-watch-add").addEventListener("click", async () => {
       const e = $("dbg-watch-in").value.trim();
       if (!e) return;
@@ -4502,7 +5203,43 @@
 
     // Test Explorer
     $("tests-run-all-btn").addEventListener("click", runAllTests);
+    if ($("tests-run-failed-btn")) $("tests-run-failed-btn").addEventListener("click", runFailedTests);
+    if ($("tests-new-btn")) $("tests-new-btn").addEventListener("click", createNewTestFile);
     $("tests-refresh-btn").addEventListener("click", discoverTests);
+    if ($("test-filter")) $("test-filter").addEventListener("input", (ev) => {
+      state.testFilter = ev.target.value || "";
+      renderTestsSidebar();
+    });
+
+    // Symbol Search Modal (Cmd+T) & Toolchain Doctor Modal
+    if ($("symopen-modal")) $("symopen-modal").addEventListener("click", (ev) => {
+      if (ev.target === $("symopen-modal")) closeSymOpen();
+    });
+    if ($("symopen-input")) {
+      $("symopen-input").addEventListener("input", () => { state.symOpenIdx = 0; filterSymOpen(); });
+      $("symopen-input").addEventListener("keydown", (ev) => {
+        if (ev.key === "Escape") { closeSymOpen(); return; }
+        if (ev.key === "ArrowDown" && state.symOpenItems.length) {
+          ev.preventDefault();
+          state.symOpenIdx = (state.symOpenIdx + 1) % state.symOpenItems.length;
+          filterSymOpen();
+        } else if (ev.key === "ArrowUp" && state.symOpenItems.length) {
+          ev.preventDefault();
+          state.symOpenIdx = (state.symOpenIdx - 1 + state.symOpenItems.length) % state.symOpenItems.length;
+          filterSymOpen();
+        } else if (ev.key === "Enter" && state.symOpenItems[state.symOpenIdx]) {
+          ev.preventDefault();
+          const it = state.symOpenItems[state.symOpenIdx];
+          closeSymOpen();
+          openFile(it.file, it.line || 1);
+        }
+      });
+    }
+    if ($("doctor-close")) $("doctor-close").addEventListener("click", () => $("doctor-modal").classList.add("hidden"));
+    if ($("doctor-refresh")) $("doctor-refresh").addEventListener("click", openDoctorModal);
+    if ($("doctor-modal")) $("doctor-modal").addEventListener("click", (ev) => {
+      if (ev.target === $("doctor-modal")) $("doctor-modal").classList.add("hidden");
+    });
 
     // Quick Open Modal
     $("quickopen-modal").addEventListener("click", (ev) => {
@@ -4541,7 +5278,25 @@
     });
 
     // Terminal & Immediate Window (REPL) & Shortcuts Modal
+    if ($("term-ctrlc-btn")) $("term-ctrlc-btn").addEventListener("click", async () => {
+      if (window.term_pty_interrupt) await window.term_pty_interrupt();
+      setTimeout(() => pollPtyOnce(), 50);
+    });
+    if ($("term-restart-btn")) $("term-restart-btn").addEventListener("click", async () => {
+      if (window.term_pty_stop) await window.term_pty_stop();
+      state.ptyStarted = false;
+      $("term-out").innerHTML = "";
+      await ensurePtyStarted();
+      setTimeout(() => pollPtyOnce(), 120);
+    });
     $("term-input").addEventListener("keydown", (ev) => {
+      if (ev.ctrlKey && !ev.metaKey && ev.key.toLowerCase() === "c" &&
+          $("term-input").selectionStart === $("term-input").selectionEnd) {
+        ev.preventDefault();
+        if (window.term_pty_interrupt) window.term_pty_interrupt();
+        setTimeout(() => pollPtyOnce(), 50);
+        return;
+      }
       if (ev.key === "Enter") {
         ev.preventDefault();
         execTerminal();
@@ -4701,7 +5456,11 @@
         }
       } else if (ev.key === "F10" && state.dbg.active) {
         ev.preventDefault();
-        dbgStep("over");
+        if (ev.ctrlKey) dbgRunToCursor();
+        else dbgStep("over");
+      } else if (ev.altKey && ev.shiftKey && ev.key.toLowerCase() === "h") {
+        ev.preventDefault();
+        showCallHierarchy();
       } else if (ev.key === "F11" && state.dbg.active) {
         ev.preventDefault();
         dbgStep(ev.shiftKey ? "out" : "into");
@@ -4721,6 +5480,9 @@
       } else if ((ev.metaKey || ev.ctrlKey) && !ev.shiftKey && ev.key.toLowerCase() === "p") {
         ev.preventDefault();
         openQuickOpen();
+      } else if ((ev.metaKey || ev.ctrlKey) && !ev.shiftKey && ev.key.toLowerCase() === "t") {
+        ev.preventDefault();
+        openSymOpen();
       } else if ((ev.metaKey || ev.ctrlKey) && !ev.shiftKey && ev.key.toLowerCase() === "g") {
         ev.preventDefault();
         promptGoToLine();
@@ -4778,6 +5540,7 @@
           { label: "Auto-Suggest", key: "Ctrl+Space", run: () => { ta.focus(); maybeOpenAutocomplete(true); } },
           { label: "Go to Definition", key: "F12", run: () => goToDefinition() },
           { label: "Find All References", key: "Shift+F12", run: () => findAllReferences() },
+          { label: "Call Hierarchy", key: "Shift+Alt+H", run: () => showCallHierarchy() },
           { label: "Rename Symbol", key: "F2", run: () => renameSymbol() },
           { label: "Format Document", key: "Shift+Alt+F", run: () => formatDocument() },
           { label: "Find & Replace", key: "Cmd+F", run: () => { $("find-bar").classList.remove("hidden"); $("find-input").focus(); } },

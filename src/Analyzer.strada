@@ -373,3 +373,236 @@ func find_references(str $root, str $symbol) scalar {
     }
     return { "ok" => 1, "symbol" => $q, "matches" => \@matches };
 }
+
+func workspace_symbols(str $root, str $query) scalar {
+    my str $clean_root = Workspace::clean_path($root);
+    my str $qlc = lc(trim($query));
+    my array @syms = ();
+    my array @files = ();
+    Analyzer::_scan_strada_files($clean_root, $clean_root, \@files, 0);
+    my int $rlen = length($clean_root);
+
+    my int $fn = size(@files);
+    for (my int $fi = 0; $fi < $fn && $fi < 120; $fi = $fi + 1) {
+        if (size(@syms) >= 250) { last; }
+        my str $fp = $files[$fi];
+        my scalar $raw = core::slurp($fp);
+        if (!defined($raw)) { next; }
+        my str $rel = ($rlen > 0 && index($fp, $clean_root . "/") == 0)
+            ? substr($fp, $rlen + 1, length($fp) - $rlen - 1) : $fp;
+        my array @lines = split("\n", "" . $raw);
+        my str $cur_pkg = "";
+        my int $ln = 1;
+        foreach my str $line (@lines) {
+            my str $t = trim($line);
+            if ($t =~ /^package\s+([A-Za-z_][A-Za-z0-9_:]*)\s*;/) {
+                $cur_pkg = $1;
+                if (length($qlc) == 0 || index(lc($cur_pkg), $qlc) >= 0 || index(lc($rel), $qlc) >= 0) {
+                    push(@syms, {
+                        "kind"      => "package",
+                        "name"      => $cur_pkg,
+                        "fqname"    => $cur_pkg,
+                        "container" => "",
+                        "params"    => "",
+                        "ret"       => "",
+                        "signature" => "package " . $cur_pkg,
+                        "file"      => $fp,
+                        "rel"       => $rel,
+                        "line"      => $ln
+                    });
+                }
+            } elsif ($t =~ /^(?:(?:async|extern|private)\s+)?(?:func|fn)\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(([^)]*)\)\s*([A-Za-z0-9_<>]*)/) {
+                my str $fn_name = $1;
+                my str $params = trim($2);
+                my str $ret = length($3) > 0 ? $3 : "void";
+                my str $fq = length($cur_pkg) > 0 ? ($cur_pkg . "::" . $fn_name) : $fn_name;
+                if (length($qlc) == 0 || index(lc($fn_name), $qlc) >= 0 || index(lc($fq), $qlc) >= 0 || index(lc($rel), $qlc) >= 0) {
+                    push(@syms, {
+                        "kind"      => "func",
+                        "name"      => $fn_name,
+                        "fqname"    => $fq,
+                        "container" => $cur_pkg,
+                        "params"    => $params,
+                        "ret"       => $ret,
+                        "signature" => "func " . $fn_name . "(" . $params . ") " . $ret,
+                        "file"      => $fp,
+                        "rel"       => $rel,
+                        "line"      => $ln
+                    });
+                }
+            } elsif ($t =~ /^our\s+[A-Za-z0-9_<>]+\s+([\$\@\%][A-Za-z_][A-Za-z0-9_]*)/) {
+                my str $vname = $1;
+                my str $fq = length($cur_pkg) > 0 ? ($cur_pkg . "::" . $vname) : $vname;
+                if (length($qlc) == 0 || index(lc($vname), $qlc) >= 0 || index(lc($fq), $qlc) >= 0) {
+                    push(@syms, {
+                        "kind"      => "var",
+                        "name"      => $vname,
+                        "fqname"    => $fq,
+                        "container" => $cur_pkg,
+                        "params"    => "",
+                        "ret"       => "",
+                        "signature" => $t,
+                        "file"      => $fp,
+                        "rel"       => $rel,
+                        "line"      => $ln
+                    });
+                }
+            }
+            if (size(@syms) >= 250) { last; }
+            $ln = $ln + 1;
+        }
+    }
+    return { "ok" => 1, "symbols" => \@syms };
+}
+
+func _is_call_kw(str $name) int {
+    if ($name eq "if" || $name eq "elsif" || $name eq "else" || $name eq "while" ||
+        $name eq "for" || $name eq "foreach" || $name eq "my" || $name eq "our" ||
+        $name eq "return" || $name eq "func" || $name eq "fn" || $name eq "sizeof" ||
+        $name eq "defined" || $name eq "exists" || $name eq "length" || $name eq "substr" ||
+        $name eq "index" || $name eq "rindex" || $name eq "split" || $name eq "join" ||
+        $name eq "push" || $name eq "pop" || $name eq "size" || $name eq "int" ||
+        $name eq "num" || $name eq "str" || $name eq "lc" || $name eq "uc" ||
+        $name eq "trim" || $name eq "ref" || $name eq "keys" || $name eq "values" ||
+        $name eq "sort" || $name eq "say" || $name eq "warn" || $name eq "die" ||
+        $name eq "print" || $name eq "replace_all" || $name eq "shift" || $name eq "unshift") {
+        return 1;
+    }
+    return 0;
+}
+
+func _count_braces_delta(str $ln) int {
+    my int $d = 0;
+    my int $n = length($ln);
+    my int $in_str = 0;
+    for (my int $i = 0; $i < $n; $i = $i + 1) {
+        my str $c = substr($ln, $i, 1);
+        if ($c eq "\\" && $in_str == 1) { $i = $i + 1; next; }
+        if ($c eq "\"") { $in_str = $in_str ? 0 : 1; next; }
+        if ($in_str == 1) { next; }
+        if ($c eq "#") { last; }
+        if ($c eq "{") { $d = $d + 1; }
+        elsif ($c eq "}") { $d = $d - 1; }
+    }
+    return $d;
+}
+
+func call_hierarchy(str $root, str $symbol) scalar {
+    my str $q = trim($symbol);
+    my int $sep = rindex($q, "::");
+    if ($sep >= 0) {
+        $q = substr($q, $sep + 2, length($q) - $sep - 2);
+    }
+    if (length($q) == 0) {
+        return { "ok" => 1, "symbol" => $symbol, "incoming" => [], "outgoing" => [] };
+    }
+
+    my str $clean_root = Workspace::clean_path($root);
+    my int $rlen = length($clean_root);
+    my array @files = ();
+    Analyzer::_scan_strada_files($clean_root, $clean_root, \@files, 0);
+
+    my array @incoming = ();
+    my array @outgoing = ();
+    my hash %out_seen = ();
+    my int $qlen = length($q);
+
+    my int $fn = size(@files);
+    for (my int $fi = 0; $fi < $fn && $fi < 120; $fi = $fi + 1) {
+        my str $fp = $files[$fi];
+        my scalar $raw = core::slurp($fp);
+        if (!defined($raw)) { next; }
+        my str $rel = ($rlen > 0 && index($fp, $clean_root . "/") == 0)
+            ? substr($fp, $rlen + 1, length($fp) - $rlen - 1) : $fp;
+        my array @lines = split("\n", "" . $raw);
+        my str $cur_pkg = "";
+        my str $cur_fn = "<top>";
+        my int $in_target = 0;
+        my int $depth = 0;
+        my int $ln = 1;
+
+        foreach my str $line (@lines) {
+            my str $t = trim($line);
+            if ($t =~ /^package\s+([A-Za-z_][A-Za-z0-9_:]*)\s*;/) {
+                $cur_pkg = $1;
+            }
+            my int $is_def = 0;
+            if ($t =~ /^(?:(?:async|extern|private)\s+)?(?:func|fn)\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(/) {
+                $cur_fn = $1;
+                $is_def = 1;
+                if ($cur_fn eq $q) {
+                    $in_target = 1;
+                    $depth = 0;
+                } else {
+                    $in_target = 0;
+                }
+            }
+
+            if (!$is_def && index($line, $q) >= 0 && size(@incoming) < 120) {
+                my int $pos = 0;
+                my int $llen = length($line);
+                my int $found_call = 0;
+                while (1) {
+                    my int $idx = index($line, $q, $pos);
+                    if ($idx < 0) { last; }
+                    my str $before = $idx > 0 ? substr($line, $idx - 1, 1) : "";
+                    my int $is_prev_ok = (Analyzer::_is_ident_ch($before) == 0) ? 1 : 0;
+                    my int $after_pos = $idx + $qlen;
+                    while ($after_pos < $llen && substr($line, $after_pos, 1) eq " ") {
+                        $after_pos = $after_pos + 1;
+                    }
+                    if ($is_prev_ok == 1 && $after_pos < $llen && substr($line, $after_pos, 1) eq "(") {
+                        $found_call = 1;
+                        last;
+                    }
+                    $pos = $idx + 1;
+                }
+                if ($found_call == 1 && substr($t, 0, 1) ne "#") {
+                    my str $disp = length($t) > 120 ? (substr($t, 0, 120) . "...") : $t;
+                    push(@incoming, {
+                        "caller"    => length($cur_pkg) > 0 ? ($cur_pkg . "::" . $cur_fn) : $cur_fn,
+                        "container" => $cur_pkg,
+                        "file"      => $fp,
+                        "rel"       => $rel,
+                        "line"      => $ln,
+                        "text"      => $disp
+                    });
+                }
+            }
+
+            if ($in_target == 1) {
+                if (!$is_def && substr($t, 0, 1) ne "#" && size(@outgoing) < 120) {
+                    my str $scan = $t;
+                    while ($scan =~ /([A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)?)\s*\((.*)$/) {
+                        my str $callee = $1;
+                        $scan = $2;
+                        if (Analyzer::_is_call_kw($callee) == 0 && !exists(\%out_seen, $callee)) {
+                            $out_seen{$callee} = 1;
+                            my str $disp = length($t) > 120 ? (substr($t, 0, 120) . "...") : $t;
+                            push(@outgoing, {
+                                "callee" => $callee,
+                                "file"   => $fp,
+                                "rel"    => $rel,
+                                "line"   => $ln,
+                                "text"   => $disp
+                            });
+                        }
+                    }
+                }
+                $depth = $depth + Analyzer::_count_braces_delta($line);
+                if ($depth <= 0 && index($line, "}") >= 0) {
+                    $in_target = 0;
+                }
+            }
+
+            $ln = $ln + 1;
+        }
+    }
+
+    return {
+        "ok"       => 1,
+        "symbol"   => $symbol,
+        "incoming" => \@incoming,
+        "outgoing" => \@outgoing
+    };
+}

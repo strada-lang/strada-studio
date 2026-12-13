@@ -13,6 +13,7 @@ use ProjectMeta;
 use Git;
 use TestRunner;
 use Debugger;
+use Terminal;
 
 __C__ {
 #include <pthread.h>
@@ -526,6 +527,23 @@ func main(int $argc, array @argv) int {
         return JSON::encode(Workspace::list_make_targets(_arg_str($a, 0, $g_workspace)));
     });
 
+    WebView::bind_sync($w, "ws_search_adv", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(Workspace::search_files_adv(
+            _arg_str($a, 0, $g_workspace),
+            _arg_str($a, 1, ""),
+            _arg_int($a, 2, 0),
+            _arg_int($a, 3, 0),
+            _arg_int($a, 4, 0),
+            _arg_str($a, 5, "")
+        ));
+    });
+
+    WebView::bind_sync($w, "file_mtime", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(Workspace::file_mtime(_arg_str($a, 0, "")));
+    });
+
     # Code intelligence, diagnostics, build & run
     WebView::bind_sync($w, "code_check", func (str $req) str {
         my scalar $a = _decode_args($req);
@@ -550,6 +568,25 @@ func main(int $argc, array @argv) int {
     WebView::bind_sync($w, "code_find_refs", func (str $req) str {
         my scalar $a = _decode_args($req);
         return JSON::encode(Analyzer::find_references(_arg_str($a, 0, $g_workspace), _arg_str($a, 1, "")));
+    });
+
+    WebView::bind_sync($w, "analyzer_workspace_symbols", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(Analyzer::workspace_symbols(_arg_str($a, 0, $g_workspace), _arg_str($a, 1, "")));
+    });
+
+    WebView::bind_sync($w, "analyzer_call_hierarchy", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(Analyzer::call_hierarchy(_arg_str($a, 0, $g_workspace), _arg_str($a, 1, "")));
+    });
+
+    WebView::bind_sync($w, "code_check_workspace", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(Compiler::check_workspace(_arg_str($a, 0, $g_workspace), $g_strada_ui_dir));
+    });
+
+    WebView::bind_sync($w, "toolchain_doctor", func (str $req) str {
+        return JSON::encode(Compiler::toolchain_doctor($g_strada_ui_dir));
     });
 
     WebView::bind_sync($w, "profile_parse", func (str $req) str {
@@ -692,6 +729,31 @@ func main(int $argc, array @argv) int {
         return JSON::encode(Git::blame(_arg_str($a, 0, $g_workspace), _arg_str($a, 1, "")));
     });
 
+    WebView::bind_sync($w, "git_line_diff", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(Git::line_diff(_arg_str($a, 0, $g_workspace), _arg_str($a, 1, "")));
+    });
+
+    WebView::bind_sync($w, "git_stash_list", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(Git::stash_list(_arg_str($a, 0, $g_workspace)));
+    });
+
+    WebView::bind_sync($w, "git_stash_push", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(Git::stash_push(_arg_str($a, 0, $g_workspace), _arg_str($a, 1, "")));
+    });
+
+    WebView::bind_sync($w, "git_stash_pop", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(Git::stash_pop(_arg_str($a, 0, $g_workspace), _arg_str($a, 1, "")));
+    });
+
+    WebView::bind_sync($w, "git_file_history", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(Git::file_history(_arg_str($a, 0, $g_workspace), _arg_str($a, 1, ""), _arg_int($a, 2, 20)));
+    });
+
     # Test Explorer RPCs
     WebView::bind_sync($w, "test_discover", func (str $req) str {
         my scalar $a = _decode_args($req);
@@ -701,6 +763,11 @@ func main(int $argc, array @argv) int {
     WebView::bind_sync($w, "test_parse_tap", func (str $req) str {
         my scalar $a = _decode_args($req);
         return JSON::encode(TestRunner::parse_tap(_arg_str($a, 0, "")));
+    });
+
+    WebView::bind_sync($w, "tests_create_stub", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(TestRunner::create_test_stub(_arg_str($a, 0, $g_workspace), _arg_str($a, 1, "sample")));
     });
 
     WebView::bind($w, "test_run_file", func (str $id, str $req) void {
@@ -773,6 +840,34 @@ func main(int $argc, array @argv) int {
 
     WebView::bind_sync($w, "dbg_stop", func (str $req) str {
         return JSON::encode(Debugger::stop());
+    });
+
+    WebView::bind_sync($w, "dbg_select_frame", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(Debugger::select_frame(_arg_int($a, 0, 0)));
+    });
+
+    WebView::bind_sync($w, "dbg_run_to_cursor", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(Debugger::run_to_cursor(_arg_str($a, 0, ""), _arg_int($a, 1, 0)));
+    });
+
+    WebView::bind_sync($w, "dbg_set_var", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(Debugger::set_variable(_arg_str($a, 0, ""), _arg_str($a, 1, "")));
+    });
+
+    WebView::bind_sync($w, "dbg_attach_pid", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(Debugger::attach_pid(_arg_int($a, 0, 0)));
+    });
+
+    WebView::bind_sync($w, "dbg_registers", func (str $req) str {
+        return JSON::encode(Debugger::registers());
+    });
+
+    WebView::bind_sync($w, "dbg_disassemble", func (str $req) str {
+        return JSON::encode(Debugger::disassemble());
     });
 
     WebView::bind_sync($w, "code_build_ios", func (str $req) str {
@@ -874,6 +969,28 @@ func main(int $argc, array @argv) int {
         my str $dir = core::is_dir($cwd) == 1 ? $cwd : ".";
         my str $full = "cd " . Compiler::shell_quote($dir) . " && " . $tcmd . " </dev/null 2>&1";
         _launch_async($w, $id, $full, "", $dir, "", "cli", 3);
+    });
+
+    WebView::bind_sync($w, "term_pty_start", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(Terminal::start(_arg_str($a, 0, $g_workspace)));
+    });
+
+    WebView::bind_sync($w, "term_pty_write", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(Terminal::write_input(_arg_str($a, 0, "")));
+    });
+
+    WebView::bind_sync($w, "term_pty_read", func (str $req) str {
+        return JSON::encode(Terminal::read_output());
+    });
+
+    WebView::bind_sync($w, "term_pty_interrupt", func (str $req) str {
+        return JSON::encode(Terminal::interrupt());
+    });
+
+    WebView::bind_sync($w, "term_pty_stop", func (str $req) str {
+        return JSON::encode(Terminal::stop());
     });
 
     WebView::bind_sync($w, "docs_get", func (str $req) str {
@@ -1001,6 +1118,8 @@ func main(int $argc, array @argv) int {
     });
 
     WebView::run($w);
+    Terminal::stop();
+    Debugger::stop();
     WebView::destroy($w);
     return 0;
 }

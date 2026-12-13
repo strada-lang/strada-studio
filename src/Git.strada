@@ -234,3 +234,109 @@ func blame(str $root, str $rel_path) scalar {
     }
     return { "ok" => 1, "path" => $rp, "lines" => \@out, "raw" => "" . $r->{"output"} };
 }
+
+func line_diff(str $root, str $rel_path) scalar {
+    my str $rp = trim($rel_path);
+    if (Git::is_repo($root) != 1 || length($rp) == 0) {
+        return { "ok" => 0, "path" => $rp, "added" => [], "modified" => [], "deleted" => [] };
+    }
+    my scalar $r = Git::_git_cmd($root, "diff -U0 -- " . Compiler::shell_quote($rp));
+    my array @added = ();
+    my array @modified = ();
+    my array @deleted = ();
+    my array @lines = split("\n", "" . $r->{"output"});
+    foreach my str $ln (@lines) {
+        if ($ln =~ /^@@\s+-(\d+)(?:,(\d+))?\s+\+(\d+)(?:,(\d+))?\s+@@/) {
+            my int $old_cnt = (defined($2) && length($2) > 0) ? int($2) : 1;
+            my int $new_start = int($3);
+            my int $new_cnt = (defined($4) && length($4) > 0) ? int($4) : 1;
+            if ($old_cnt == 0 && $new_cnt > 0) {
+                for (my int $i = 0; $i < $new_cnt; $i = $i + 1) {
+                    push(@added, $new_start + $i);
+                }
+            } elsif ($old_cnt > 0 && $new_cnt == 0) {
+                push(@deleted, $new_start > 0 ? $new_start : 1);
+            } elsif ($old_cnt > 0 && $new_cnt > 0) {
+                for (my int $i = 0; $i < $new_cnt; $i = $i + 1) {
+                    push(@modified, $new_start + $i);
+                }
+            }
+        }
+    }
+    return {
+        "ok"       => 1,
+        "path"     => $rp,
+        "added"    => \@added,
+        "modified" => \@modified,
+        "deleted"  => \@deleted
+    };
+}
+
+func stash_list(str $root) scalar {
+    if (Git::is_repo($root) != 1) {
+        return { "ok" => 1, "stashes" => [] };
+    }
+    my scalar $r = Git::_git_cmd($root, "stash list --pretty=format:" . Compiler::shell_quote("%gd\t%s\t%cr"));
+    my array @stashes = ();
+    if ($r->{"code"} == 0) {
+        my array @lines = split("\n", "" . $r->{"output"});
+        foreach my str $ln (@lines) {
+            if (length(trim($ln)) == 0) { next; }
+            my array @parts = split("\t", $ln);
+            push(@stashes, {
+                "ref"     => size(@parts) >= 1 ? $parts[0] : "",
+                "subject" => size(@parts) >= 2 ? $parts[1] : "",
+                "when"    => size(@parts) >= 3 ? $parts[2] : ""
+            });
+        }
+    }
+    return { "ok" => 1, "stashes" => \@stashes };
+}
+
+func stash_push(str $root, str $msg) scalar {
+    if (Git::is_repo($root) != 1) {
+        return { "ok" => 0, "output" => "Not a Git repository." };
+    }
+    my str $m = trim($msg);
+    my str $cmd = length($m) > 0
+        ? ("stash push -u -m " . Compiler::shell_quote($m))
+        : "stash push -u";
+    my scalar $r = Git::_git_cmd($root, $cmd);
+    return { "ok" => ($r->{"code"} == 0 ? 1 : 0), "output" => "" . $r->{"output"} };
+}
+
+func stash_pop(str $root, str $ref) scalar {
+    if (Git::is_repo($root) != 1) {
+        return { "ok" => 0, "output" => "Not a Git repository." };
+    }
+    my str $rf = trim($ref);
+    my str $cmd = length($rf) > 0 ? ("stash pop " . Compiler::shell_quote($rf)) : "stash pop";
+    my scalar $r = Git::_git_cmd($root, $cmd);
+    return { "ok" => ($r->{"code"} == 0 ? 1 : 0), "output" => "" . $r->{"output"} };
+}
+
+func file_history(str $root, str $rel_path, int $limit) scalar {
+    my str $rp = trim($rel_path);
+    if (Git::is_repo($root) != 1 || length($rp) == 0) {
+        return { "ok" => 1, "path" => $rp, "commits" => [] };
+    }
+    my int $lim = $limit > 0 ? $limit : 20;
+    my scalar $r = Git::_git_cmd($root, "log -n " . $lim . " --pretty=format:" . Compiler::shell_quote("%h\t%s\t%cr\t%an") . " -- " . Compiler::shell_quote($rp));
+    my array @commits = ();
+    if ($r->{"code"} == 0) {
+        my array @lines = split("\n", "" . $r->{"output"});
+        foreach my str $ln (@lines) {
+            if (length(trim($ln)) == 0) { next; }
+            my array @parts = split("\t", $ln);
+            if (size(@parts) >= 2) {
+                push(@commits, {
+                    "hash"    => $parts[0],
+                    "subject" => $parts[1],
+                    "when"    => size(@parts) >= 3 ? $parts[2] : "",
+                    "author"  => size(@parts) >= 4 ? $parts[3] : ""
+                });
+            }
+        }
+    }
+    return { "ok" => 1, "path" => $rp, "commits" => \@commits };
+}

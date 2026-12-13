@@ -127,9 +127,15 @@
         </div>
 
         <div id="side-search" class="sidebar-body hidden">
-          <div class="search-box">
-            <input id="search-input" type="text" placeholder="Search in workspace..." />
+          <div class="search-box" style="flex-wrap:wrap;gap:4px;">
+            <input id="search-input" type="text" placeholder="Search in workspace..." style="flex:1;min-width:110px;" />
+            <button id="srch-case-btn" class="srch-flag" type="button" title="Match Case">Aa</button>
+            <button id="srch-word-btn" class="srch-flag" type="button" title="Whole Word">\b</button>
+            <button id="srch-regex-btn" class="srch-flag" type="button" title="Use Regular Expression">.*</button>
             <button id="search-go-btn" class="tb-btn">Go</button>
+          </div>
+          <div class="search-box" style="padding-top:4px;">
+            <input id="srch-glob-input" type="text" placeholder="Files to include (e.g. *.strada, src/*)" />
           </div>
           <div class="search-box" style="padding-top:4px;">
             <input id="replace-ws-input" type="text" placeholder="Replace across files..." />
@@ -144,6 +150,9 @@
             <div style="display:flex;gap:3px;">
               <button id="git-pull-btn" class="icon-btn" title="Git Pull">↓</button>
               <button id="git-push-btn" class="icon-btn" title="Git Push">↑</button>
+              <button id="git-stash-btn" class="icon-btn" title="Stash Changes">⊟</button>
+              <button id="git-stash-pop-btn" class="icon-btn" title="Pop Latest Stash">⊞</button>
+              <button id="git-file-hist-btn" class="icon-btn" title="Active File Git History">⏱</button>
               <button id="git-blame-btn" class="icon-btn" title="Git Blame Active File">☷</button>
               <button id="git-stage-all-btn" class="icon-btn" title="Stage All Changes">+</button>
               <button id="git-refresh-btn" class="icon-btn" title="Refresh Git Status">↻</button>
@@ -161,22 +170,28 @@
             <button id="git-commit-btn" class="tb-btn primary" type="button" style="width:100%;justify-content:center;">Commit Staged</button>
           </div>
           <div id="git-changes-list" class="git-list"></div>
+          <div id="git-stash-hdr" class="explorer-sec-hdr hidden" style="cursor:default;margin-top:4px;">STASHES</div>
+          <div id="git-stash-list" class="git-list"></div>
           <div class="explorer-sec-hdr" style="cursor:default;margin-top:4px;">RECENT COMMITS</div>
           <div id="git-log-list" class="git-log-list"></div>
         </div>
 
         <div id="side-debug" class="sidebar-body hidden">
-          <div class="dbg-toolbar">
+          <div class="dbg-toolbar" style="flex-wrap:wrap;">
             <button id="dbg-start-btn" class="tb-btn run" type="button" style="padding:3px 7px;font-size:11px;" title="Start / Continue (F5)">▶</button>
             <button id="dbg-over-btn" class="tb-btn" type="button" style="padding:3px 7px;font-size:11px;" title="Step Over (F10)">⤵</button>
             <button id="dbg-into-btn" class="tb-btn" type="button" style="padding:3px 7px;font-size:11px;" title="Step Into (F11)">↓</button>
             <button id="dbg-out-btn" class="tb-btn" type="button" style="padding:3px 7px;font-size:11px;" title="Step Out (Shift+F11)">↑</button>
+            <button id="dbg-rtc-btn" class="tb-btn" type="button" style="padding:3px 7px;font-size:11px;" title="Run to Cursor (Ctrl+F10)">⇥</button>
             <button id="dbg-stop-btn" class="tb-btn" type="button" style="padding:3px 7px;font-size:11px;color:var(--red);" title="Stop Debugger">■</button>
+            <button id="dbg-attach-btn" class="tb-btn" type="button" style="padding:3px 6px;font-size:10.5px;" title="Attach to Running PID">PID</button>
+            <button id="dbg-regs-btn" class="tb-btn" type="button" style="padding:3px 6px;font-size:10.5px;" title="Inspect CPU Registers">Regs</button>
+            <button id="dbg-disasm-btn" class="tb-btn" type="button" style="padding:3px 6px;font-size:10.5px;" title="Disassemble Frame">Asm</button>
           </div>
           <div id="dbg-state-pill" class="dbg-sec-hdr">IDLE</div>
           <div class="dbg-sec-hdr">CALL STACK</div>
           <div id="dbg-stack" class="dbg-list"></div>
-          <div class="dbg-sec-hdr">LOCALS</div>
+          <div class="dbg-sec-hdr">LOCALS <span style="font-weight:400;opacity:0.7;">(dbl-click to edit)</span></div>
           <div id="dbg-locals" class="dbg-list"></div>
           <div class="dbg-sec-hdr">WATCH</div>
           <div class="search-box" style="padding:4px 8px;">
@@ -194,9 +209,14 @@
         </div>
 
         <div id="side-tests" class="sidebar-body hidden">
-          <div class="dbg-toolbar">
-            <button id="tests-run-all-btn" class="tb-btn run" type="button" style="flex:1;justify-content:center;padding:4px 8px;font-size:11.5px;">▶ Run All Tests</button>
-            <button id="tests-refresh-btn" class="tb-btn" type="button" style="padding:4px 8px;font-size:11.5px;" title="Discover Tests">↻</button>
+          <div class="dbg-toolbar" style="flex-wrap:wrap;">
+            <button id="tests-run-all-btn" class="tb-btn run" type="button" style="flex:1;justify-content:center;padding:4px 6px;font-size:11px;">▶ All</button>
+            <button id="tests-run-failed-btn" class="tb-btn" type="button" style="padding:4px 6px;font-size:11px;color:var(--amber);" title="Re-run Failed Tests">↻ Failed</button>
+            <button id="tests-new-btn" class="tb-btn" type="button" style="padding:4px 6px;font-size:11px;" title="Create New Test File">+ New</button>
+            <button id="tests-refresh-btn" class="tb-btn" type="button" style="padding:4px 7px;font-size:11px;" title="Discover Tests">↻</button>
+          </div>
+          <div class="explorer-filter-row">
+            <input id="test-filter" type="text" placeholder="Filter tests..." />
           </div>
           <div id="test-summary" class="dbg-sec-hdr">No tests run yet</div>
           <div id="test-list" class="dbg-list" style="flex:1;"></div>
@@ -267,11 +287,21 @@
             <div class="diff-hdr">
               <span id="diff-title" style="font-family:var(--font-mono);font-weight:700;">Diff</span>
               <div style="display:flex;gap:6px;">
+                <button id="diff-sbs-btn" class="tb-btn" type="button" style="padding:2px 8px;font-size:11px;">◫ Side-by-Side</button>
                 <button id="diff-open-file-btn" class="tb-btn" type="button" style="padding:2px 8px;font-size:11px;">Open File</button>
                 <button id="diff-close-btn" class="tb-btn" type="button" style="padding:2px 8px;font-size:11px;">✕ Close Diff</button>
               </div>
             </div>
-            <pre id="diff-body" class="diff-body"></pre>
+            <div id="diff-body" class="diff-body"></div>
+          </div>
+
+          <!-- External File Change Reload Banner -->
+          <div id="reload-banner" class="reload-banner hidden">
+            <span id="reload-msg">File changed on disk outside Strada Studio.</span>
+            <div style="display:flex;gap:6px;">
+              <button id="reload-accept-btn" class="tb-btn primary" type="button" style="padding:2px 8px;font-size:11px;">Reload from Disk</button>
+              <button id="reload-ignore-btn" class="tb-btn" type="button" style="padding:2px 8px;font-size:11px;">Ignore</button>
+            </div>
           </div>
 
           <!-- Code Editor Stage -->
@@ -332,6 +362,11 @@
                     <button type="button" data-layout="grid2">Grid 2</button>
                     <button type="button" data-layout="grid3">Grid 3</button>
                     <button type="button" data-layout="horizontal">Row</button>
+                  </div>
+                  <div id="des-vp-seg" class="segmented" title="Responsive Preview Size">
+                    <button type="button" class="active" data-vp="desktop">Desktop</button>
+                    <button type="button" data-vp="tablet">Tablet</button>
+                    <button type="button" data-vp="mobile">Mobile</button>
                   </div>
                   <button id="des-menus-btn" class="tb-btn" type="button" title="Edit Application Menubar">☰ Menus</button>
                   <button id="des-view-code" class="tb-btn" type="button" title="Edit Form Events in Full Strada Code Editor (F7)">&lt;/&gt; View Code</button>
@@ -514,11 +549,18 @@
               </div>
             </div>
             <div id="pane-terminal" class="term-wrap hidden">
+              <div class="term-toolbar">
+                <span id="term-pty-status" style="font-size:11px;color:var(--teal);font-family:var(--font-mono);">PTY Shell</span>
+                <div style="display:flex;gap:6px;">
+                  <button id="term-ctrlc-btn" class="tb-btn" type="button" style="padding:1px 7px;font-size:10.5px;">Ctrl+C</button>
+                  <button id="term-restart-btn" class="tb-btn" type="button" style="padding:1px 7px;font-size:10.5px;">↻ Restart Shell</button>
+                </div>
+              </div>
               <pre id="term-out" class="term-out"></pre>
               <div class="term-in-row">
                 <span id="term-cwd">.</span>
                 <span>$</span>
-                <input id="term-input" type="text" placeholder="Run shell command (strada --version, make, git status)..." />
+                <input id="term-input" type="text" placeholder="Interactive PTY shell (strada, make, git, Ctrl+C supported)..." />
               </div>
             </div>
             <div id="pane-docs" class="docs-wrap hidden">
@@ -636,6 +678,28 @@
     <div class="modal" style="width:520px;">
       <input id="quickopen-input" type="text" placeholder="Go to file by name (Cmd+P)..." style="padding:8px 10px;border-radius:6px;border:1px solid var(--border);background:var(--bg);font-family:var(--font-mono);font-size:12.5px;outline:none;" />
       <div id="quickopen-list" class="palette-list"></div>
+    </div>
+  </div>
+
+  <!-- Go to Symbol in Workspace Modal (Cmd+T) -->
+  <div id="symopen-modal" class="modal-bg hidden">
+    <div class="modal" style="width:620px;">
+      <input id="symopen-input" type="text" placeholder="Go to Symbol in Workspace (Cmd+T) — function, package, variable..." style="padding:8px 10px;border-radius:6px;border:1px solid var(--border);background:var(--bg);font-family:var(--font-mono);font-size:12.5px;outline:none;" />
+      <div id="symopen-list" class="palette-list"></div>
+    </div>
+  </div>
+
+  <!-- Toolchain Health & Environment Doctor Modal -->
+  <div id="doctor-modal" class="modal-bg hidden">
+    <div class="modal" style="width:600px;max-height:82vh;">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <h3 style="margin:0;">🩺 Strada Toolchain Doctor</h3>
+        <div style="display:flex;gap:6px;">
+          <button id="doctor-refresh" class="tb-btn" type="button" style="padding:3px 9px;font-size:11px;">↻ Re-check</button>
+          <button id="doctor-close" class="icon-btn" type="button">✕</button>
+        </div>
+      </div>
+      <div id="doctor-body" style="display:flex;flex-direction:column;gap:6px;overflow:auto;max-height:58vh;"></div>
     </div>
   </div>
 

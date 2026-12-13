@@ -1,0 +1,243 @@
+package Terminal;
+version "1.0.0";
+
+__C__ {
+#ifdef __APPLE__
+#include <util.h>
+#elif !defined(_WIN32)
+#include <pty.h>
+#endif
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <errno.h>
+#include <signal.h>
+#include <termios.h>
+#include <sys/ioctl.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+
+static pid_t g_pty_pid = -1;
+static int g_pty_fd = -1;
+
+static void pty_stop_c(void) {
+    if (g_pty_fd >= 0) {
+        close(g_pty_fd);
+        g_pty_fd = -1;
+    }
+    if (g_pty_pid > 1) {
+        kill(-g_pty_pid, SIGTERM);
+        kill(g_pty_pid, SIGTERM);
+        int st = 0;
+        int waited = 0;
+        while (waited < 180) {
+            pid_t r = waitpid(g_pty_pid, &st, WNOHANG);
+            if (r != 0) {
+                g_pty_pid = -1;
+                return;
+            }
+            usleep(20000);
+            waited += 20;
+        }
+        kill(-g_pty_pid, SIGKILL);
+        kill(g_pty_pid, SIGKILL);
+        waitpid(g_pty_pid, &st, 0);
+        g_pty_pid = -1;
+    }
+}
+
+static int pty_start_c(const char *cwd) {
+    pty_stop_c();
+#ifndef _WIN32
+    struct winsize ws;
+    memset(&ws, 0, sizeof(ws));
+    ws.ws_row = 32;
+    ws.ws_col = 120;
+
+    int master_fd = -1;
+    pid_t pid = forkpty(&master_fd, NULL, NULL, &ws);
+    if (pid < 0) {
+        return -1;
+    }
+    if (pid == 0) {
+        if (cwd && cwd[0]) {
+            if (chdir(cwd) != 0) { /* ignore */ }
+        }
+        setenv("TERM", "xterm-256color", 1);
+        setenv("PS1", "$ ", 1);
+        setenv("PROMPT", "$ ", 1);
+        setenv("CLICOLOR", "1", 1);
+        long sc_max = sysconf(_SC_OPEN_MAX);
+        int maxfd = (sc_max > 3 && sc_max <= 1024) ? (int)sc_max : 1024;
+        for (int fd = 3; fd < maxfd; fd++) {
+            close(fd);
+        }
+        const char *sh = getenv("SHELL");
+        if (!sh || !sh[0] || access(sh, X_OK) != 0) {
+            sh = "/bin/zsh";
+            if (access(sh, X_OK) != 0) sh = "/bin/bash";
+            if (access(sh, X_OK) != 0) sh = "/bin/sh";
+        }
+        /* Use -f on zsh/bash to avoid slow/noisy rc hooks or unexpected prompts when desired, or run standard interactive shell */
+        char *argv[3];
+        argv[0] = (char *)sh;
+        if (strstr(sh, "zsh") != NULL) {
+            argv[1] = (char *)"-f";
+            argv[2] = NULL;
+        } else {
+            argv[1] = NULL;
+        }
+        execvp(sh, argv);
+        _exit(127);
+    }
+
+    int flags = fcntl(master_fd, F_GETFL, 0);
+    if (flags >= 0) {
+        fcntl(master_fd, F_SETFL, flags | O_NONBLOCK);
+    }
+    g_pty_fd = master_fd;
+    g_pty_pid = pid;
+    return (int)pid;
+#else
+    (void)cwd;
+    return -1;
+#endif
+}
+
+static int pty_is_alive_c(void) {
+    if (g_pty_pid <= 1) return 0;
+    int st = 0;
+    pid_t r = waitpid(g_pty_pid, &st, WNOHANG);
+    if (r == 0) return 1;
+    if (g_pty_fd >= 0) {
+        close(g_pty_fd);
+        g_pty_fd = -1;
+    }
+    g_pty_pid = -1;
+    return 0;
+}
+
+static int pty_write_c(const char *data, size_t len) {
+    if (g_pty_fd < 0 || !data || len == 0) return 0;
+    size_t sent = 0;
+    while (sent < len) {
+        ssize_t n = write(g_pty_fd, data + sent, len - sent);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                usleep(2000);
+                continue;
+            }
+            return 0;
+        }
+        sent += (size_t)n;
+    }
+    return 1;
+}
+
+static char *pty_read_c(void) {
+    if (g_pty_fd < 0) return strdup("");
+    size_t cap = 4096;
+    size_t len = 0;
+    char *buf = (char *)malloc(cap);
+    if (!buf) return strdup("");
+    buf[0] = '\0';
+
+    while (len < 32768) {
+        char tmp[2048];
+        ssize_t n = read(g_pty_fd, tmp, sizeof(tmp));
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            /* EAGAIN, EWOULDBLOCK, EIO on macOS/Linux PTY drain */
+            break;
+        }
+        if (n == 0) break;
+        if (len + (size_t)n + 1 > cap) {
+            cap = (len + (size_t)n + 1024) * 2;
+            char *nb = (char *)realloc(buf, cap);
+            if (!nb) break;
+            buf = nb;
+        }
+        memcpy(buf + len, tmp, (size_t)n);
+        len += (size_t)n;
+        buf[len] = '\0';
+    }
+    return buf;
+}
+
+static void pty_interrupt_c(void) {
+    if (g_pty_fd >= 0) {
+        char etx = 0x03;
+        (void)write(g_pty_fd, &etx, 1);
+        pid_t fg = tcgetpgrp(g_pty_fd);
+        if (fg > 1) {
+            kill(-fg, SIGINT);
+        }
+    }
+}
+}
+
+func start(str $cwd) scalar {
+    my str $dir = (length($cwd) > 0 && core::is_dir($cwd) == 1) ? $cwd : ".";
+    my int $pid = 0;
+    __C__ {
+        char *d = strada_to_str(dir);
+        int p = pty_start_c(d);
+        free(d);
+        strada_decref(pid);
+        pid = strada_new_int(p);
+    }
+    return {
+        "ok"  => ($pid > 0 ? 1 : 0),
+        "pid" => $pid
+    };
+}
+
+func is_alive() int {
+    my int $a = 0;
+    __C__ {
+        strada_decref(a);
+        a = strada_new_int(pty_is_alive_c());
+    }
+    return $a;
+}
+
+func write_input(str $data) scalar {
+    my int $ok = 0;
+    __C__ {
+        char *d = strada_to_str(data);
+        int r = pty_write_c(d ? d : "", d ? strlen(d) : 0);
+        free(d);
+        strada_decref(ok);
+        ok = strada_new_int(r);
+    }
+    return { "ok" => $ok };
+}
+
+func read_output() scalar {
+    my str $out = "";
+    __C__ {
+        char *r = pty_read_c();
+        strada_decref(out);
+        out = strada_new_str(r ? r : "");
+        free(r);
+    }
+    my int $alive = Terminal::is_alive();
+    return { "ok" => 1, "alive" => $alive, "output" => $out };
+}
+
+func interrupt() scalar {
+    __C__ {
+        pty_interrupt_c();
+    }
+    return { "ok" => 1 };
+}
+
+func stop() scalar {
+    __C__ {
+        pty_stop_c();
+    }
+    return { "ok" => 1, "alive" => 0 };
+}

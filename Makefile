@@ -24,12 +24,13 @@ else
                        echo "gtk+-3.0 webkit2gtk-4.0"))
     WK_LIBS := $(shell pkg-config --libs $(WK_PKG) 2>/dev/null)
     WEBVIEW_CFLAGS  = -DWEBVIEW_STATIC -I$(WEBVIEW_INC)
-    WEBVIEW_LDFLAGS = $(WEBVIEW_A) $(WK_LIBS) -lstdc++ -ldl -lpthread
+    WEBVIEW_LDFLAGS = $(WEBVIEW_A) $(WK_LIBS) -lstdc++ -ldl -lpthread -lutil
+    TEST_LDFLAGS    = -lutil
     EXE_EXT         =
 endif
 
-MODULES = src/Workspace.strada src/Settings.strada src/Compiler.strada src/Analyzer.strada src/FormCodeGen.strada src/FormHandlers.strada src/ProjectMeta.strada src/ProjectGen.strada src/Git.strada src/TestRunner.strada src/Debugger.strada
-MOD_OBJS = src/Workspace.o src/Settings.o src/Compiler.o src/Analyzer.o src/FormCodeGen.o src/FormHandlers.o src/ProjectMeta.o src/ProjectGen.o src/Git.o src/TestRunner.o src/Debugger.o
+MODULES = src/Workspace.strada src/Settings.strada src/Compiler.strada src/Analyzer.strada src/FormCodeGen.strada src/FormHandlers.strada src/ProjectMeta.strada src/ProjectGen.strada src/Git.strada src/TestRunner.strada src/Debugger.strada src/Terminal.strada
+MOD_OBJS = src/Workspace.o src/Settings.o src/Compiler.o src/Analyzer.o src/FormCodeGen.o src/FormHandlers.o src/ProjectMeta.o src/ProjectGen.o src/Git.o src/TestRunner.o src/Debugger.o src/Terminal.o
 
 TARGET = strada-studio$(EXE_EXT)
 TEST_BIN = t/test_studio$(EXE_EXT)
@@ -61,7 +62,7 @@ open-app: app
 	open "$(APP_BUNDLE)"
 
 $(TEST_BIN): t/test_studio.strada $(MOD_OBJS)
-	$(STRADA) t/test_studio.strada -o $(TEST_BIN)
+	$(STRADA) t/test_studio.strada -o $(TEST_BIN) $(TEST_LDFLAGS)
 
 test: $(TEST_BIN)
 	./$(TEST_BIN)

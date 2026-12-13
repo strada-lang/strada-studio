@@ -124,6 +124,7 @@
       this.dragIndex = -1;
       this._tbFilter = "";
       this._previewTabIdx = {};
+      this.viewportMode = "desktop";
       this._restoringHistory = false;
       this.history = global.UndoHistory ? new global.UndoHistory(this.toJSON(), 0, 0) : null;
 
@@ -157,6 +158,12 @@
         b.addEventListener("click", () => {
           this.form.layout = b.dataset.layout || "vertical";
           this._changed();
+        });
+      });
+      document.querySelectorAll("#des-vp-seg button").forEach((b) => {
+        b.addEventListener("click", () => {
+          this.viewportMode = b.dataset.vp || "desktop";
+          this.render();
         });
       });
 
@@ -440,6 +447,9 @@
       document.querySelectorAll("#des-layout-seg button").forEach((b) => {
         b.classList.toggle("active", b.dataset.layout === lay);
       });
+      document.querySelectorAll("#des-vp-seg button").forEach((b) => {
+        b.classList.toggle("active", b.dataset.vp === this.viewportMode);
+      });
       const menuBtn = document.getElementById("des-menus-btn");
       if (menuBtn) menuBtn.classList.toggle("active", this.inspectorMode === "menu");
       this._renderCanvas();
@@ -507,6 +517,7 @@
       const body = document.createElement("div");
       body.innerHTML = this._renderWidgetMock(w);
       if (w.type === "tabs") {
+        const selT = Number(this._previewTabIdx[w.id]) || 0;
         body.querySelectorAll(".mock-tab").forEach((tbEl) => {
           tbEl.addEventListener("click", (ev) => {
             ev.stopPropagation();
@@ -516,6 +527,16 @@
             this.render();
           });
         });
+        const nestedHost = body.querySelector(".nested-tab-children");
+        if (nestedHost) {
+          const children = this.form.widgets
+            .map((cw, ci) => ({ cw, ci }))
+            .filter((o) => o.cw.type !== "tabs" && String(o.cw.tabParent || "") === String(w.id || "") && (parseInt(o.cw.tabPage, 10) || 0) === selT);
+          if (children.length > 0) {
+            nestedHost.innerHTML = "";
+            children.forEach((o) => nestedHost.appendChild(this._buildWidgetNode(o.cw, o.ci)));
+          }
+        }
       }
       const evs = collectWidgetEvents(w);
       const evKeys = Object.keys(evs);
@@ -535,7 +556,7 @@
       const layout = this.form.layout || "vertical";
       const isMobile = eng === "mobile";
       const frame = document.createElement("div");
-      frame.className = "preview-frame engine-" + eng;
+      frame.className = "preview-frame engine-" + eng + " vp-" + (isMobile ? "mobile" : this.viewportMode);
 
       if (isMobile) {
         frame.innerHTML = '<div class="phone-notch"><div class="phone-island"></div></div>';
@@ -652,7 +673,9 @@
 
       let curRowName = "";
       let curRowEl = null;
+      const tabsIdSet = new Set(this.form.widgets.filter((tw) => tw.type === "tabs").map((tw) => String(tw.id || "")));
       this.form.widgets.forEach((w, idx) => {
+        if (w.type !== "tabs" && w.tabParent && tabsIdSet.has(String(w.tabParent))) return;
         const node = this._buildWidgetNode(w, idx);
         const rg = String(w.rowGroup || "").trim();
         if (rg && layout !== "horizontal") {
@@ -727,7 +750,7 @@
           const selT = Math.min(first.length - 1, Math.max(0, Number(this._previewTabIdx[w.id]) || 0));
           return '<div class="mock-tabs"><div class="mock-tab-bar">' +
             first.map((t, i) => '<div class="mock-tab' + (i === selT ? " active" : "") + '" data-ti="' + i + '">' + esc(t) + "</div>").join("") +
-            '</div><div class="mock-tab-body">' + esc(clist[selT] || (first[selT] + " page content")) + "</div></div>";
+            '</div><div class="mock-tab-body"><div class="nested-tab-children">' + esc(clist[selT] || (first[selT] + " page content")) + "</div></div></div>";
         }
         case "table": {
           const cols = Array.isArray(w.columns) ? w.columns : String(w.columns || "Name,Value").split(",").map((s) => s.trim()).filter(Boolean);
@@ -795,6 +818,19 @@
           '<div class="prop-row"><label>Horizontal Row Group (optional)</label><input id="wp-rg" placeholder="e.g. actions" value="' + esc(w.rowGroup || "") + '"></div>' +
           '<div class="prop-row" style="padding-bottom:5px;"><label><input id="wp-exp" type="checkbox"' + (w.expand ? " checked" : "") + "> Fill</label></div>" +
           "</div>";
+        const tabParents = this.form.widgets.filter((tw) => tw.type === "tabs" && tw.id !== w.id);
+        if (w.type !== "tabs" && tabParents.length > 0) {
+          const curLoc = w.tabParent ? (w.tabParent + "::" + (parseInt(w.tabPage, 10) || 0)) : "";
+          let optsHtml = '<option value=""' + (!curLoc ? " selected" : "") + ">Root Form</option>";
+          tabParents.forEach((tp) => {
+            const pnames = Array.isArray(tp.tabs) ? tp.tabs : String(tp.tabs || "General,Details").split(",").map((s) => s.trim()).filter(Boolean);
+            (pnames.length ? pnames : ["Tab 1"]).forEach((pn, pi) => {
+              const vkey = tp.id + "::" + pi;
+              optsHtml += '<option value="' + esc(vkey) + '"' + (curLoc === vkey ? " selected" : "") + ">" + esc(tp.id + " → " + pn) + "</option>";
+            });
+          });
+          html += '<div class="prop-row"><label>Container / Tab Page</label><select id="wp-tab-loc">' + optsHtml + "</select></div>";
+        }
         if (layout === "grid2" || layout === "grid3") {
           const maxSp = layout === "grid3" ? 3 : 2;
           const sp = Math.min(maxSp, Math.max(1, parseInt(w.colSpan, 10) || 1));
@@ -896,10 +932,28 @@
       if (w) {
         const defBtn = document.getElementById("wp-edit-def");
         if (defBtn) defBtn.addEventListener("click", () => this.openHandlerForWidget(w, defaultEventForType(w.type)));
-        bind("wp-id", (e) => { w.id = e.target.value; this._changed(); });
+        bind("wp-id", (e) => {
+          const oldId = w.id;
+          w.id = e.target.value;
+          if (w.type === "tabs" && oldId) {
+            this.form.widgets.forEach((cw) => { if (cw.tabParent === oldId) cw.tabParent = w.id; });
+          }
+          this._changed();
+        });
         bind("wp-rg", (e) => { w.rowGroup = e.target.value; this._changed(); });
         const expEl = document.getElementById("wp-exp");
         if (expEl) expEl.addEventListener("change", (e) => { w.expand = e.target.checked ? 1 : 0; this._changed(); });
+        const tabLocEl = document.getElementById("wp-tab-loc");
+        if (tabLocEl) tabLocEl.addEventListener("change", (e) => {
+          const v = e.target.value;
+          if (!v) { delete w.tabParent; delete w.tabPage; }
+          else {
+            const sep = v.lastIndexOf("::");
+            w.tabParent = v.slice(0, sep);
+            w.tabPage = parseInt(v.slice(sep + 2), 10) || 0;
+          }
+          this._changed();
+        });
         const csEl = document.getElementById("wp-cspan");
         if (csEl) csEl.addEventListener("change", (e) => { w.colSpan = parseInt(e.target.value, 10) || 1; this._changed(); });
         bind("wp-text", (e) => { w.text = e.target.value; this._changed(); });

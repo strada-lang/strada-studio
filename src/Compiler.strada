@@ -389,8 +389,15 @@ func check_code(str $file_path, str $content, str $strada_ui_dir) scalar {
         }
     }
 
+    my str $run_dir = $dir;
+    if (core::basename($dir) eq "src" && ($content =~ /use\s+lib\s+["']src["']/ || $content =~ /use\s+lib\s+["']\.\.\/strada-ui/)) {
+        my str $up = "" . (core::dirname($dir) // "");
+        if (length($up) > 0 && core::is_dir($up) == 1) {
+            $run_dir = $up;
+        }
+    }
     core::spew($tmp_path, $check_src);
-    my str $cmd = "cd " . Compiler::shell_quote($dir) . " && " .
+    my str $cmd = "cd " . Compiler::shell_quote($run_dir) . " && " .
                   Compiler::shell_quote(Compiler::strada_bin()) . " --check " .
                   Compiler::shell_quote($tmp_path) . " 2>&1";
     my scalar $res = Compiler::run_cmd_capture($cmd);
@@ -724,4 +731,136 @@ func eval_immediate(str $cwd, str $code, str $strada_ui_dir) scalar {
         "code"   => $run->{"code"},
         "output" => "" . $run->{"output"}
     };
+}
+
+func _scan_ws_strada(str $root, str $cur, scalar $out, int $depth) void {
+    if ($depth > 4 || size($out) >= 40) { return; }
+    my scalar $raw = core::readdir($cur);
+    if (!defined($raw)) { return; }
+    my array @entries = sort($raw);
+    foreach my str $name (@entries) {
+        if ($name eq ".git" || $name eq "vendor" || $name eq "build" ||
+            $name eq "node_modules" || $name eq ".DS_Store" || $name eq ".gradle") { next; }
+        if (index($name, ".strada_studio_tmp") == 0) { next; }
+        my str $full = ($cur eq "/" ? "" : $cur) . "/" . $name;
+        if (core::is_dir($full) == 1) {
+            Compiler::_scan_ws_strada($root, $full, $out, $depth + 1);
+        } elsif (length($name) > 7 && substr($name, length($name) - 7, 7) eq ".strada") {
+            push($out, $full);
+            if (size($out) >= 40) { return; }
+        }
+    }
+}
+
+func check_workspace(str $root, str $strada_ui_dir) scalar {
+    my array @files = ();
+    my str $clean = $root;
+    while (length($clean) > 1 && substr($clean, length($clean) - 1, 1) eq "/") {
+        $clean = substr($clean, 0, length($clean) - 1);
+    }
+    if (core::is_dir($clean) == 1) {
+        Compiler::_scan_ws_strada($clean, $clean, \@files, 0);
+    }
+    my array @diags = ();
+    my int $errs = 0;
+    my int $warns = 0;
+    my int $rlen = length($clean);
+    my int $fn = size(@files);
+    for (my int $i = 0; $i < $fn; $i = $i + 1) {
+        my str $fp = $files[$i];
+        my str $rel = ($rlen > 0 && index($fp, $clean . "/") == 0)
+            ? substr($fp, $rlen + 1, length($fp) - $rlen - 1) : $fp;
+        my scalar $raw = core::slurp($fp);
+        if (!defined($raw)) { next; }
+        my scalar $res = Compiler::check_code($fp, "" . $raw, $strada_ui_dir);
+        my scalar $fdiags = $res->{"diagnostics"};
+        if (defined($fdiags) && ref($fdiags) eq "ARRAY") {
+            for (my int $j = 0; $j < size($fdiags); $j = $j + 1) {
+                my scalar $d = $fdiags->[$j];
+                $d->{"file"} = $fp;
+                $d->{"rel"} = $rel;
+                if (($d->{"severity"} // "") eq "warning") { $warns = $warns + 1; }
+                else { $errs = $errs + 1; }
+                push(@diags, $d);
+            }
+        }
+    }
+    return {
+        "ok"            => ($errs == 0 ? 1 : 0),
+        "files_checked" => $fn,
+        "errors"        => $errs,
+        "warnings"      => $warns,
+        "diagnostics"   => \@diags
+    };
+}
+
+func _first_line(str $s) str {
+    my array @ls = split("\n", $s);
+    if (size(@ls) > 0) { return trim($ls[0]); }
+    return trim($s);
+}
+
+func toolchain_doctor(str $strada_ui_dir) scalar {
+    my array @checks = ();
+
+    my str $sbin = Compiler::strada_bin();
+    my scalar $r_st = Compiler::run_cmd_capture(Compiler::shell_quote($sbin) . " --version </dev/null 2>&1");
+    push(@checks, {
+        "name"   => "Strada Compiler (" . $sbin . ")",
+        "ok"     => ($r_st->{"code"} == 0 ? 1 : 0),
+        "detail" => ($r_st->{"code"} == 0 ? Compiler::_first_line("" . $r_st->{"output"}) : "Not found in PATH")
+    });
+
+    my scalar $r_cc = Compiler::run_cmd_capture("cc --version </dev/null 2>&1");
+    push(@checks, {
+        "name"   => "C Compiler (cc)",
+        "ok"     => ($r_cc->{"code"} == 0 ? 1 : 0),
+        "detail" => ($r_cc->{"code"} == 0 ? Compiler::_first_line("" . $r_cc->{"output"}) : "Not found")
+    });
+
+    my scalar $r_lldb = Compiler::run_cmd_capture("lldb --version </dev/null 2>&1");
+    push(@checks, {
+        "name"   => "LLDB Debugger",
+        "ok"     => ($r_lldb->{"code"} == 0 ? 1 : 0),
+        "detail" => ($r_lldb->{"code"} == 0 ? Compiler::_first_line("" . $r_lldb->{"output"}) : "Not found")
+    });
+
+    my scalar $r_git = Compiler::run_cmd_capture("git --version </dev/null 2>&1");
+    push(@checks, {
+        "name"   => "Git",
+        "ok"     => ($r_git->{"code"} == 0 ? 1 : 0),
+        "detail" => ($r_git->{"code"} == 0 ? Compiler::_first_line("" . $r_git->{"output"}) : "Not found")
+    });
+
+    my scalar $r_gtk = Compiler::run_cmd_capture("pkg-config --modversion gtk4 </dev/null 2>&1");
+    push(@checks, {
+        "name"   => "GTK 4 (pkg-config)",
+        "ok"     => ($r_gtk->{"code"} == 0 ? 1 : 0),
+        "detail" => ($r_gtk->{"code"} == 0 ? ("gtk4 " . trim("" . $r_gtk->{"output"})) : "gtk4 not found via pkg-config")
+    });
+
+    my str $libui_a = $strada_ui_dir . "/libui/vendor/libui-ng/build/meson-out/libui.a";
+    push(@checks, {
+        "name"   => "libui-ng Static Library",
+        "ok"     => (core::is_file($libui_a) == 1 ? 1 : 0),
+        "detail" => (core::is_file($libui_a) == 1 ? $libui_a : ("Missing: " . $libui_a))
+    });
+
+    my str $wv_a = $strada_ui_dir . "/webview/build/libwebview.a";
+    push(@checks, {
+        "name"   => "WebView Static Library",
+        "ok"     => (core::is_file($wv_a) == 1 ? 1 : 0),
+        "detail" => (core::is_file($wv_a) == 1 ? $wv_a : ("Missing: " . $wv_a))
+    });
+
+    my str $sg_l = $strada_ui_dir . "/stradagui/backends/libui/StradaGUI.strada";
+    my str $sg_g = $strada_ui_dir . "/stradagui/backends/gtk4/StradaGUI.strada";
+    my int $sg_ok = (core::is_file($sg_l) == 1 && core::is_file($sg_g) == 1) ? 1 : 0;
+    push(@checks, {
+        "name"   => "StradaGUI Portable Kit",
+        "ok"     => $sg_ok,
+        "detail" => ($sg_ok ? "libui + gtk4 backends ready" : "Missing StradaGUI backend files")
+    });
+
+    return { "ok" => 1, "checks" => \@checks };
 }

@@ -135,9 +135,9 @@ static void dbg_stop_c(void) {
     }
 }
 
-static int dbg_start_c(const char *bin, const char *cwd, char **init_out) {
+static int dbg_start_impl_c(const char *bin, const char *cwd, char **init_out, int allow_empty) {
     dbg_stop_c();
-    if (!bin || !bin[0]) {
+    if (!allow_empty && (!bin || !bin[0])) {
         *init_out = strdup("Missing binary path");
         return 0;
     }
@@ -177,7 +177,7 @@ static int dbg_start_c(const char *bin, const char *cwd, char **init_out) {
         char *argv[4];
         argv[0] = (char *)"lldb";
         argv[1] = (char *)"--no-lldbinit";
-        argv[2] = (char *)bin;
+        argv[2] = (bin && bin[0]) ? (char *)bin : NULL;
         argv[3] = NULL;
         execvp("lldb", argv);
         _exit(127);
@@ -207,6 +207,14 @@ static int dbg_start_c(const char *bin, const char *cwd, char **init_out) {
         *init_out = banner;
     }
     return 1;
+}
+
+static int dbg_start_c(const char *bin, const char *cwd, char **init_out) {
+    return dbg_start_impl_c(bin, cwd, init_out, 0);
+}
+
+static int dbg_start_empty_c(char **init_out) {
+    return dbg_start_impl_c(NULL, NULL, init_out, 1);
 }
 
 static char *dbg_send_c(const char *cmd, int timeout_ms) {
@@ -244,7 +252,8 @@ static char *dbg_send_c(const char *cmd, int timeout_ms) {
     int wait_stop = 0;
     if (cmd && (strcmp(cmd, "run") == 0 || strcmp(cmd, "next") == 0 ||
                 strcmp(cmd, "step") == 0 || strcmp(cmd, "finish") == 0 ||
-                strcmp(cmd, "continue") == 0 || strncmp(cmd, "process launch", 14) == 0)) {
+                strcmp(cmd, "continue") == 0 || strncmp(cmd, "process launch", 14) == 0 ||
+                strncmp(cmd, "process attach", 14) == 0)) {
         wait_stop = 1;
     }
     return dbg_read_until_prompt_ex_c(timeout_ms, wait_stop);
@@ -612,6 +621,97 @@ func eval_expr(str $expr) scalar {
 func raw_command(str $cmd) scalar {
     if (Debugger::is_active() != 1) { return { "ok" => 0, "output" => "Debugger is not active." }; }
     my str $out = Debugger::_send($cmd, 4000);
+    return { "ok" => 1, "output" => $out };
+}
+
+func select_frame(int $index) scalar {
+    if (Debugger::is_active() != 1) {
+        return { "ok" => 0, "active" => 0, "output" => "Not debugging" };
+    }
+    my str $sel_out = Debugger::_send("frame select " . $index, 2500);
+    my scalar $st = Debugger::_inspect_current($sel_out);
+    $st->{"selected_frame"} = $index;
+    my scalar $frames = $st->{"frames"};
+    if (defined($frames) && ref($frames) eq "ARRAY") {
+        for (my int $i = 0; $i < size($frames); $i = $i + 1) {
+            my scalar $fr = $frames->[$i];
+            if (int($fr->{"index"} // -1) == $index && length("" . ($fr->{"file"} // "")) > 0) {
+                $st->{"file"} = $fr->{"file"};
+                $st->{"line"} = int($fr->{"line"} // 0);
+                last;
+            }
+        }
+    }
+    return $st;
+}
+
+func run_to_cursor(str $file, int $line) scalar {
+    if (Debugger::is_active() != 1) {
+        return { "ok" => 0, "active" => 0, "output" => "Not debugging" };
+    }
+    if ($line <= 0) {
+        return { "ok" => 0, "active" => 1, "output" => "Invalid line number" };
+    }
+    my str $bp_out = Debugger::_send("breakpoint set --file " . core::basename($file) . " --line " . $line . " --one-shot true", 2500);
+    my str $cont_out = Debugger::_send("continue", 8000);
+    return Debugger::_inspect_current($bp_out . "\n" . $cont_out);
+}
+
+func set_variable(str $name, str $value) scalar {
+    if (Debugger::is_active() != 1) {
+        return { "ok" => 0, "output" => "Not debugging", "locals" => [] };
+    }
+    my str $t = trim($name);
+    if (substr($t, 0, 1) eq "\$" || substr($t, 0, 1) eq "@" || substr($t, 0, 1) eq "%") {
+        $t = substr($t, 1, length($t) - 1);
+    }
+    my str $out = Debugger::_send("expr " . $t . " = " . trim($value), 3000);
+    my scalar $st = Debugger::_inspect_current($out);
+    return {
+        "ok"     => (index($out, "error:") >= 0 ? 0 : 1),
+        "name"   => $t,
+        "output" => trim($out),
+        "locals" => $st->{"locals"}
+    };
+}
+
+func attach_pid(int $pid) scalar {
+    if ($pid <= 1) {
+        return { "ok" => 0, "active" => 0, "output" => "Invalid PID: " . $pid, "frames" => [], "locals" => [] };
+    }
+    my int $started = 0;
+    my str $init_out = "";
+    __C__ {
+        char *iout = NULL;
+        int ok = dbg_start_empty_c(&iout);
+        strada_decref(started); started = strada_new_int(ok);
+        strada_decref(init_out); init_out = strada_new_str(iout ? iout : "");
+        free(iout);
+    }
+    if ($started != 1) {
+        return { "ok" => 0, "active" => 0, "output" => $init_out, "frames" => [], "locals" => [] };
+    }
+    my str $aout = Debugger::_send("process attach --pid " . $pid, 8000);
+    if (index($aout, "error:") >= 0 && index($aout, "stopped") < 0) {
+        Debugger::stop();
+        return { "ok" => 0, "active" => 0, "output" => $init_out . "\n" . $aout, "frames" => [], "locals" => [] };
+    }
+    return Debugger::_inspect_current($aout);
+}
+
+func registers() scalar {
+    if (Debugger::is_active() != 1) {
+        return { "ok" => 0, "output" => "Debugger is not active." };
+    }
+    my str $out = Debugger::_send("register read", 3000);
+    return { "ok" => 1, "output" => $out };
+}
+
+func disassemble() scalar {
+    if (Debugger::is_active() != 1) {
+        return { "ok" => 0, "output" => "Debugger is not active." };
+    }
+    my str $out = Debugger::_send("disassemble --frame", 3000);
     return { "ok" => 1, "output" => $out };
 }
 

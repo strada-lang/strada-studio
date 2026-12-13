@@ -3,6 +3,17 @@ version "1.0.0";
 
 use JSON;
 
+__C__ {
+#include <sys/stat.h>
+#include <regex.h>
+#include <string.h>
+#include <stdlib.h>
+
+static int ws_is_ident_ch_c(unsigned char c) {
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
+}
+}
+
 func clean_path(str $p) str {
     my str $res = $p;
     while (length($res) > 1 && substr($res, length($res) - 1, 1) eq "/") {
@@ -473,4 +484,213 @@ func list_make_targets(str $root) scalar {
         }
     }
     return { "ok" => 1, "has_makefile" => 1, "targets" => \@targets };
+}
+
+func file_mtime(str $path) scalar {
+    my int $exists = 0;
+    my int $mtime = 0;
+    my int $fsize = 0;
+    __C__ {
+        char *p = strada_to_str(path);
+        struct stat st;
+        if (p && stat(p, &st) == 0) {
+            strada_decref(exists); exists = strada_new_int(1);
+            strada_decref(mtime);  mtime  = strada_new_int((long long)st.st_mtime);
+            strada_decref(fsize);  fsize  = strada_new_int((long long)st.st_size);
+        }
+        free(p);
+    }
+    return { "ok" => 1, "exists" => $exists, "mtime" => $mtime, "size" => $fsize };
+}
+
+func _glob_match_one(str $pattern, str $text) int {
+    my int $pi = 0;
+    my int $ti = 0;
+    my int $star_p = -1;
+    my int $star_t = 0;
+    my int $plen = length($pattern);
+    my int $tlen = length($text);
+    while ($ti < $tlen) {
+        my str $pc = $pi < $plen ? substr($pattern, $pi, 1) : "";
+        my str $tc = substr($text, $ti, 1);
+        if ($pi < $plen && ($pc eq "?" || $pc eq $tc)) {
+            $pi = $pi + 1;
+            $ti = $ti + 1;
+        } elsif ($pi < $plen && $pc eq "*") {
+            $star_p = $pi;
+            $star_t = $ti;
+            $pi = $pi + 1;
+        } elsif ($star_p >= 0) {
+            $pi = $star_p + 1;
+            $star_t = $star_t + 1;
+            $ti = $star_t;
+        } else {
+            return 0;
+        }
+    }
+    while ($pi < $plen && substr($pattern, $pi, 1) eq "*") {
+        $pi = $pi + 1;
+    }
+    return $pi == $plen ? 1 : 0;
+}
+
+func _matches_glob(str $glob_filter, str $name, str $rel) int {
+    my str $gf = trim($glob_filter);
+    if (length($gf) == 0) { return 1; }
+    my array @pats = split(",", $gf);
+    foreach my str $rawp (@pats) {
+        my str $p = trim($rawp);
+        if (length($p) == 0) { next; }
+        if (index($p, "/") >= 0) {
+            if (Workspace::_glob_match_one($p, $rel) == 1) { return 1; }
+        } else {
+            if (Workspace::_glob_match_one($p, $name) == 1) { return 1; }
+        }
+    }
+    return 0;
+}
+
+func _line_match_adv(str $line, str $query, int $is_regex, int $case_sens, int $whole_word) int {
+    my int $col = 0;
+    if ($is_regex == 1) {
+        __C__ {
+            char *ln = strada_to_str(line);
+            char *pat = strada_to_str(query);
+            int cs = (int)strada_to_int(case_sens);
+            int ww = (int)strada_to_int(whole_word);
+            regex_t re;
+            int flags = REG_EXTENDED | (cs ? 0 : REG_ICASE);
+            if (regcomp(&re, pat ? pat : "", flags) == 0) {
+                regmatch_t pm[1];
+                size_t off = 0;
+                size_t llen = ln ? strlen(ln) : 0;
+                while (off <= llen && regexec(&re, ln + off, 1, pm, 0) == 0) {
+                    if (pm[0].rm_so < 0) break;
+                    size_t ms = off + (size_t)pm[0].rm_so;
+                    size_t me = off + (size_t)pm[0].rm_eo;
+                    int ok_w = 1;
+                    if (ww) {
+                        if (ms > 0 && ws_is_ident_ch_c((unsigned char)ln[ms - 1])) ok_w = 0;
+                        if (me < llen && ws_is_ident_ch_c((unsigned char)ln[me])) ok_w = 0;
+                    }
+                    if (ok_w) {
+                        strada_decref(col);
+                        col = strada_new_int((long long)(ms + 1));
+                        break;
+                    }
+                    if (pm[0].rm_eo <= 0) off++;
+                    else off += (size_t)pm[0].rm_eo;
+                }
+                regfree(&re);
+            } else {
+                strada_decref(col);
+                col = strada_new_int(-1);
+            }
+            free(ln); free(pat);
+        }
+        return $col;
+    }
+
+    my str $hay = $case_sens ? $line : lc($line);
+    my str $ndl = $case_sens ? $query : lc($query);
+    my int $qlen = length($ndl);
+    my int $hlen = length($hay);
+    my int $pos = 0;
+    while (1) {
+        my int $idx = index($hay, $ndl, $pos);
+        if ($idx < 0) { return 0; }
+        if ($whole_word == 1) {
+            my int $ok_w = 1;
+            if ($idx > 0) {
+                my str $b = substr($line, $idx - 1, 1);
+                if ($b =~ /[A-Za-z0-9_]/) { $ok_w = 0; }
+            }
+            if ($idx + $qlen < $hlen) {
+                my str $a = substr($line, $idx + $qlen, 1);
+                if ($a =~ /[A-Za-z0-9_]/) { $ok_w = 0; }
+            }
+            if ($ok_w == 1) { return $idx + 1; }
+        } else {
+            return $idx + 1;
+        }
+        $pos = $idx + 1;
+    }
+    return 0;
+}
+
+func _validate_regex(str $query, int $case_sens) str {
+    my str $err = "";
+    __C__ {
+        char *pat = strada_to_str(query);
+        int cs = (int)strada_to_int(case_sens);
+        regex_t re;
+        int flags = REG_EXTENDED | (cs ? 0 : REG_ICASE);
+        int rc = regcomp(&re, pat ? pat : "", flags);
+        if (rc != 0) {
+            char ebuf[256];
+            regerror(rc, &re, ebuf, sizeof(ebuf));
+            strada_decref(err);
+            err = strada_new_str(ebuf);
+        } else {
+            regfree(&re);
+        }
+        free(pat);
+    }
+    return $err;
+}
+
+func _search_adv_dir(str $root, str $cur, str $query, int $is_regex, int $case_sens, int $whole_word, str $glob_filter, scalar $matches, int $depth) void {
+    if ($depth > 4 || size($matches) >= 150) { return; }
+    my scalar $raw = core::readdir($cur);
+    if (!defined($raw)) { return; }
+    my array @entries = sort($raw);
+    my int $rlen = length($root);
+    foreach my str $name (@entries) {
+        if (size($matches) >= 150) { last; }
+        if (Workspace::should_skip_name($name)) { next; }
+        my str $full = Workspace::join_path($cur, $name);
+        my str $rel = ($rlen > 0 && index($full, $root . "/") == 0)
+            ? substr($full, $rlen + 1, length($full) - $rlen - 1) : $full;
+        if (core::is_dir($full) == 1) {
+            Workspace::_search_adv_dir($root, $full, $query, $is_regex, $case_sens, $whole_word, $glob_filter, $matches, $depth + 1);
+        } elsif (Workspace::_is_searchable_file($name) && Workspace::_matches_glob($glob_filter, $name, $rel) == 1) {
+            my scalar $txt = core::slurp($full);
+            if (!defined($txt)) { next; }
+            my array @lines = split("\n", "" . $txt);
+            my int $ln = 1;
+            foreach my str $line (@lines) {
+                my int $col = Workspace::_line_match_adv($line, $query, $is_regex, $case_sens, $whole_word);
+                if ($col > 0) {
+                    my str $trimmed = trim($line);
+                    if (length($trimmed) > 140) { $trimmed = substr($trimmed, 0, 140) . "..."; }
+                    push($matches, {
+                        "path" => $full,
+                        "rel"  => $rel,
+                        "line" => $ln,
+                        "col"  => $col,
+                        "text" => $trimmed
+                    });
+                    if (size($matches) >= 150) { last; }
+                }
+                $ln = $ln + 1;
+            }
+        }
+    }
+}
+
+func search_files_adv(str $root, str $query, int $is_regex, int $case_sens, int $whole_word, str $glob_filter) scalar {
+    my array @matches = ();
+    my str $q = trim($query);
+    if (length($q) == 0) {
+        return { "ok" => 1, "query" => $q, "matches" => \@matches };
+    }
+    if ($is_regex == 1) {
+        my str $rerr = Workspace::_validate_regex($q, $case_sens);
+        if (length($rerr) > 0) {
+            return { "ok" => 0, "error" => "Invalid regex: " . $rerr, "matches" => [] };
+        }
+    }
+    my str $clean = Workspace::clean_path($root);
+    Workspace::_search_adv_dir($clean, $clean, $q, $is_regex, $case_sens, $whole_word, $glob_filter, \@matches, 0);
+    return { "ok" => 1, "query" => $q, "matches" => \@matches };
 }
