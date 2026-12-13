@@ -180,6 +180,74 @@ func _menubar_list(scalar $form) scalar {
     return [];
 }
 
+func _context_menu_list(scalar $form) scalar {
+    if (defined($form) && exists($form, "contextMenu") && ref($form->{"contextMenu"}) eq "ARRAY") {
+        return $form->{"contextMenu"};
+    }
+    return [];
+}
+
+func _form_events(scalar $form) scalar {
+    my hash %evs = ();
+    if (defined($form) && exists($form, "events") && ref($form->{"events"}) eq "HASH") {
+        my scalar $raw = $form->{"events"};
+        my array @keys = keys(%{$raw});
+        for (my int $i = 0; $i < size(@keys); $i = $i + 1) {
+            my str $k = $keys[$i];
+            if (defined($raw->{$k}) && length(trim("" . $raw->{$k})) > 0) {
+                $evs{$k} = "" . $raw->{$k};
+            }
+        }
+    }
+    return \%evs;
+}
+
+func _ctx_menu_item_action(scalar $it, int $idx) str {
+    my str $lbl = FormCodeGen::_hget_str($it, "label", "Item");
+    my str $act = FormCodeGen::_hget_str($it, "action", "");
+    if (length(trim($act)) == 0) {
+        $act = length(trim($lbl)) > 0 ? $lbl : ("ctx_" . $idx);
+    }
+    return $act;
+}
+
+func _ctx_menu_arr_lit(scalar $items) str {
+    my str $lit = "[";
+    my int $n = defined($items) && ref($items) eq "ARRAY" ? size($items) : 0;
+    for (my int $i = 0; $i < $n; $i = $i + 1) {
+        if ($i > 0) { $lit = $lit . ", "; }
+        my scalar $it = $items->[$i];
+        my str $itype = FormCodeGen::_hget_str($it, "type", "item");
+        if ($itype eq "separator" || $itype eq "-") {
+            $lit = $lit . "{ \"type\" => \"separator\" }";
+        } else {
+            my str $lbl = FormCodeGen::_hget_str($it, "label", "Item");
+            my str $act = FormCodeGen::_ctx_menu_item_action($it, $i);
+            $lit = $lit . "{ \"label\" => \"" . FormCodeGen::esc_str($lbl) . "\", \"action\" => \"" . FormCodeGen::esc_str($act) . "\" }";
+        }
+    }
+    $lit = $lit . "]";
+    return $lit;
+}
+
+func _ctx_menu_dispatch(scalar $items, str $pkg, str $ctx_expr, str $indent) str {
+    my str $out = "";
+    my int $n = defined($items) && ref($items) eq "ARRAY" ? size($items) : 0;
+    for (my int $i = 0; $i < $n; $i = $i + 1) {
+        my scalar $it = $items->[$i];
+        my str $itype = FormCodeGen::_hget_str($it, "type", "item");
+        if ($itype eq "separator" || $itype eq "-") { next; }
+        my str $act = FormCodeGen::_ctx_menu_item_action($it, $i);
+        my str $handler = FormCodeGen::_hget_str($it, "onClick", "");
+        if (length(trim($handler)) > 0) {
+            $out = $out . $indent . "if (\$act eq \"" . FormCodeGen::esc_str($act) . "\") {\n" .
+                   FormCodeGen::_emit_action($indent . "    ", $handler, $pkg, $ctx_expr) .
+                   $indent . "}\n";
+        }
+    }
+    return $out;
+}
+
 func _widget_events(scalar $w) scalar {
     my hash %evs = ();
     if (defined($w) && exists($w, "events") && ref($w->{"events"}) eq "HASH") {
@@ -237,6 +305,20 @@ func _form_uses_handlers(scalar $form) int {
             }
         }
     }
+    my scalar $fevs = FormCodeGen::_form_events($form);
+    my array @fk = keys(%{$fevs});
+    for (my int $fi = 0; $fi < size(@fk); $fi = $fi + 1) {
+        if (FormCodeGen::_is_handler_ident($fevs->{$fk[$fi]}) == 1) {
+            return 1;
+        }
+    }
+    my scalar $ctx_menu = FormCodeGen::_context_menu_list($form);
+    for (my int $ci = 0; $ci < size($ctx_menu); $ci = $ci + 1) {
+        my str $ch = FormCodeGen::_hget_str($ctx_menu->[$ci], "onClick", "");
+        if (FormCodeGen::_is_handler_ident($ch) == 1) {
+            return 1;
+        }
+    }
     return 0;
 }
 
@@ -256,7 +338,8 @@ func _libui_ctx(str $win_expr, str $wid, str $ev) str {
            FormCodeGen::esc_str($wid) . "\", \"event\" => \"" . FormCodeGen::esc_str($ev) .
            "\", \"get_text\" => \$fn_get_text, \"set_text\" => \$fn_set_text, \"alert\" => \$fn_alert" .
            ", \"get_checked\" => \$fn_get_checked, \"set_checked\" => \$fn_set_checked" .
-           ", \"get_value\" => \$fn_get_value, \"set_value\" => \$fn_set_value }, \"FormContext\")";
+           ", \"get_value\" => \$fn_get_value, \"set_value\" => \$fn_set_value" .
+           ", \"show_context_menu\" => \$fn_show_context_menu }, \"FormContext\")";
 }
 
 func _gtk4_ctx(str $wid, str $ev) str {
@@ -264,7 +347,8 @@ func _gtk4_ctx(str $wid, str $ev) str {
            FormCodeGen::esc_str($wid) . "\", \"event\" => \"" . FormCodeGen::esc_str($ev) .
            "\", \"get_text\" => \$fn_get_text, \"set_text\" => \$fn_set_text, \"alert\" => \$fn_alert" .
            ", \"get_checked\" => \$fn_get_checked, \"set_checked\" => \$fn_set_checked" .
-           ", \"get_value\" => \$fn_get_value, \"set_value\" => \$fn_set_value }, \"FormContext\")";
+           ", \"get_value\" => \$fn_get_value, \"set_value\" => \$fn_set_value" .
+           ", \"show_context_menu\" => \$fn_show_context_menu }, \"FormContext\")";
 }
 
 func _emit_form_context_pkg(str $next_pkg) str {
@@ -310,6 +394,10 @@ func _emit_form_context_pkg(str $next_pkg) str {
         "}\n" .
         "func widget(scalar \$self) str { return \"\" . (\$self->{\"widget\"} // \"\"); }\n" .
         "func event(scalar \$self) str  { return \"\" . (\$self->{\"event\"} // \"\"); }\n" .
+        "func show_context_menu(scalar \$self, scalar \$items, scalar \$cb) void {\n" .
+        "    my scalar \$fn = \$self->{\"show_context_menu\"};\n" .
+        "    if (defined(\$fn)) { \$fn->(\$items, \$cb); }\n" .
+        "}\n" .
         "func handle(scalar \$self, str \$id) int {\n" .
         "    my scalar \$ws = \$self->{\"widgets\"};\n" .
         "    if (defined(\$ws) && exists(\$ws, \$id)) { return int(\$ws->{\$id}); }\n" .
@@ -839,7 +927,10 @@ func _emit_libui_widget(scalar $w, int $idx, str $pkg, scalar $all_widgets) scal
             }
             if (exists($evs, "onRightClick")) {
                 my str $ctx = FormCodeGen::_libui_ctx("\$win", $wid, "onRightClick");
-                $out = $out . "            if (\$me->{\"down\"} == 3) {\n" . FormCodeGen::_emit_action("                ", $evs->{"onRightClick"}, $pkg, $ctx) . "            }\n";
+                $out = $out . "            if (\$me->{\"down\"} == 3) {\n" .
+                       "                \$state{\"mouse_x\"} = \$me->{\"x\"};\n" .
+                       "                \$state{\"mouse_y\"} = \$me->{\"y\"};\n" .
+                       FormCodeGen::_emit_action("                ", $evs->{"onRightClick"}, $pkg, $ctx) . "            }\n";
             }
             $out = $out . "        }";
         }
@@ -929,6 +1020,13 @@ func _emit_libui_widget(scalar $w, int $idx, str $pkg, scalar $all_widgets) scal
 
     $out = $out . "    \$widgets{\"" . $wid . "\"} = " . $v . ";\n";
     $out = $out . "    \$wtypes{\"" . $wid . "\"} = \"" . $wtype . "\";\n";
+    if ($wtype ne "canvas" && exists($evs, "onRightClick")) {
+        my str $rctx = FormCodeGen::_libui_ctx("\$win", $wid, "onRightClick");
+        $out = $out . "    libui::control_on_right_click(" . $v . ", func (int \$ctrl, num \$x, num \$y) void {\n" .
+               "        \$state{\"mouse_x\"} = \$x;\n" .
+               "        \$state{\"mouse_y\"} = \$y;\n" .
+               FormCodeGen::_emit_action("        ", $evs->{"onRightClick"}, $pkg, $rctx) . "    });\n";
+    }
     my scalar $ty = FormCodeGen::_typography_info($w);
     if ($ty->{"has_any"} == 1 && ($wtype eq "label" || $wtype eq "button" || $wtype eq "entry" || $wtype eq "password" || $wtype eq "search" || $wtype eq "textarea" || $wtype eq "checkbox" || $wtype eq "switch" || $wtype eq "link" || $wtype eq "badge" || $wtype eq "togglebutton" || $wtype eq "statusbar")) {
         $out = $out . "    libui::control_set_text_style(" . $v . ", \"" . FormCodeGen::esc_str($ty->{"family"}) . "\", " .
@@ -1044,6 +1142,9 @@ func generate_libui(scalar $form, str $strada_ui_dir) str {
         $out = $out . "    };\n";
         $out = $out . "    my scalar \$fn_alert = func (str \$t, str \$m) void {\n";
         $out = $out . "        libui::msg_box(\$state{\"window\"}, \$t, \$m);\n";
+        $out = $out . "    };\n";
+        $out = $out . "    my scalar \$fn_show_context_menu = func (scalar \$items, scalar \$cb) void {\n";
+        $out = $out . "        libui::show_context_menu(\$state{\"window\"}, \$items, \$cb);\n";
         $out = $out . "    };\n";
     }
     $out = $out . "\n";
@@ -1184,6 +1285,28 @@ func generate_libui(scalar $form, str $strada_ui_dir) str {
     }
 
     $out = $out . "    libui::window_set_child(\$win, \$root);\n";
+    my scalar $fevs = FormCodeGen::_form_events($form);
+    my scalar $ctx_menu = FormCodeGen::_context_menu_list($form);
+    my int $no_ctx = FormCodeGen::_hget_int($form, "disableDefaultContextMenu", 0);
+    if (exists($fevs, "onRightClick") || size($ctx_menu) > 0) {
+        my str $fctx = FormCodeGen::_libui_ctx("\$win", "form", "onRightClick");
+        $out = $out . "    libui::control_on_right_click(\$win, func (int \$ctrl, num \$x, num \$y) void {\n";
+        $out = $out . "        \$state{\"mouse_x\"} = \$x;\n";
+        $out = $out . "        \$state{\"mouse_y\"} = \$y;\n";
+        if (exists($fevs, "onRightClick")) {
+            $out = $out . FormCodeGen::_emit_action("        ", $fevs->{"onRightClick"}, $pkg, $fctx);
+        }
+        if (size($ctx_menu) > 0) {
+            my str $cctx = FormCodeGen::_libui_ctx("\$win", "context_menu", "onClick");
+            $out = $out . "        my scalar \$ctx_items = " . FormCodeGen::_ctx_menu_arr_lit($ctx_menu) . ";\n";
+            $out = $out . "        libui::show_context_menu(\$win, \$ctx_items, func (str \$act) void {\n";
+            $out = $out . FormCodeGen::_ctx_menu_dispatch($ctx_menu, $pkg, $cctx, "            ");
+            $out = $out . "        });\n";
+        }
+        $out = $out . "    });\n";
+    } elsif ($no_ctx != 0) {
+        $out = $out . "    libui::control_disable_context_menu(\$win);\n";
+    }
     $out = $out . "    libui::control_show(\$win);\n";
     $out = $out . "    libui::run();\n";
     $out = $out . "    libui::uninit();\n";
@@ -1817,7 +1940,9 @@ func _emit_gtk4_widget(scalar $w, int $idx, str $pkg, scalar $all_widgets) scala
         }
         if (exists($evs, "onRightClick")) {
             my str $ctx = FormCodeGen::_gtk4_ctx($wid, "onRightClick");
-            $out = $out . "        gtk4::widget_on_click(" . $v . ", 3, func (int \$w, int \$np, num \$x, num \$y) void {\n" .
+            $out = $out . "        gtk4::widget_on_right_click(" . $v . ", func (int \$w, num \$x, num \$y) void {\n" .
+                   "            \$state{\"mouse_x\"} = \$x;\n" .
+                   "            \$state{\"mouse_y\"} = \$y;\n" .
                    FormCodeGen::_emit_action("            ", $evs->{"onRightClick"}, $pkg, $ctx) . "        });\n";
         }
         if ($wtype ne "button" && exists($evs, "onClick")) {
@@ -1925,6 +2050,11 @@ func generate_gtk4(scalar $form, str $strada_ui_dir) str {
         $out = $out . "        };\n";
         $out = $out . "        my scalar \$fn_alert = func (str \$t, str \$m) void {\n";
         $out = $out . "            gtk4::alert_dialog_show(\$win, \$t, \$m, [\"OK\"], undef);\n";
+        $out = $out . "        };\n";
+        $out = $out . "        my scalar \$fn_show_context_menu = func (scalar \$items, scalar \$cb) void {\n";
+        $out = $out . "            my num \$mx = exists(\\%state, \"mouse_x\") ? (0.0 + \$state{\"mouse_x\"}) : -1.0;\n";
+        $out = $out . "            my num \$my = exists(\\%state, \"mouse_y\") ? (0.0 + \$state{\"mouse_y\"}) : -1.0;\n";
+        $out = $out . "            gtk4::show_context_menu(\$win, \$items, \$mx, \$my, \$cb);\n";
         $out = $out . "        };\n";
     }
     $out = $out . "\n";
@@ -2044,6 +2174,28 @@ func generate_gtk4(scalar $form, str $strada_ui_dir) str {
     } else {
         $out = $out . "        gtk4::window_set_child(\$win, \$root);\n";
     }
+    my scalar $fevs = FormCodeGen::_form_events($form);
+    my scalar $ctx_menu = FormCodeGen::_context_menu_list($form);
+    my int $no_ctx = FormCodeGen::_hget_int($form, "disableDefaultContextMenu", 0);
+    if (exists($fevs, "onRightClick") || size($ctx_menu) > 0) {
+        my str $fctx = FormCodeGen::_gtk4_ctx("form", "onRightClick");
+        $out = $out . "        gtk4::widget_on_right_click(\$win, func (int \$w, num \$x, num \$y) void {\n";
+        $out = $out . "            \$state{\"mouse_x\"} = \$x;\n";
+        $out = $out . "            \$state{\"mouse_y\"} = \$y;\n";
+        if (exists($fevs, "onRightClick")) {
+            $out = $out . FormCodeGen::_emit_action("            ", $fevs->{"onRightClick"}, $pkg, $fctx);
+        }
+        if (size($ctx_menu) > 0) {
+            my str $cctx = FormCodeGen::_gtk4_ctx("context_menu", "onClick");
+            $out = $out . "            my scalar \$ctx_items = " . FormCodeGen::_ctx_menu_arr_lit($ctx_menu) . ";\n";
+            $out = $out . "            gtk4::show_context_menu(\$win, \$ctx_items, \$x, \$y, func (str \$act) void {\n";
+            $out = $out . FormCodeGen::_ctx_menu_dispatch($ctx_menu, $pkg, $cctx, "                ");
+            $out = $out . "            });\n";
+        }
+        $out = $out . "        });\n";
+    } elsif ($no_ctx != 0) {
+        $out = $out . "        gtk4::widget_disable_context_menu(\$win);\n";
+    }
     $out = $out . "        gtk4::window_present(\$win);\n";
     $out = $out . "    });\n\n";
     $out = $out . "    my int \$rc = gtk4::application_run(\$app);\n";
@@ -2077,7 +2229,7 @@ func _dom_event_attrs(str $wid, scalar $evs, int $is_button) str {
         $attrs = $attrs . " ondblclick=\"invokeEvent('" . $wid . "','onDoubleClick')\"";
     }
     if (exists($evs, "onRightClick")) {
-        $attrs = $attrs . " oncontextmenu=\"event.preventDefault();invokeEvent('" . $wid . "','onRightClick')\"";
+        $attrs = $attrs . " oncontextmenu=\"event.preventDefault();event.stopPropagation();window.__stradaLastMouse={x:event.clientX,y:event.clientY};invokeEvent('" . $wid . "','onRightClick')\"";
     }
     return $attrs;
 }
@@ -2368,6 +2520,11 @@ func _build_html_form(scalar $form, int $is_mobile) str {
     $html = $html . "  .strada-grid { display: grid; gap: 8px; padding: 8px; border: 1px solid #334155; border-radius: 8px; background: #0f172a; }\n";
     $html = $html . "  .strada-grid-cell { padding: 8px 10px; border-radius: 6px; background: #1e293b; border: 1px solid #334155; font-size: 13px; text-align: center; }\n";
     $html = $html . "  .toast { grid-column: 1 / -1; font-size: 13px; color: #4be1c0; min-height: 18px; }\n";
+    $html = $html . "  .strada-ctx-menu { position: fixed; z-index: 9999; min-width: 170px; background: #0f172a; border: 1px solid #475569; border-radius: 8px; padding: 4px; box-shadow: 0 12px 28px rgba(0,0,0,0.45); display: none; flex-direction: column; gap: 2px; }\n";
+    $html = $html . "  .strada-ctx-menu.open { display: flex; }\n";
+    $html = $html . "  .strada-ctx-item { background: transparent; color: #e2e8f0; border: 0; border-radius: 5px; padding: 7px 10px; font-size: 13px; text-align: left; font-weight: 500; cursor: pointer; }\n";
+    $html = $html . "  .strada-ctx-item:hover { background: #2563eb; color: #ffffff; }\n";
+    $html = $html . "  .strada-ctx-sep { height: 1px; background: #334155; margin: 3px 4px; }\n";
     $html = $html . "</style>\n</head>\n<body>\n<div class='form-card'>\n";
 
     if ($is_mobile == 1 && size($menus) > 0) {
@@ -2423,8 +2580,9 @@ func _build_html_form(scalar $form, int $is_mobile) str {
         $html = $html . "  </div>\n";
     }
 
-    $html = $html . "  <div class='toast' id='__status'></div>\n</div>\n";
+    $html = $html . "  <div class='toast' id='__status'></div>\n</div>\n<div id='__strada_ctx_menu' class='strada-ctx-menu'></div>\n";
     $html = $html . "<script>\n";
+    $html = $html . "  window.__stradaLastMouse = { x: 24, y: 24 };\n";
     if ($is_mobile) {
         $html = $html . "  window.__stradaPending = {}; window.__stradaSeq = 1;\n";
         $html = $html . "  window.__stradaResolve = function(id, payloadJson) {\n";
@@ -2462,7 +2620,65 @@ func _build_html_form(scalar $form, int $is_mobile) str {
         $html = $html . "    const res = await window[fn](payload);\n";
     }
     $html = $html . "    document.getElementById('__status').textContent = (res && res.message) ? res.message : JSON.stringify(res);\n";
+    $html = $html . "    if (res && Array.isArray(res.context_menu) && res.context_menu.length > 0) {\n";
+    $html = $html . "      window.__stradaShowCtxMenu(res.context_menu, window.__stradaLastMouse.x, window.__stradaLastMouse.y, 'ctx_menu_select');\n";
+    $html = $html . "    }\n";
     $html = $html . "  }\n";
+    $html = $html . "  window.__stradaShowCtxMenu = function(items, x, y, rpcName) {\n";
+    $html = $html . "    const menu = document.getElementById('__strada_ctx_menu'); if (!menu || !Array.isArray(items) || !items.length) return;\n";
+    $html = $html . "    menu.innerHTML = '';\n";
+    $html = $html . "    items.forEach((it) => {\n";
+    $html = $html . "      const isObj = it && typeof it === 'object';\n";
+    $html = $html . "      const tp = isObj ? String(it.type || 'item') : (it === '-' || it === '---' ? 'separator' : 'item');\n";
+    $html = $html . "      if (tp === 'separator' || tp === '-') { const s = document.createElement('div'); s.className = 'strada-ctx-sep'; menu.appendChild(s); return; }\n";
+    $html = $html . "      const lbl = isObj ? String(it.label || 'Item') : String(it);\n";
+    $html = $html . "      const act = isObj ? String(it.action || lbl) : lbl;\n";
+    $html = $html . "      const b = document.createElement('button'); b.type = 'button'; b.className = 'strada-ctx-item'; b.textContent = lbl;\n";
+    $html = $html . "      b.onclick = async function(ev) {\n";
+    $html = $html . "        ev.stopPropagation(); menu.classList.remove('open');\n";
+    if ($is_mobile) {
+        $html = $html . "        const r = await window.stradaCall(rpcName || 'ctx_menu_select', { action: act, fields: collectFields() });\n";
+    } else {
+        $html = $html . "        const r = await window[rpcName || 'ctx_menu_select']({ action: act, fields: collectFields() });\n";
+    }
+    $html = $html . "        if (r && r.message) document.getElementById('__status').textContent = r.message;\n";
+    $html = $html . "      };\n";
+    $html = $html . "      menu.appendChild(b);\n";
+    $html = $html . "    });\n";
+    $html = $html . "    menu.style.left = Math.max(4, Math.min(window.innerWidth - 190, Number(x) || 24)) + 'px';\n";
+    $html = $html . "    menu.style.top = Math.max(4, Math.min(window.innerHeight - 160, Number(y) || 24)) + 'px';\n";
+    $html = $html . "    menu.classList.add('open');\n";
+    $html = $html . "  };\n";
+    $html = $html . "  document.addEventListener('click', () => { const m = document.getElementById('__strada_ctx_menu'); if (m) m.classList.remove('open'); });\n";
+    my scalar $fevs = FormCodeGen::_form_events($form);
+    my scalar $ctx_menu = FormCodeGen::_context_menu_list($form);
+    my int $no_ctx = FormCodeGen::_hget_int($form, "disableDefaultContextMenu", 0);
+    if ($no_ctx != 0 || exists($fevs, "onRightClick") || size($ctx_menu) > 0) {
+        my str $items_js = "[";
+        for (my int $ci = 0; $ci < size($ctx_menu); $ci = $ci + 1) {
+            if ($ci > 0) { $items_js = $items_js . ","; }
+            my scalar $it = $ctx_menu->[$ci];
+            my str $itype = FormCodeGen::_hget_str($it, "type", "item");
+            if ($itype eq "separator" || $itype eq "-") {
+                $items_js = $items_js . "{\"type\":\"separator\"}";
+            } else {
+                my str $lbl = FormCodeGen::_hget_str($it, "label", "Item");
+                my str $act = FormCodeGen::_ctx_menu_item_action($it, $ci);
+                $items_js = $items_js . "{\"label\":\"" . FormCodeGen::esc_str($lbl) . "\",\"action\":\"" . FormCodeGen::esc_str($act) . "\"}";
+            }
+        }
+        $items_js = $items_js . "]";
+        $html = $html . "  document.addEventListener('contextmenu', async function(e) {\n";
+        $html = $html . "    e.preventDefault();\n";
+        $html = $html . "    window.__stradaLastMouse = { x: e.clientX, y: e.clientY };\n";
+        if (exists($fevs, "onRightClick")) {
+            $html = $html . "    await invokeEvent('form', 'onRightClick');\n";
+        }
+        if (size($ctx_menu) > 0) {
+            $html = $html . "    window.__stradaShowCtxMenu(" . $items_js . ", e.clientX, e.clientY, 'ctx_menu_select');\n";
+        }
+        $html = $html . "  });\n";
+    }
     $html = $html . "  function toggleBtn(id, evName, notify) {\n";
     $html = $html . "    const el = document.getElementById(id); if (!el) return;\n";
     $html = $html . "    const nxt = el.dataset.checked === '1' ? '0' : '1';\n";
@@ -2523,7 +2739,8 @@ func generate_webview(scalar $form, str $strada_ui_dir) str {
     if (length(trim($icon_path)) > 0) {
         $out = $out . "    WebView::set_icon(\$w, \"" . FormCodeGen::esc_str($icon_path) . "\");\n";
     }
-    $out = $out . "    my hash \%state = (\"clicks\" => 0);\n\n";
+    $out = $out . "    my hash \%state = (\"clicks\" => 0);\n";
+    $out = $out . "    my hash \%ctx_dyn = (\"cb\" => undef);\n\n";
 
     my int $wn = size($widgets);
     for (my int $idx = 1; $idx <= $wn; $idx = $idx + 1) {
@@ -2553,14 +2770,68 @@ func generate_webview(scalar $form, str $strada_ui_dir) str {
                 $out = $out . "        \$ctx->{\"get_value\"} = \$ctx->{\"get_text\"};\n";
                 $out = $out . "        \$ctx->{\"set_value\"} = \$ctx->{\"set_text\"};\n";
                 $out = $out . "        \$ctx->{\"alert\"} = func (str \$t, str \$m) void { \$ctx->{\"message\"} = \$t . \": \" . \$m; };\n";
+                $out = $out . "        \$ctx->{\"show_context_menu\"} = func (scalar \$items, scalar \$cb) void { \$ctx_dyn{\"cb\"} = \$cb; \$ctx->{\"_context_menu\"} = \$items; };\n";
             }
             if (length(trim($handler)) > 0) {
                 $out = $out . FormCodeGen::_emit_action("        ", $handler, $pkg, "\$ctx");
             }
             $out = $out . "        my str \$msg = length(\"\" . (\$ctx->{\"message\"} // \"\")) > 0 ? (\"\" . \$ctx->{\"message\"}) : (\"" . FormCodeGen::esc_str($text . " [" . $ev . "]") . " (count: \" . \$state{\"clicks\"} . \")\");\n";
-            $out = $out . "        return JSON::encode({ \"message\" => \$msg, \"fields\" => \$fields });\n";
+            $out = $out . "        my scalar \$res_h = { \"message\" => \$msg, \"fields\" => \$fields };\n";
+            $out = $out . "        if (exists(\$ctx, \"_context_menu\")) { \$res_h->{\"context_menu\"} = \$ctx->{\"_context_menu\"}; }\n";
+            $out = $out . "        return JSON::encode(\$res_h);\n";
             $out = $out . "    });\n\n";
         }
+    }
+
+    my scalar $fevs = FormCodeGen::_form_events($form);
+    my scalar $ctx_menu = FormCodeGen::_context_menu_list($form);
+    if (exists($fevs, "onRightClick")) {
+        $out = $out . "    WebView::bind_sync(\$w, \"ev_form_onRightClick\", func (str \$req_json) str {\n";
+        $out = $out . "        my scalar \$args = JSON::decode(\$req_json);\n";
+        $out = $out . "        my scalar \$fields = (defined(\$args) && size(\$args) > 0) ? \$args->[0] : {};\n";
+        $out = $out . "        my scalar \$ctx = bless({ \"webview\" => \$w, \"fields\" => \$fields, \"state\" => \\\%state, \"widget\" => \"form\", \"event\" => \"onRightClick\", \"message\" => \"\" }, \"FormContext\");\n";
+        if ($use_cb == 1) {
+            $out = $out . "        \$ctx->{\"get_text\"} = func (str \$id) str { return exists(\$fields, \$id) && defined(\$fields->{\$id}) ? (\"\" . \$fields->{\$id}) : \"\"; };\n";
+            $out = $out . "        \$ctx->{\"set_text\"} = func (str \$id, str \$txt) void { my str \$jid = JSON::encode(\$id); my str \$jv = JSON::encode(\$txt); WebView::eval(\$w, \"var _el=document.getElementById(\" . \$jid . \");if(_el){if('value' in _el && _el.tagName!=='BUTTON' && _el.tagName!=='PROGRESS')_el.value=\" . \$jv . \";else _el.textContent=\" . \$jv . \";}\"); };\n";
+            $out = $out . "        \$ctx->{\"get_checked\"} = func (str \$id) int { return exists(\$fields, \$id) && defined(\$fields->{\$id}) ? int(\$fields->{\$id}) : 0; };\n";
+            $out = $out . "        \$ctx->{\"set_checked\"} = func (str \$id, int \$val) void { my str \$jid = JSON::encode(\$id); WebView::eval(\$w, \"var _el=document.getElementById(\" . \$jid . \");if(_el){_el.checked=\" . (\$val ? \"true\" : \"false\") . \";}\"); };\n";
+            $out = $out . "        \$ctx->{\"get_value\"} = \$ctx->{\"get_text\"};\n";
+            $out = $out . "        \$ctx->{\"set_value\"} = \$ctx->{\"set_text\"};\n";
+            $out = $out . "        \$ctx->{\"alert\"} = func (str \$t, str \$m) void { \$ctx->{\"message\"} = \$t . \": \" . \$m; };\n";
+            $out = $out . "        \$ctx->{\"show_context_menu\"} = func (scalar \$items, scalar \$cb) void { \$ctx_dyn{\"cb\"} = \$cb; \$ctx->{\"_context_menu\"} = \$items; };\n";
+        }
+        $out = $out . FormCodeGen::_emit_action("        ", $fevs->{"onRightClick"}, $pkg, "\$ctx");
+        $out = $out . "        my str \$fmsg = length(\"\" . (\$ctx->{\"message\"} // \"\")) > 0 ? (\"\" . \$ctx->{\"message\"}) : \"Form [onRightClick]\";\n";
+        $out = $out . "        my scalar \$fres = { \"message\" => \$fmsg, \"fields\" => \$fields };\n";
+        $out = $out . "        if (exists(\$ctx, \"_context_menu\")) { \$fres->{\"context_menu\"} = \$ctx->{\"_context_menu\"}; }\n";
+        $out = $out . "        return JSON::encode(\$fres);\n";
+        $out = $out . "    });\n\n";
+    }
+    if (size($ctx_menu) > 0 || $use_cb == 1) {
+        $out = $out . "    WebView::bind_sync(\$w, \"ctx_menu_select\", func (str \$req_json) str {\n";
+        $out = $out . "        my scalar \$args = JSON::decode(\$req_json);\n";
+        $out = $out . "        my scalar \$p = (defined(\$args) && size(\$args) > 0) ? \$args->[0] : {};\n";
+        $out = $out . "        my str \$act = (defined(\$p) && exists(\$p, \"action\")) ? (\"\" . \$p->{\"action\"}) : \"\";\n";
+        $out = $out . "        my scalar \$fields = (defined(\$p) && exists(\$p, \"fields\")) ? \$p->{\"fields\"} : {};\n";
+        $out = $out . "        my scalar \$ctx = bless({ \"webview\" => \$w, \"fields\" => \$fields, \"state\" => \\\%state, \"widget\" => \"context_menu\", \"event\" => \$act, \"message\" => \"\" }, \"FormContext\");\n";
+        if ($use_cb == 1) {
+            $out = $out . "        \$ctx->{\"get_text\"} = func (str \$id) str { return exists(\$fields, \$id) && defined(\$fields->{\$id}) ? (\"\" . \$fields->{\$id}) : \"\"; };\n";
+            $out = $out . "        \$ctx->{\"set_text\"} = func (str \$id, str \$txt) void { my str \$jid = JSON::encode(\$id); my str \$jv = JSON::encode(\$txt); WebView::eval(\$w, \"var _el=document.getElementById(\" . \$jid . \");if(_el){if('value' in _el && _el.tagName!=='BUTTON' && _el.tagName!=='PROGRESS')_el.value=\" . \$jv . \";else _el.textContent=\" . \$jv . \";}\"); };\n";
+            $out = $out . "        \$ctx->{\"get_checked\"} = func (str \$id) int { return exists(\$fields, \$id) && defined(\$fields->{\$id}) ? int(\$fields->{\$id}) : 0; };\n";
+            $out = $out . "        \$ctx->{\"set_checked\"} = func (str \$id, int \$val) void { my str \$jid = JSON::encode(\$id); WebView::eval(\$w, \"var _el=document.getElementById(\" . \$jid . \");if(_el){_el.checked=\" . (\$val ? \"true\" : \"false\") . \";}\"); };\n";
+            $out = $out . "        \$ctx->{\"get_value\"} = \$ctx->{\"get_text\"};\n";
+            $out = $out . "        \$ctx->{\"set_value\"} = \$ctx->{\"set_text\"};\n";
+            $out = $out . "        \$ctx->{\"alert\"} = func (str \$t, str \$m) void { \$ctx->{\"message\"} = \$t . \": \" . \$m; };\n";
+        }
+        if (size($ctx_menu) > 0) {
+            $out = $out . FormCodeGen::_ctx_menu_dispatch($ctx_menu, $pkg, "\$ctx", "        ");
+        }
+        $out = $out . "        if (defined(\$ctx_dyn{\"cb\"})) {\n";
+        $out = $out . "            \$ctx_dyn{\"cb\"}->(\$act);\n";
+        $out = $out . "        }\n";
+        $out = $out . "        my str \$cmsg = length(\"\" . (\$ctx->{\"message\"} // \"\")) > 0 ? (\"\" . \$ctx->{\"message\"}) : (\"Context Menu: \" . \$act);\n";
+        $out = $out . "        return JSON::encode({ \"message\" => \$cmsg });\n";
+        $out = $out . "    });\n\n";
     }
 
     my str $html = FormCodeGen::_build_html_form($form, 0);
@@ -2646,7 +2917,8 @@ func generate_mobile(scalar $form, str $strada_ui_dir) str {
         $out = $out . FormCodeGen::_emit_form_context_pkg("");
     }
     $out = $out . "package MobileApp;\n\n";
-    $out = $out . "our hash \%state = (\"clicks\" => 0);\n\n";
+    $out = $out . "our hash \%state = (\"clicks\" => 0);\n";
+    $out = $out . "our hash \%ctx_dyn = (\"cb\" => undef);\n\n";
     $out = $out . "func setup() void {\n";
 
     my int $wn = size($widgets);
@@ -2676,12 +2948,15 @@ func generate_mobile(scalar $form, str $strada_ui_dir) str {
                 $out = $out . "        \$ctx->{\"get_value\"} = \$ctx->{\"get_text\"};\n";
                 $out = $out . "        \$ctx->{\"set_value\"} = \$ctx->{\"set_text\"};\n";
                 $out = $out . "        \$ctx->{\"alert\"} = func (str \$t, str \$m) void { \$ctx->{\"message\"} = \$t . \": \" . \$m; };\n";
+                $out = $out . "        \$ctx->{\"show_context_menu\"} = func (scalar \$items, scalar \$cb) void { \$ctx_dyn{\"cb\"} = \$cb; \$ctx->{\"_context_menu\"} = \$items; };\n";
             }
             if (length(trim($handler)) > 0) {
                 $out = $out . FormCodeGen::_emit_action("        ", $handler, $pkg, "\$ctx");
             }
             $out = $out . "        my str \$msg = length(\"\" . (\$ctx->{\"message\"} // \"\")) > 0 ? (\"\" . \$ctx->{\"message\"}) : (\"" . FormCodeGen::esc_str($text . " [" . $ev . "]") . " on mobile (count: \" . \$state{\"clicks\"} . \")\");\n";
-            $out = $out . "        return { \"message\" => \$msg, \"fields\" => \$fields };\n";
+            $out = $out . "        my scalar \$res_h = { \"message\" => \$msg, \"fields\" => \$fields };\n";
+            $out = $out . "        if (exists(\$ctx, \"_context_menu\")) { \$res_h->{\"context_menu\"} = \$ctx->{\"_context_menu\"}; }\n";
+            $out = $out . "        return \$res_h;\n";
             $out = $out . "    });\n\n";
         }
     }
@@ -2717,6 +2992,55 @@ func generate_mobile(scalar $form, str $strada_ui_dir) str {
                 $out = $out . "    });\n\n";
             }
         }
+    }
+
+    my scalar $fevs = FormCodeGen::_form_events($form);
+    my scalar $ctx_menu = FormCodeGen::_context_menu_list($form);
+    if (exists($fevs, "onRightClick")) {
+        $out = $out . "    MobileBridge::register(\"ev_form_onRightClick\", func (scalar \$args) scalar {\n";
+        $out = $out . "        my scalar \$fields = (defined(\$args) && size(\$args) > 0) ? \$args->[0] : {};\n";
+        $out = $out . "        my scalar \$ctx = bless({ \"fields\" => \$fields, \"state\" => \\\%state, \"widget\" => \"form\", \"event\" => \"onRightClick\", \"message\" => \"\" }, \"FormContext\");\n";
+        if ($use_cb == 1) {
+            $out = $out . "        \$ctx->{\"get_text\"} = func (str \$id) str { return exists(\$fields, \$id) && defined(\$fields->{\$id}) ? (\"\" . \$fields->{\$id}) : \"\"; };\n";
+            $out = $out . "        \$ctx->{\"set_text\"} = func (str \$id, str \$txt) void { \$ctx->{\"message\"} = \$txt; };\n";
+            $out = $out . "        \$ctx->{\"get_checked\"} = func (str \$id) int { return exists(\$fields, \$id) && defined(\$fields->{\$id}) ? int(\$fields->{\$id}) : 0; };\n";
+            $out = $out . "        \$ctx->{\"set_checked\"} = func (str \$id, int \$val) void { \$ctx->{\"message\"} = \$val ? \"1\" : \"0\"; };\n";
+            $out = $out . "        \$ctx->{\"get_value\"} = \$ctx->{\"get_text\"};\n";
+            $out = $out . "        \$ctx->{\"set_value\"} = \$ctx->{\"set_text\"};\n";
+            $out = $out . "        \$ctx->{\"alert\"} = func (str \$t, str \$m) void { \$ctx->{\"message\"} = \$t . \": \" . \$m; };\n";
+            $out = $out . "        \$ctx->{\"show_context_menu\"} = func (scalar \$items, scalar \$cb) void { \$ctx_dyn{\"cb\"} = \$cb; \$ctx->{\"_context_menu\"} = \$items; };\n";
+        }
+        $out = $out . FormCodeGen::_emit_action("        ", $fevs->{"onRightClick"}, $pkg, "\$ctx");
+        $out = $out . "        my str \$fmsg = length(\"\" . (\$ctx->{\"message\"} // \"\")) > 0 ? (\"\" . \$ctx->{\"message\"}) : \"Form [onRightClick]\";\n";
+        $out = $out . "        my scalar \$fres = { \"message\" => \$fmsg, \"fields\" => \$fields };\n";
+        $out = $out . "        if (exists(\$ctx, \"_context_menu\")) { \$fres->{\"context_menu\"} = \$ctx->{\"_context_menu\"}; }\n";
+        $out = $out . "        return \$fres;\n";
+        $out = $out . "    });\n\n";
+    }
+    if (size($ctx_menu) > 0 || $use_cb == 1) {
+        $out = $out . "    MobileBridge::register(\"ctx_menu_select\", func (scalar \$args) scalar {\n";
+        $out = $out . "        my scalar \$p = (defined(\$args) && size(\$args) > 0) ? \$args->[0] : {};\n";
+        $out = $out . "        my str \$act = (defined(\$p) && exists(\$p, \"action\")) ? (\"\" . \$p->{\"action\"}) : \"\";\n";
+        $out = $out . "        my scalar \$fields = (defined(\$p) && exists(\$p, \"fields\")) ? \$p->{\"fields\"} : {};\n";
+        $out = $out . "        my scalar \$ctx = bless({ \"fields\" => \$fields, \"state\" => \\\%state, \"widget\" => \"context_menu\", \"event\" => \$act, \"message\" => \"\" }, \"FormContext\");\n";
+        if ($use_cb == 1) {
+            $out = $out . "        \$ctx->{\"get_text\"} = func (str \$id) str { return exists(\$fields, \$id) && defined(\$fields->{\$id}) ? (\"\" . \$fields->{\$id}) : \"\"; };\n";
+            $out = $out . "        \$ctx->{\"set_text\"} = func (str \$id, str \$txt) void { \$ctx->{\"message\"} = \$txt; };\n";
+            $out = $out . "        \$ctx->{\"get_checked\"} = func (str \$id) int { return exists(\$fields, \$id) && defined(\$fields->{\$id}) ? int(\$fields->{\$id}) : 0; };\n";
+            $out = $out . "        \$ctx->{\"set_checked\"} = func (str \$id, int \$val) void { \$ctx->{\"message\"} = \$val ? \"1\" : \"0\"; };\n";
+            $out = $out . "        \$ctx->{\"get_value\"} = \$ctx->{\"get_text\"};\n";
+            $out = $out . "        \$ctx->{\"set_value\"} = \$ctx->{\"set_text\"};\n";
+            $out = $out . "        \$ctx->{\"alert\"} = func (str \$t, str \$m) void { \$ctx->{\"message\"} = \$t . \": \" . \$m; };\n";
+        }
+        if (size($ctx_menu) > 0) {
+            $out = $out . FormCodeGen::_ctx_menu_dispatch($ctx_menu, $pkg, "\$ctx", "        ");
+        }
+        $out = $out . "        if (defined(\$ctx_dyn{\"cb\"})) {\n";
+        $out = $out . "            \$ctx_dyn{\"cb\"}->(\$act);\n";
+        $out = $out . "        }\n";
+        $out = $out . "        my str \$cmsg = length(\"\" . (\$ctx->{\"message\"} // \"\")) > 0 ? (\"\" . \$ctx->{\"message\"}) : (\"Context Menu: \" . \$act);\n";
+        $out = $out . "        return { \"message\" => \$cmsg };\n";
+        $out = $out . "    });\n\n";
     }
 
     my str $html = FormCodeGen::_build_html_form($form, 1);
@@ -3138,6 +3462,13 @@ func _emit_stradagui_widget(scalar $w, int $idx, str $pkg, scalar $all_widgets) 
 
     $out = $out . "        \$widgets{\"" . $wid . "\"} = " . $v . ";\n";
     $out = $out . "        \$wtypes{\"" . $wid . "\"} = \"" . $wtype . "\";\n";
+    if (exists($evs, "onRightClick")) {
+        my str $rctx = FormCodeGen::_libui_ctx("\$win", $wid, "onRightClick");
+        $out = $out . "        StradaGUI::widget_on_right_click(" . $v . ", func (int \$w, num \$x, num \$y) void {\n" .
+               "            \$state{\"mouse_x\"} = \$x;\n" .
+               "            \$state{\"mouse_y\"} = \$y;\n" .
+               FormCodeGen::_emit_action("            ", $evs->{"onRightClick"}, $pkg, $rctx) . "        });\n";
+    }
     my scalar $ty = FormCodeGen::_typography_info($w);
     if ($ty->{"has_any"} == 1 && ($wtype eq "label" || $wtype eq "button" || $wtype eq "entry" || $wtype eq "password" || $wtype eq "search" || $wtype eq "textarea" || $wtype eq "checkbox" || $wtype eq "switch" || $wtype eq "link" || $wtype eq "badge" || $wtype eq "togglebutton" || $wtype eq "statusbar")) {
         $out = $out . "        StradaGUI::widget_set_text_style(" . $v . ", \"" . FormCodeGen::esc_str($ty->{"family"}) . "\", " .
@@ -3238,6 +3569,11 @@ func generate_stradagui(scalar $form, str $strada_ui_dir, str $backend) str {
         $out = $out . "        };\n";
         $out = $out . "        my scalar \$fn_alert = func (str \$t, str \$m) void {\n";
         $out = $out . "            StradaGUI::alert(\$win, \$t, \$m);\n";
+        $out = $out . "        };\n";
+        $out = $out . "        my scalar \$fn_show_context_menu = func (scalar \$items, scalar \$cb) void {\n";
+        $out = $out . "            my num \$mx = exists(\\%state, \"mouse_x\") ? (0.0 + \$state{\"mouse_x\"}) : -1.0;\n";
+        $out = $out . "            my num \$my = exists(\\%state, \"mouse_y\") ? (0.0 + \$state{\"mouse_y\"}) : -1.0;\n";
+        $out = $out . "            StradaGUI::show_context_menu(\$win, \$items, \$mx, \$my, \$cb);\n";
         $out = $out . "        };\n\n";
     }
 
@@ -3301,6 +3637,28 @@ func generate_stradagui(scalar $form, str $strada_ui_dir, str $backend) str {
     }
 
     $out = $out . "        StradaGUI::window_set_child(\$win, \$root);\n";
+    my scalar $fevs = FormCodeGen::_form_events($form);
+    my scalar $ctx_menu = FormCodeGen::_context_menu_list($form);
+    my int $no_ctx = FormCodeGen::_hget_int($form, "disableDefaultContextMenu", 0);
+    if (exists($fevs, "onRightClick") || size($ctx_menu) > 0) {
+        my str $fctx = FormCodeGen::_libui_ctx("\$win", "form", "onRightClick");
+        $out = $out . "        StradaGUI::widget_on_right_click(\$win, func (int \$w, num \$x, num \$y) void {\n";
+        $out = $out . "            \$state{\"mouse_x\"} = \$x;\n";
+        $out = $out . "            \$state{\"mouse_y\"} = \$y;\n";
+        if (exists($fevs, "onRightClick")) {
+            $out = $out . FormCodeGen::_emit_action("            ", $fevs->{"onRightClick"}, $pkg, $fctx);
+        }
+        if (size($ctx_menu) > 0) {
+            my str $cctx = FormCodeGen::_libui_ctx("\$win", "context_menu", "onClick");
+            $out = $out . "            my scalar \$ctx_items = " . FormCodeGen::_ctx_menu_arr_lit($ctx_menu) . ";\n";
+            $out = $out . "            StradaGUI::show_context_menu(\$win, \$ctx_items, \$x, \$y, func (str \$act) void {\n";
+            $out = $out . FormCodeGen::_ctx_menu_dispatch($ctx_menu, $pkg, $cctx, "                ");
+            $out = $out . "            });\n";
+        }
+        $out = $out . "        });\n";
+    } elsif ($no_ctx != 0) {
+        $out = $out . "        StradaGUI::widget_disable_context_menu(\$win);\n";
+    }
     $out = $out . "    });\n";
     $out = $out . "}\n";
     return $out;

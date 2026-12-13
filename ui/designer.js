@@ -136,9 +136,10 @@
 
       this.selectedIndex = 0;
       this.selectedIndices = new Set([0]);
-      this.inspectorMode = "widget"; // "widget" | "menu"
+      this.inspectorMode = "widget"; // "widget" | "menu" | "contextmenu"
       this.selectedMenuIndex = 0;
       this.selectedMenuItemIndex = 0;
+      this.selectedContextMenuItemIndex = 0;
       this.openMenuDropdown = -1;
       this.showUiPreview = false;
       this.generatedCode = "";
@@ -165,6 +166,13 @@
       if (menuBtn) {
         menuBtn.addEventListener("click", () => {
           this.inspectorMode = this.inspectorMode === "menu" ? "widget" : "menu";
+          this.render();
+        });
+      }
+      const ctxBtn = document.getElementById("des-ctxmenu-btn");
+      if (ctxBtn) {
+        ctxBtn.addEventListener("click", () => {
+          this.inspectorMode = this.inspectorMode === "contextmenu" ? "widget" : "contextmenu";
           this.render();
         });
       }
@@ -344,6 +352,52 @@
         await this.hooks.onEditEvent(this.form, this.formPath, {
           kind: "menu",
           wid: "menu_" + (itemObj.label || "item"),
+          ev: "onClick",
+          fnName
+        });
+      }
+    }
+
+    async openHandlerForFormEvent(evName) {
+      if (!this.form.events || typeof this.form.events !== "object") this.form.events = {};
+      const ev = evName || "onRightClick";
+      const curVal = String(this.form.events[ev] || "").trim();
+      const fnName = /^[A-Za-z_][A-Za-z0-9_]*$/.test(curVal)
+        ? curVal
+        : ("on_form_" + sanitizeIdent(ev, "onRightClick"));
+      this.form.events[ev] = fnName;
+
+      this.render();
+      this.refreshCodegen();
+      if (this.hooks.onDirty) this.hooks.onDirty();
+
+      if (this.hooks.onEditEvent) {
+        await this.hooks.onEditEvent(this.form, this.formPath, {
+          kind: "form",
+          wid: "form",
+          ev,
+          fnName
+        });
+      }
+    }
+
+    async openHandlerForContextMenuItem(itemObj, idx) {
+      if (!itemObj) return;
+      const curVal = String(itemObj.onClick || "").trim();
+      const base = itemObj.action || itemObj.label || ("item_" + idx);
+      const fnName = /^[A-Za-z_][A-Za-z0-9_]*$/.test(curVal)
+        ? curVal
+        : ("on_ctx_" + sanitizeIdent(base, "item"));
+      itemObj.onClick = fnName;
+
+      this.render();
+      this.refreshCodegen();
+      if (this.hooks.onDirty) this.hooks.onDirty();
+
+      if (this.hooks.onEditEvent) {
+        await this.hooks.onEditEvent(this.form, this.formPath, {
+          kind: "contextmenu",
+          wid: "context_" + (itemObj.label || "item"),
           ev: "onClick",
           fnName
         });
@@ -697,6 +751,10 @@
         vBadge.classList.toggle("invalid", issues.length > 0);
         vBadge.title = issues.length === 0 ? "No form validation issues" : issues.map((x) => x.message).join("\n");
       }
+      const mBtn = document.getElementById("des-menus-btn");
+      if (mBtn) mBtn.classList.toggle("active", this.inspectorMode === "menu");
+      const cBtn = document.getElementById("des-ctxmenu-btn");
+      if (cBtn) cBtn.classList.toggle("active", this.inspectorMode === "contextmenu");
     }
 
     _renderOutline() {
@@ -1153,8 +1211,16 @@
         this._renderMenuInspector(pane);
         return;
       }
+      if (this.inspectorMode === "contextmenu") {
+        this._renderContextMenuInspector(pane);
+        return;
+      }
       const esc = global.StradaLang.escHtml;
       const layout = this.form.layout || "vertical";
+      const formEvs = (this.form.events && typeof this.form.events === "object") ? this.form.events : {};
+      const formRClickVal = String(formEvs.onRightClick || "").trim();
+      const formRClickBound = formRClickVal !== "";
+      const ctxItems = Array.isArray(this.form.contextMenu) ? this.form.contextMenu : [];
       let html =
         '<div class="prop-group">' +
         '<div style="font-size:11px;font-weight:700;color:var(--teal);text-transform:uppercase;">Form Layout &amp; Properties</div>' +
@@ -1170,6 +1236,18 @@
         '<div class="prop-row"><label>Height</label><input id="fp-h" type="number" value="' + (this.form.height || 440) + '"></div>' +
         "</div>" +
         '<div class="prop-row"><label>Padding / Spacing</label><input id="fp-pad" type="number" value="' + (this.form.padding ?? 16) + '"></div>' +
+        '<div style="border-top:1px solid var(--border);margin-top:4px;padding-top:6px;">' +
+        '<div style="font-size:10.5px;font-weight:700;color:var(--accent);text-transform:uppercase;margin-bottom:4px;">Right-Click &amp; Context Menu</div>' +
+        '<div class="prop-row"><label><input id="fp-no-ctx" type="checkbox"' + (this.form.disableDefaultContextMenu ? " checked" : "") + "> Suppress default OS/browser right-click menu</label></div>" +
+        '<div class="ev-grid-row' + (formRClickBound ? " bound" : "") + '">' +
+        '<div class="ev-grid-meta"><span class="ev-grid-name">' + (formRClickBound ? "● " : "○ ") + 'Form.onRightClick</span>' +
+        '<span class="ev-grid-fn">' + (formRClickBound ? esc(formRClickVal) : "Dialog background right-click") + "</span></div>" +
+        '<div class="ev-grid-btns">' +
+        '<button type="button" id="fp-ev-rclick-jump" class="tb-btn" style="padding:2px 7px;font-size:10px;">' + (formRClickBound ? "Edit ↗" : "+ Code ↗") + "</button>" +
+        (formRClickBound ? '<button type="button" id="fp-ev-rclick-del" class="icon-btn" title="Unbind Form Right-Click">✕</button>' : "") +
+        "</div></div>" +
+        '<button type="button" id="fp-edit-ctxmenu" class="tb-btn" style="width:100%;justify-content:center;margin-top:4px;font-size:11px;">▤ Edit Popup Context Menu (' + ctxItems.length + " item" + (ctxItems.length === 1 ? "" : "s") + ")</button>" +
+        "</div>" +
         "</div>";
 
       const w = this.form.widgets[this.selectedIndex];
@@ -1383,6 +1461,17 @@
       bind("fp-w", (e) => { this.form.width = parseInt(e.target.value, 10) || 400; this._changed(); });
       bind("fp-h", (e) => { this.form.height = parseInt(e.target.value, 10) || 300; this._changed(); });
       bind("fp-pad", (e) => { this.form.padding = parseInt(e.target.value, 10) || 0; this._changed(); });
+      const fpNoCtx = document.getElementById("fp-no-ctx");
+      if (fpNoCtx) fpNoCtx.addEventListener("change", (e) => { this.form.disableDefaultContextMenu = e.target.checked ? 1 : 0; this._changed(); });
+      const fpRcJump = document.getElementById("fp-ev-rclick-jump");
+      if (fpRcJump) fpRcJump.addEventListener("click", () => this.openHandlerForFormEvent("onRightClick"));
+      const fpRcDel = document.getElementById("fp-ev-rclick-del");
+      if (fpRcDel) fpRcDel.addEventListener("click", () => {
+        if (this.form.events) delete this.form.events.onRightClick;
+        this._changed();
+      });
+      const fpEditCtx = document.getElementById("fp-edit-ctxmenu");
+      if (fpEditCtx) fpEditCtx.addEventListener("click", () => { this.inspectorMode = "contextmenu"; this.render(); });
 
       if (w) {
         const defBtn = document.getElementById("wp-edit-def");
@@ -1679,6 +1768,128 @@
           const miEdit = document.getElementById("mi-edit-code");
           if (miEdit) miEdit.addEventListener("click", () => this.openHandlerForMenuItem(curMenu, curItem, this.selectedMenuIndex, this.selectedMenuItemIndex));
         }
+      }
+    }
+
+    _renderContextMenuInspector(pane) {
+      const esc = global.StradaLang.escHtml;
+      if (!Array.isArray(this.form.contextMenu)) this.form.contextMenu = [];
+      const items = this.form.contextMenu;
+      if (this.selectedContextMenuItemIndex >= items.length) {
+        this.selectedContextMenuItemIndex = Math.max(0, items.length - 1);
+      }
+
+      let html =
+        '<div class="prop-group">' +
+        '<div style="display:flex;justify-content:space-between;align-items:center;">' +
+        '<span style="font-size:11px;font-weight:700;color:var(--teal);text-transform:uppercase;">Right-Click Context Menu</span>' +
+        '<button type="button" id="cm-back-btn" class="tb-btn" style="padding:2px 7px;font-size:10.5px;">← Back</button>' +
+        "</div>" +
+        '<div style="font-size:11px;color:var(--text-faint);">Shown natively when the user right-clicks anywhere on this dialog/form.</div>' +
+        '<div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:4px;">' +
+        '<button type="button" id="cm-add-item" class="tb-btn" style="padding:2px 7px;font-size:11px;">+ Item</button>' +
+        '<button type="button" id="cm-add-sep" class="tb-btn" style="padding:2px 7px;font-size:11px;">+ Separator</button>' +
+        '<button type="button" id="cm-load-starter" class="tb-btn" style="padding:2px 7px;font-size:11px;">Starter Items</button>' +
+        "</div>";
+
+      if (items.length === 0) {
+        html += '<div style="font-size:11.5px;color:var(--text-faint);margin-top:4px;">No context menu items yet. Click + Item or Starter Items.</div>';
+      } else {
+        html += '<div style="display:flex;flex-direction:column;gap:4px;margin-top:6px;">';
+        items.forEach((it, idx) => {
+          const isSel = idx === this.selectedContextMenuItemIndex;
+          const lbl = it.type === "separator" ? "─── Separator ───" : (it.label || "Item");
+          html +=
+            '<div class="pmenu-item ' + (isSel ? "selected" : "") + '" style="border:1px solid var(--border);">' +
+            '<span class="cm-sel-item" data-ci="' + idx + '" style="flex:1;">' + esc(lbl) + "</span>" +
+            '<button type="button" class="icon-btn cm-up-item" data-ci="' + idx + '" title="Move Up">↑</button>' +
+            '<button type="button" class="icon-btn cm-del-item" data-ci="' + idx + '" title="Delete Item">✕</button>' +
+            "</div>";
+        });
+        html += "</div>";
+      }
+      html += "</div>";
+
+      const cur = items[this.selectedContextMenuItemIndex];
+      if (cur && cur.type !== "separator") {
+        html +=
+          '<div class="prop-group">' +
+          '<div style="display:flex;justify-content:space-between;align-items:center;">' +
+          '<span style="font-size:11px;font-weight:700;color:var(--accent);text-transform:uppercase;">Context Item Details</span>' +
+          '<button type="button" id="cm-edit-code" class="tb-btn" style="padding:2px 7px;font-size:10.5px;">Edit Code ↗</button>' +
+          "</div>" +
+          '<div class="prop-row"><label>Label</label><input id="cm-label" value="' + esc(cur.label || "") + '"></div>' +
+          '<div class="prop-row"><label>Action ID</label><input id="cm-action" value="' + esc(cur.action || "") + '"></div>' +
+          '<div class="prop-row"><label>Handler Function or Snippet</label><input id="cm-code" placeholder="on_ctx_action" value="' + esc(cur.onClick || "") + '"></div>' +
+          "</div>";
+      }
+
+      pane.innerHTML = html;
+
+      const backBtn = document.getElementById("cm-back-btn");
+      if (backBtn) backBtn.addEventListener("click", () => { this.inspectorMode = "widget"; this.render(); });
+      const addIt = document.getElementById("cm-add-item");
+      if (addIt) addIt.addEventListener("click", () => {
+        const n = items.length + 1;
+        items.push({ label: "Action " + n, type: "item", action: "ctx.action_" + n, onClick: "on_ctx_action_" + n });
+        this.selectedContextMenuItemIndex = items.length - 1;
+        this._changed();
+      });
+      const addSep = document.getElementById("cm-add-sep");
+      if (addSep) addSep.addEventListener("click", () => {
+        items.push({ type: "separator" });
+        this.selectedContextMenuItemIndex = items.length - 1;
+        this._changed();
+      });
+      const starterBtn = document.getElementById("cm-load-starter");
+      if (starterBtn) starterBtn.addEventListener("click", () => {
+        this.form.contextMenu = [
+          { label: "Refresh", type: "item", action: "ctx.refresh", onClick: "on_ctx_refresh" },
+          { label: "Copy Info", type: "item", action: "ctx.copy_info", onClick: "on_ctx_copy_info" },
+          { type: "separator" },
+          { label: "Reset Form", type: "item", action: "ctx.reset", onClick: "on_ctx_reset" }
+        ];
+        this.selectedContextMenuItemIndex = 0;
+        this._changed();
+      });
+
+      pane.querySelectorAll(".cm-sel-item").forEach((el) => {
+        el.addEventListener("click", () => {
+          this.selectedContextMenuItemIndex = parseInt(el.dataset.ci, 10);
+          this.render();
+        });
+      });
+      pane.querySelectorAll(".cm-up-item").forEach((el) => {
+        el.addEventListener("click", () => {
+          const ci = parseInt(el.dataset.ci, 10);
+          if (ci > 0) {
+            const [it] = items.splice(ci, 1);
+            items.splice(ci - 1, 0, it);
+            this.selectedContextMenuItemIndex = ci - 1;
+            this._changed();
+          }
+        });
+      });
+      pane.querySelectorAll(".cm-del-item").forEach((el) => {
+        el.addEventListener("click", () => {
+          const ci = parseInt(el.dataset.ci, 10);
+          items.splice(ci, 1);
+          this.selectedContextMenuItemIndex = Math.max(0, Math.min(this.selectedContextMenuItemIndex, items.length - 1));
+          this._changed();
+        });
+      });
+
+      if (cur && cur.type !== "separator") {
+        const bindC = (id, fn) => { const el = document.getElementById(id); if (el) el.addEventListener("input", fn); };
+        bindC("cm-label", (e) => { cur.label = e.target.value; this._changed(); });
+        bindC("cm-action", (e) => { cur.action = e.target.value; this._changed(); });
+        bindC("cm-code", (e) => {
+          cur.onClick = e.target.value;
+          if (this.hooks.onDirty) this.hooks.onDirty();
+          this.refreshCodegen();
+        });
+        const cmEdit = document.getElementById("cm-edit-code");
+        if (cmEdit) cmEdit.addEventListener("click", () => this.openHandlerForContextMenuItem(cur, this.selectedContextMenuItemIndex));
       }
     }
   }

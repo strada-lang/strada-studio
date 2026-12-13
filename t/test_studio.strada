@@ -1030,6 +1030,88 @@ func main(int $argc, array @argv) int {
        $v5_pmeta_back->{"launch_profiles"}->[1]->{"args"} eq "--port 8080",
        "ProjectMeta preserves active_profile and launch_profiles across save/load");
 
+    /* 20. Right-Click Override & Context Menu Support */
+    my str $rc_dir = $tmp_ws . "/rc_proj";
+    core::mkdir($rc_dir, 493);
+    my scalar $rc_form = {
+        "name" => "RightClickForm",
+        "title" => "Right-Click Override Demo",
+        "engine" => "libui",
+        "width" => 480,
+        "height" => 360,
+        "padding" => 12,
+        "disableDefaultContextMenu" => 1,
+        "events" => {
+            "onRightClick" => "on_form_onRightClick"
+        },
+        "contextMenu" => [
+            { "label" => "Refresh", "type" => "item", "action" => "ctx.refresh", "onClick" => "on_ctx_refresh" },
+            { "type" => "separator" },
+            { "label" => "Reset", "type" => "item", "action" => "ctx.reset", "onClick" => "on_ctx_reset" }
+        ],
+        "widgets" => [
+            { "id" => "lbl_info", "type" => "label", "text" => "Right click anywhere" },
+            { "id" => "btn_act", "type" => "button", "text" => "Target",
+              "events" => { "onClick" => "on_btn_act_onClick", "onRightClick" => "on_btn_act_onRightClick" } }
+        ]
+    };
+    my scalar $rc_handlers = FormHandlers::ensure_handler($rc_dir . "/RightClickForm.strada-form.json", $rc_form, "on_form_onRightClick", "form", "onRightClick");
+    $rc_handlers = FormHandlers::ensure_handler($rc_dir . "/RightClickForm.strada-form.json", $rc_form, "on_ctx_refresh", "context", "onClick");
+    $rc_handlers = FormHandlers::ensure_handler($rc_dir . "/RightClickForm.strada-form.json", $rc_form, "on_ctx_reset", "context", "onClick");
+    $rc_handlers = FormHandlers::ensure_handler($rc_dir . "/RightClickForm.strada-form.json", $rc_form, "on_btn_act_onClick", "btn_act", "onClick");
+    $rc_handlers = FormHandlers::ensure_handler($rc_dir . "/RightClickForm.strada-form.json", $rc_form, "on_btn_act_onRightClick", "btn_act", "onRightClick");
+    ok($rc_handlers->{"ok"} == 1 &&
+       FormHandlers::_form_has_handler($rc_form, "on_form_onRightClick") == 1 &&
+       FormHandlers::_form_has_handler($rc_form, "on_ctx_refresh") == 1,
+       "FormHandlers discovers and generates form & contextMenu right-click handlers");
+
+    my array @rc_engines = ("libui", "gtk4", "stradagui", "stradagui-gtk4", "webview", "mobile");
+    for (my int $ei = 0; $ei < size(@rc_engines); $ei = $ei + 1) {
+        my str $reng = $rc_engines[$ei];
+        my str $rgen = FormCodeGen::generate($rc_form, $reng, $ui_dir);
+        my str $rfile = $rc_dir . "/RightClickForm_" . FormCodeGen::sanitize_ident($reng, "eng") . ".strada";
+        Workspace::write_file($rfile, $rgen);
+        my scalar $rchk = Compiler::check_code($rfile, $rgen, $ui_dir);
+        if ($rchk->{"ok"} != 1) {
+            say("# RC check failure for " . $reng . ": " . $rchk->{"raw"});
+        }
+        ok($rchk->{"ok"} == 1 && index($rgen, "show_context_menu") >= 0 &&
+           index($rgen, "on_form_onRightClick") >= 0 && index($rgen, "on_ctx_refresh") >= 0,
+           "Right-click override + context menu (" . $reng . ") passes strada --check");
+    }
+
+    # Test suppress-only (disableDefaultContextMenu=1, no form handler/menu) across all 6 engines
+    my scalar $rc_sup_form = {
+        "name" => "SuppressCtxForm",
+        "title" => "Suppress Default Context Menu",
+        "engine" => "libui",
+        "width" => 400,
+        "height" => 300,
+        "padding" => 10,
+        "disableDefaultContextMenu" => 1,
+        "widgets" => [
+            { "id" => "lbl_only", "type" => "label", "text" => "No default right-click menu" }
+        ]
+    };
+    my str $rc_s_libui = FormCodeGen::generate($rc_sup_form, "libui", $ui_dir);
+    my str $rc_s_gtk4 = FormCodeGen::generate($rc_sup_form, "gtk4", $ui_dir);
+    my str $rc_s_sgui = FormCodeGen::generate($rc_sup_form, "stradagui", $ui_dir);
+    my str $rc_s_web = FormCodeGen::generate($rc_sup_form, "webview", $ui_dir);
+    ok(index($rc_s_libui, "libui::control_disable_context_menu") >= 0 &&
+       index($rc_s_gtk4, "gtk4::widget_disable_context_menu") >= 0 &&
+       index($rc_s_sgui, "StradaGUI::widget_disable_context_menu") >= 0 &&
+       index($rc_s_web, "e.preventDefault()") >= 0,
+       "disableDefaultContextMenu emits suppression hooks across libui, gtk4, StradaGUI, and webview");
+
+    ok(Analyzer::hover_info("FormContext::show_context_menu")->{"found"} == 1 &&
+       Analyzer::hover_info("libui::control_on_right_click")->{"found"} == 1 &&
+       Analyzer::hover_info("libui::show_context_menu")->{"found"} == 1 &&
+       Analyzer::hover_info("gtk4::widget_on_right_click")->{"found"} == 1 &&
+       Analyzer::hover_info("gtk4::show_context_menu")->{"found"} == 1 &&
+       Analyzer::hover_info("StradaGUI::widget_on_right_click")->{"found"} == 1 &&
+       Analyzer::hover_info("StradaGUI::show_context_menu")->{"found"} == 1,
+       "Analyzer::hover_info indexes right-click & context menu APIs");
+
     core::system("rm -rf " . Compiler::shell_quote($tmp_ws));
     say("1.." . $g_tests);
     if ($g_fails > 0) {

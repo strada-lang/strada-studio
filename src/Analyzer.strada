@@ -131,6 +131,9 @@ func completions() scalar {
     push(@c, Analyzer::_entry("libui::new_date_time_picker", "ui", "libui::new_date_time_picker() int", "Create a native combined date & time picker.", "libui::new_date_time_picker()"));
     push(@c, Analyzer::_entry("libui::new_font_button", "ui", "libui::new_font_button() int", "Create a native OS font selection button.", "libui::new_font_button()"));
     push(@c, Analyzer::_entry("libui::control_set_image_from_file", "ui", "libui::control_set_image_from_file(int $c, str $path) int", "Render a local image file on a libui button control via AppKit NSImage.", "libui::control_set_image_from_file("));
+    push(@c, Analyzer::_entry("libui::control_on_right_click", "ui", "libui::control_on_right_click(int $c, scalar $cb) void", "Attach right-click override handler func (int $ctrl, num $x, num $y) void.", "libui::control_on_right_click("));
+    push(@c, Analyzer::_entry("libui::control_disable_context_menu", "ui", "libui::control_disable_context_menu(int $c) void", "Suppress default OS context menu on a libui window or widget.", "libui::control_disable_context_menu("));
+    push(@c, Analyzer::_entry("libui::show_context_menu", "ui", "libui::show_context_menu(int $c, scalar $items, scalar $on_select) void", "Display a native OS popup context menu on right-click and invoke $on_select($action).", "libui::show_context_menu("));
     push(@c, Analyzer::_entry("libui::new_tab", "ui", "libui::new_tab() int", "Create a native tabbed notebook container.", "libui::new_tab()"));
     push(@c, Analyzer::_entry("libui::tab_append", "ui", "libui::tab_append(int $tab, str $title, int $child) void", "Append a page to a libui tab container.", "libui::tab_append("));
     push(@c, Analyzer::_entry("libui::new_grid", "ui", "libui::new_grid() int", "Create a 2D native layout grid.", "libui::new_grid()"));
@@ -175,6 +178,9 @@ func completions() scalar {
     push(@c, Analyzer::_entry("gtk4::widget_on_focus_enter", "ui", "gtk4::widget_on_focus_enter(int $w, scalar $cb) void", "Attach keyboard focus-enter controller: func (int $w) void { ... }", "gtk4::widget_on_focus_enter("));
     push(@c, Analyzer::_entry("gtk4::widget_on_focus_leave", "ui", "gtk4::widget_on_focus_leave(int $w, scalar $cb) void", "Attach keyboard focus-leave controller: func (int $w) void { ... }", "gtk4::widget_on_focus_leave("));
     push(@c, Analyzer::_entry("gtk4::widget_on_click", "ui", "gtk4::widget_on_click(int $w, int $btn, scalar $cb) void", "Attach click gesture (btn 1=left, 3=right, 0=any): func (int $w, int $np, num $x, num $y) void", "gtk4::widget_on_click("));
+    push(@c, Analyzer::_entry("gtk4::widget_on_right_click", "ui", "gtk4::widget_on_right_click(int $widget, scalar $cb) void", "Override right-click in capture phase: func (int $w, num $x, num $y) void.", "gtk4::widget_on_right_click("));
+    push(@c, Analyzer::_entry("gtk4::widget_disable_context_menu", "ui", "gtk4::widget_disable_context_menu(int $widget) void", "Suppress default GTK 4 right-click context menu on a window or widget.", "gtk4::widget_disable_context_menu("));
+    push(@c, Analyzer::_entry("gtk4::show_context_menu", "ui", "gtk4::show_context_menu(int $widget, scalar $items, num $x, num $y, scalar $on_select) void", "Display a GtkPopoverMenu at ($x, $y) and invoke $on_select($action).", "gtk4::show_context_menu("));
     push(@c, Analyzer::_entry("gtk4::menu_new", "ui", "gtk4::menu_new() int", "Create a GMenu model for GTK 4 menu bars / popovers.", "gtk4::menu_new()"));
     push(@c, Analyzer::_entry("gtk4::popover_menu_bar_new_from_model", "ui", "gtk4::popover_menu_bar_new_from_model(int $menu) int", "Create a GtkPopoverMenuBar widget from a GMenu.", "gtk4::popover_menu_bar_new_from_model("));
     push(@c, Analyzer::_entry("gtk4::alert_dialog_show", "ui", "gtk4::alert_dialog_show(int $win, str $msg, str $detail, scalar $btns, scalar $cb) void", "Show an async native alert dialog.", "gtk4::alert_dialog_show("));
@@ -240,6 +246,9 @@ func completions() scalar {
     push(@c, Analyzer::_entry("StradaGUI::new_expander", "ui", "StradaGUI::new_expander(str $title, int $expanded, int $child) int", "Create a portable collapsible expander container.", "StradaGUI::new_expander(\"Details\", 0, $child)"));
     push(@c, Analyzer::_entry("StradaGUI::new_split", "ui", "StradaGUI::new_split(int $start_child, int $end_child, int $pos) int", "Create a portable two-pane split view container.", "StradaGUI::new_split($left, $right, 180)"));
     push(@c, Analyzer::_entry("StradaGUI::open_file_dialog", "ui", "StradaGUI::open_file_dialog(int $win, scalar $cb) void", "Open a native file picker dialog and invoke $cb($path).", "StradaGUI::open_file_dialog("));
+    push(@c, Analyzer::_entry("StradaGUI::widget_on_right_click", "ui", "StradaGUI::widget_on_right_click(int $w, scalar $cb) void", "Portable right-click handler func (int $w, num $x, num $y) void across backends.", "StradaGUI::widget_on_right_click("));
+    push(@c, Analyzer::_entry("StradaGUI::widget_disable_context_menu", "ui", "StradaGUI::widget_disable_context_menu(int $w) void", "Suppress default OS context menu on a StradaGUI window or widget.", "StradaGUI::widget_disable_context_menu("));
+    push(@c, Analyzer::_entry("StradaGUI::show_context_menu", "ui", "StradaGUI::show_context_menu(int $w, scalar $items, num $x, num $y, scalar $on_select) void", "Show a portable popup context menu and invoke $on_select($action).", "StradaGUI::show_context_menu("));
     push(@c, Analyzer::_entry("StradaGUI::alert", "ui", "StradaGUI::alert(int $win, str $title, str $msg) void", "Display a native alert dialog.", "StradaGUI::alert("));
     push(@c, Analyzer::_entry("StradaGUI::quit", "ui", "StradaGUI::quit() void", "Exit the StradaGUI event loop cleanly.", "StradaGUI::quit();"));
 
@@ -251,6 +260,7 @@ func completions() scalar {
     push(@c, Analyzer::_entry("FormContext::get_value", "method", "FormContext::get_value(str $id) str", "Read value from slider, spinbox, progress, calendar (YYYY-MM-DD), colorpicker (#rrggbb), or text widget.", "get_value("));
     push(@c, Analyzer::_entry("FormContext::set_value", "method", "FormContext::set_value(str $id, str $val) void", "Set numeric/string value on slider, spinbox, progress, or text widget.", "set_value("));
     push(@c, Analyzer::_entry("FormContext::alert", "method", "FormContext::alert(str $title, str $msg) void", "Show a native modal alert dialog (or toast message in WebView/Mobile).", "alert("));
+    push(@c, Analyzer::_entry("FormContext::show_context_menu", "method", "FormContext::show_context_menu(scalar $items, scalar $cb) void", "Show a native/DOM right-click popup menu and invoke $cb($action) on selection.", "show_context_menu("));
     push(@c, Analyzer::_entry("FormContext::state_get", "method", "FormContext::state_get(str $key) scalar", "Read a persistent value from the form shared %state hash.", "state_get("));
     push(@c, Analyzer::_entry("FormContext::state_set", "method", "FormContext::state_set(str $key, scalar $val) void", "Store a persistent value into the form shared %state hash.", "state_set("));
     push(@c, Analyzer::_entry("FormContext::widget", "method", "FormContext::widget() str", "Return the widget ID that triggered this handler event.", "widget()"));
