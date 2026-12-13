@@ -388,6 +388,59 @@ func main(int $argc, array @argv) int {
     my scalar $dstop = Debugger::stop();
     ok($dstop->{"ok"} == 1 && Debugger::is_active() == 0, "Debugger::stop terminates lldb cleanly");
 
+    /* 16. Tabs, Data Table, Grid Panel, grid3 Layout & Optional StradaGUI Engine */
+    my str $adv_form_path = $tmp_ws . "/AdvForm.sform.json";
+    my scalar $adv_form = {
+        "name"    => "AdvForm",
+        "title"   => "Advanced Form",
+        "engine"  => "libui",
+        "layout"  => "grid3",
+        "width"   => 640,
+        "height"  => 480,
+        "padding" => 12,
+        "widgets" => [
+            { "id" => "t_nav",  "type" => "tabs",  "tabs" => ["Overview", "Logs"], "tabContents" => ["Main view", "Log output"], "events" => { "onChange" => "on_t_nav_onChange" } },
+            { "id" => "tbl_data", "type" => "table", "label" => "Users", "columns" => ["Name", "Role"], "rows" => [["Alice", "Lead"], ["Bob", "Dev"]], "editable" => 0, "events" => { "onClick" => "on_tbl_data_onClick" } },
+            { "id" => "grd_stat", "type" => "grid", "columns" => 2, "items" => ["A1", "B1", "A2", "B2"] }
+        ]
+    };
+    FormHandlers::ensure_handler($adv_form_path, $adv_form, "on_t_nav_onChange", "t_nav", "onChange");
+    FormHandlers::ensure_handler($adv_form_path, $adv_form, "on_tbl_data_onClick", "tbl_data", "onClick");
+
+    my array @adv_engs = ("libui", "gtk4", "webview", "mobile", "stradagui", "stradagui-gtk4");
+    for (my int $ai = 0; $ai < size(@adv_engs); $ai = $ai + 1) {
+        my str $ae = $adv_engs[$ai];
+        $adv_form->{"engine"} = $ae;
+        my scalar $asyn = FormHandlers::sync_form_files($adv_form_path, $adv_form, "", $ui_dir);
+        my str $acode = "" . $asyn->{"code"};
+        my int $has_expected = 0;
+        if ($ae eq "libui") {
+            $has_expected = (index($acode, "libui::new_tab(") >= 0 && index($acode, "libui::new_table(") >= 0 && index($acode, "libui::new_grid(") >= 0) ? 1 : 0;
+        } elsif ($ae eq "gtk4") {
+            $has_expected = (index($acode, "gtk4::notebook_new(") >= 0 && index($acode, "gtk4::table_new(") >= 0 && index($acode, "gtk4::grid_new(") >= 0) ? 1 : 0;
+        } elsif ($ae eq "stradagui" || $ae eq "stradagui-gtk4") {
+            $has_expected = (index($acode, "use StradaGUI;") >= 0 && index($acode, "StradaGUI::new_tabs(") >= 0 && index($acode, "StradaGUI::new_table(") >= 0 && index($acode, "StradaGUI::new_grid(") >= 0) ? 1 : 0;
+        } else {
+            $has_expected = (index($acode, "strada-tabs") >= 0 && index($acode, "strada-table") >= 0 && index($acode, "strada-grid") >= 0) ? 1 : 0;
+        }
+        ok($has_expected == 1, "FormCodeGen emits tabs/table/grid + grid3 for " . $ae);
+        my scalar $achk = Compiler::check_code($asyn->{"ui_path"}, $acode, $ui_dir);
+        if ($achk->{"ok"} != 1) {
+            say("# AdvForm check failure for " . $ae . ": " . $achk->{"raw"});
+        }
+        ok($achk->{"ok"} == 1, "Tabs/table/grid form (" . $ae . ") passes strada --check");
+    }
+
+    my scalar $sg_pr = ProjectGen::create_project($tmp_ws, "proj_sg", "stradagui", $ui_dir);
+    my scalar $sg_read = Workspace::read_file($sg_pr->{"main_file"});
+    my scalar $sg_chk = Compiler::check_code($sg_pr->{"main_file"}, $sg_read->{"content"}, $ui_dir);
+    ok($sg_pr->{"ok"} == 1 && $sg_chk->{"ok"} == 1 && index($sg_read->{"content"}, "use StradaGUI;") >= 0, "ProjectGen stradagui starter passes strada --check");
+
+    ok(Analyzer::hover_info("libui::new_table")->{"found"} == 1 &&
+       Analyzer::hover_info("gtk4::table_new")->{"found"} == 1 &&
+       Analyzer::hover_info("StradaGUI::run_app")->{"found"} == 1,
+       "Analyzer::hover_info includes libui/gtk4 tables and StradaGUI");
+
     core::system("rm -rf " . Compiler::shell_quote($tmp_ws));
     say("1.." . $g_tests);
     if ($g_fails > 0) {

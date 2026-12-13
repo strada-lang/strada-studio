@@ -564,7 +564,7 @@ func main(int $argc, array @argv) int {
         my str $eng = "" . $prep->{"engine"};
         my str $cli_cmd = "";
         my int $rmode = 0;
-        if ($eng eq "libui" || $eng eq "gtk4" || $eng eq "webview") {
+        if ($eng eq "libui" || $eng eq "gtk4" || $eng eq "webview" || $eng eq "stradagui" || $eng eq "stradagui-gtk4") {
             $rmode = 1;
         } elsif ($eng ne "mobile") {
             $rmode = 2;

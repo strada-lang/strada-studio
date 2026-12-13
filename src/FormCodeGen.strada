@@ -87,6 +87,50 @@ func _options_list(scalar $w) scalar {
     return \@opts;
 }
 
+func _str_list(scalar $w, str $key, scalar $fallback) scalar {
+    my array @out = ();
+    if (defined($w) && exists($w, $key) && defined($w->{$key})) {
+        if (ref($w->{$key}) eq "ARRAY") {
+            my int $n = size($w->{$key});
+            for (my int $i = 0; $i < $n; $i = $i + 1) {
+                my str $s = trim("" . $w->{$key}->[$i]);
+                if (length($s) > 0) { push(@out, $s); }
+            }
+        } else {
+            my array @parts = split(",", "" . $w->{$key});
+            foreach my str $p (@parts) {
+                my str $t = trim($p);
+                if (length($t) > 0) { push(@out, $t); }
+            }
+        }
+    }
+    if (size(@out) == 0 && defined($fallback) && ref($fallback) eq "ARRAY") {
+        return $fallback;
+    }
+    return \@out;
+}
+
+func _table_rows(scalar $w) scalar {
+    my array @out = ();
+    if (defined($w) && exists($w, "rows") && ref($w->{"rows"}) eq "ARRAY") {
+        my scalar $raw = $w->{"rows"};
+        for (my int $i = 0; $i < size($raw); $i = $i + 1) {
+            my scalar $r = $raw->[$i];
+            if (ref($r) eq "ARRAY") {
+                push(@out, $r);
+            } else {
+                my array @cells = split(",", "" . $r);
+                push(@out, \@cells);
+            }
+        }
+    }
+    if (size(@out) == 0) {
+        push(@out, ["Alice", "Engineer", "Active"]);
+        push(@out, ["Bob", "Designer", "Review"]);
+    }
+    return \@out;
+}
+
 func _menubar_list(scalar $form) scalar {
     if (defined($form) && exists($form, "menubar") && ref($form->{"menubar"}) eq "ARRAY") {
         return $form->{"menubar"};
@@ -319,7 +363,8 @@ func generate_libui(scalar $form, str $strada_ui_dir) str {
     $out = $out . "        return 1;\n";
     $out = $out . "    });\n\n";
 
-    if ($layout eq "grid2") {
+    my int $grid_cols = $layout eq "grid3" ? 3 : ($layout eq "grid2" ? 2 : 0);
+    if ($grid_cols > 0) {
         $out = $out . "    my int \$root = libui::new_grid();\n";
         $out = $out . "    libui::grid_set_padded(\$root, 1);\n\n";
     } elsif ($layout eq "horizontal") {
@@ -473,6 +518,76 @@ func generate_libui(scalar $form, str $strada_ui_dir) str {
             }
             $out = $out . "\n    });\n";
             $expand = 1;
+        } elsif ($wtype eq "tabs") {
+            my scalar $tabs = FormCodeGen::_str_list($w, "tabs", ["General", "Details"]);
+            my scalar $tbodies = (defined($w) && exists($w, "tabContents") && ref($w->{"tabContents"}) eq "ARRAY")
+                                 ? $w->{"tabContents"} : [];
+            $out = $out . "    my int " . $v . " = libui::new_tab();\n";
+            for (my int $ti = 0; $ti < size($tabs); $ti = $ti + 1) {
+                my str $tname = "" . $tabs->[$ti];
+                my str $tbody = ($ti < size($tbodies) && length(trim("" . $tbodies->[$ti])) > 0)
+                                ? ("" . $tbodies->[$ti]) : ($tname . " content");
+                my str $pg = "\$pg_" . $wid . "_" . $ti;
+                $out = $out . "    my int " . $pg . " = libui::new_vertical_box();\n";
+                $out = $out . "    libui::box_set_padded(" . $pg . ", 1);\n";
+                $out = $out . "    libui::box_append(" . $pg . ", libui::new_label(\"" . FormCodeGen::esc_str($tbody) . "\"), 0);\n";
+                $out = $out . "    libui::tab_append(" . $v . ", \"" . FormCodeGen::esc_str($tname) . "\", " . $pg . ");\n";
+                $out = $out . "    libui::tab_set_margined(" . $v . ", " . $ti . ", 1);\n";
+            }
+            if (exists($evs, "onChange")) {
+                my str $ctx = FormCodeGen::_libui_ctx("\$win", $wid, "onChange");
+                $out = $out . "    libui::tab_on_selected(" . $v . ", func (int \$tb) void {\n" .
+                       "        \$state{\"tab_index\"} = libui::tab_selected(\$tb);\n" .
+                       FormCodeGen::_emit_action("        ", $evs->{"onChange"}, $pkg, $ctx) . "    });\n";
+            }
+            $expand = 1;
+        } elsif ($wtype eq "table") {
+            my scalar $cols = FormCodeGen::_str_list($w, "columns", ["Name", "Role", "Status"]);
+            my scalar $rows = FormCodeGen::_table_rows($w);
+            my int $ed = FormCodeGen::_hget_int($w, "editable", 0);
+            my str $col_lit = "[";
+            for (my int $ci = 0; $ci < size($cols); $ci = $ci + 1) {
+                if ($ci > 0) { $col_lit = $col_lit . ", "; }
+                $col_lit = $col_lit . "\"" . FormCodeGen::esc_str("" . $cols->[$ci]) . "\"";
+            }
+            $col_lit = $col_lit . "]";
+            $out = $out . "    my int " . $v . " = libui::new_table(" . $col_lit . ", " . $ed . ");\n";
+            for (my int $ri = 0; $ri < size($rows); $ri = $ri + 1) {
+                my scalar $row = $rows->[$ri];
+                my str $rlit = "[";
+                for (my int $ci = 0; $ci < size($cols); $ci = $ci + 1) {
+                    if ($ci > 0) { $rlit = $rlit . ", "; }
+                    my str $cv = $ci < size($row) ? trim("" . $row->[$ci]) : "";
+                    $rlit = $rlit . "\"" . FormCodeGen::esc_str($cv) . "\"";
+                }
+                $rlit = $rlit . "]";
+                $out = $out . "    libui::table_append_row(" . $v . ", " . $rlit . ");\n";
+            }
+            if (exists($evs, "onClick") || exists($evs, "onChange")) {
+                my str $evk = exists($evs, "onClick") ? "onClick" : "onChange";
+                my str $ctx = FormCodeGen::_libui_ctx("\$win", $wid, $evk);
+                $out = $out . "    libui::table_on_row_clicked(" . $v . ", func (int \$tbl, int \$row_idx) void {\n" .
+                       "        \$state{\"table_row\"} = \$row_idx;\n" .
+                       FormCodeGen::_emit_action("        ", $evs->{$evk}, $pkg, $ctx) . "    });\n";
+            }
+            if (exists($evs, "onDoubleClick")) {
+                my str $ctx = FormCodeGen::_libui_ctx("\$win", $wid, "onDoubleClick");
+                $out = $out . "    libui::table_on_row_double_clicked(" . $v . ", func (int \$tbl, int \$row_idx) void {\n" .
+                       "        \$state{\"table_row\"} = \$row_idx;\n" .
+                       FormCodeGen::_emit_action("        ", $evs->{"onDoubleClick"}, $pkg, $ctx) . "    });\n";
+            }
+            $expand = 1;
+        } elsif ($wtype eq "grid") {
+            my int $gcols = FormCodeGen::_hget_int($w, "columns", 3);
+            if ($gcols < 1) { $gcols = 1; }
+            my scalar $items = FormCodeGen::_str_list($w, "items", ["Cell 1", "Cell 2", "Cell 3", "Cell 4"]);
+            $out = $out . "    my int " . $v . " = libui::new_grid();\n";
+            $out = $out . "    libui::grid_set_padded(" . $v . ", 1);\n";
+            for (my int $gi = 0; $gi < size($items); $gi = $gi + 1) {
+                my int $gc = $gi % $gcols;
+                my int $gr = int($gi / $gcols);
+                $out = $out . "    libui::grid_append(" . $v . ", libui::new_label(\"" . FormCodeGen::esc_str("" . $items->[$gi]) . "\"), " . $gc . ", " . $gr . ", 1, 1, 1, 0, 0, 0);\n";
+            }
         }
 
         $out = $out . "    \$widgets{\"" . $wid . "\"} = " . $v . ";\n";
@@ -483,9 +598,9 @@ func generate_libui(scalar $form, str $strada_ui_dir) str {
                 $rg_var = "\$rg_" . $rg . "_" . $idx;
                 $out = $out . "    my int " . $rg_var . " = libui::new_horizontal_box();\n";
                 $out = $out . "    libui::box_set_padded(" . $rg_var . ", 1);\n";
-                if ($layout eq "grid2") {
-                    my int $gc = $slot_idx % 2;
-                    my int $gr = int($slot_idx / 2);
+                if ($grid_cols > 0) {
+                    my int $gc = $slot_idx % $grid_cols;
+                    my int $gr = int($slot_idx / $grid_cols);
                     $out = $out . "    libui::grid_append(\$root, " . $rg_var . ", " . $gc . ", " . $gr . ", 1, 1, 1, 0, 0, 0);\n";
                     $slot_idx = $slot_idx + 1;
                 } else {
@@ -496,9 +611,9 @@ func generate_libui(scalar $form, str $strada_ui_dir) str {
             $out = $out . "    libui::box_append(" . $rg_var . ", " . $target_var . ", 1);\n\n";
         } else {
             $prev_rg = "";
-            if ($layout eq "grid2") {
-                my int $gc = $slot_idx % 2;
-                my int $gr = int($slot_idx / 2);
+            if ($grid_cols > 0) {
+                my int $gc = $slot_idx % $grid_cols;
+                my int $gr = int($slot_idx / $grid_cols);
                 $out = $out . "    libui::grid_append(\$root, " . $target_var . ", " . $gc . ", " . $gr . ", 1, 1, 1, 0, " . $expand . ", 0);\n\n";
                 $slot_idx = $slot_idx + 1;
             } else {
@@ -620,7 +735,8 @@ func generate_gtk4(scalar $form, str $strada_ui_dir) str {
         }
     }
 
-    if ($layout eq "grid2") {
+    my int $grid_cols = $layout eq "grid3" ? 3 : ($layout eq "grid2" ? 2 : 0);
+    if ($grid_cols > 0) {
         $out = $out . "        my int \$root = gtk4::grid_new();\n";
         $out = $out . "        gtk4::grid_set_row_spacing(\$root, 10);\n";
         $out = $out . "        gtk4::grid_set_column_spacing(\$root, 12);\n";
@@ -821,6 +937,74 @@ func generate_gtk4(scalar $form, str $strada_ui_dir) str {
             $out = $out . "            gtk4::cairo_move_to(\$cr, 18.0, 32.0);\n";
             $out = $out . "            gtk4::cairo_show_text(\$cr, \"Strada Cairo Canvas\");\n";
             $out = $out . "        });\n";
+        } elsif ($wtype eq "tabs") {
+            my scalar $tabs = FormCodeGen::_str_list($w, "tabs", ["General", "Details"]);
+            my scalar $tbodies = (defined($w) && exists($w, "tabContents") && ref($w->{"tabContents"}) eq "ARRAY")
+                                 ? $w->{"tabContents"} : [];
+            $out = $out . "        my int " . $v . " = gtk4::notebook_new();\n";
+            for (my int $ti = 0; $ti < size($tabs); $ti = $ti + 1) {
+                my str $tname = "" . $tabs->[$ti];
+                my str $tbody = ($ti < size($tbodies) && length(trim("" . $tbodies->[$ti])) > 0)
+                                ? ("" . $tbodies->[$ti]) : ($tname . " content");
+                my str $pg = "\$pg_" . $wid . "_" . $ti;
+                $out = $out . "        my int " . $pg . " = gtk4::box_new(gtk4::ORIENTATION_VERTICAL(), 8);\n";
+                $out = $out . "        gtk4::widget_set_margins(" . $pg . ", 10);\n";
+                $out = $out . "        gtk4::box_append(" . $pg . ", gtk4::label_new(\"" . FormCodeGen::esc_str($tbody) . "\"));\n";
+                $out = $out . "        gtk4::notebook_append_page_text(" . $v . ", " . $pg . ", \"" . FormCodeGen::esc_str($tname) . "\");\n";
+            }
+            if (exists($evs, "onChange")) {
+                my str $ctx = FormCodeGen::_gtk4_ctx($wid, "onChange");
+                $out = $out . "        gtk4::notebook_on_switch_page(" . $v . ", func (int \$nb, int \$pg_idx) void {\n" .
+                       "            \$state{\"tab_index\"} = \$pg_idx;\n" .
+                       FormCodeGen::_emit_action("            ", $evs->{"onChange"}, $pkg, $ctx) . "        });\n";
+            }
+            $out = $out . "        gtk4::widget_set_vexpand(" . $v . ", 1);\n";
+            $expand = 1;
+        } elsif ($wtype eq "table") {
+            my scalar $cols = FormCodeGen::_str_list($w, "columns", ["Name", "Role", "Status"]);
+            my scalar $rows = FormCodeGen::_table_rows($w);
+            my str $col_lit = "[";
+            for (my int $ci = 0; $ci < size($cols); $ci = $ci + 1) {
+                if ($ci > 0) { $col_lit = $col_lit . ", "; }
+                $col_lit = $col_lit . "\"" . FormCodeGen::esc_str("" . $cols->[$ci]) . "\"";
+            }
+            $col_lit = $col_lit . "]";
+            $out = $out . "        my int " . $v . " = gtk4::table_new(" . $col_lit . ");\n";
+            for (my int $ri = 0; $ri < size($rows); $ri = $ri + 1) {
+                my scalar $row = $rows->[$ri];
+                my str $rlit = "[";
+                for (my int $ci = 0; $ci < size($cols); $ci = $ci + 1) {
+                    if ($ci > 0) { $rlit = $rlit . ", "; }
+                    my str $cv = $ci < size($row) ? trim("" . $row->[$ci]) : "";
+                    $rlit = $rlit . "\"" . FormCodeGen::esc_str($cv) . "\"";
+                }
+                $rlit = $rlit . "]";
+                $out = $out . "        gtk4::table_append_row(" . $v . ", " . $rlit . ");\n";
+            }
+            if (exists($evs, "onClick") || exists($evs, "onChange")) {
+                my str $evk = exists($evs, "onClick") ? "onClick" : "onChange";
+                my str $ctx = FormCodeGen::_gtk4_ctx($wid, $evk);
+                $out = $out . "        gtk4::table_on_row_selected(" . $v . ", func (int \$tbl, int \$row_idx) void {\n" .
+                       "            if (\$row_idx >= 0) {\n" .
+                       "                \$state{\"table_row\"} = \$row_idx;\n" .
+                       FormCodeGen::_emit_action("                ", $evs->{$evk}, $pkg, $ctx) .
+                       "            }\n        });\n";
+            }
+            $out = $out . "        gtk4::widget_set_vexpand(" . $v . ", 1);\n";
+            $expand = 1;
+        } elsif ($wtype eq "grid") {
+            my int $gcols = FormCodeGen::_hget_int($w, "columns", 3);
+            if ($gcols < 1) { $gcols = 1; }
+            my scalar $items = FormCodeGen::_str_list($w, "items", ["Cell 1", "Cell 2", "Cell 3", "Cell 4"]);
+            $out = $out . "        my int " . $v . " = gtk4::grid_new();\n";
+            $out = $out . "        gtk4::grid_set_row_spacing(" . $v . ", 8);\n";
+            $out = $out . "        gtk4::grid_set_column_spacing(" . $v . ", 8);\n";
+            $out = $out . "        gtk4::grid_set_column_homogeneous(" . $v . ", 1);\n";
+            for (my int $gi = 0; $gi < size($items); $gi = $gi + 1) {
+                my int $gc = $gi % $gcols;
+                my int $gr = int($gi / $gcols);
+                $out = $out . "        gtk4::grid_attach(" . $v . ", gtk4::label_new(\"" . FormCodeGen::esc_str("" . $items->[$gi]) . "\"), " . $gc . ", " . $gr . ", 1, 1);\n";
+            }
         }
 
         $out = $out . "        \$widgets{\"" . $wid . "\"} = " . $v . ";\n";
@@ -833,9 +1017,9 @@ func generate_gtk4(scalar $form, str $strada_ui_dir) str {
             if ($rg ne $prev_rg) {
                 $rg_var = "\$rg_" . $rg . "_" . $idx;
                 $out = $out . "        my int " . $rg_var . " = gtk4::box_new(gtk4::ORIENTATION_HORIZONTAL(), 8);\n";
-                if ($layout eq "grid2") {
-                    my int $gc = $slot_idx % 2;
-                    my int $gr = int($slot_idx / 2);
+                if ($grid_cols > 0) {
+                    my int $gc = $slot_idx % $grid_cols;
+                    my int $gr = int($slot_idx / $grid_cols);
                     $out = $out . "        gtk4::grid_attach(\$root, " . $rg_var . ", " . $gc . ", " . $gr . ", 1, 1);\n";
                     $slot_idx = $slot_idx + 1;
                 } else {
@@ -847,9 +1031,9 @@ func generate_gtk4(scalar $form, str $strada_ui_dir) str {
             $out = $out . "        gtk4::box_append(" . $rg_var . ", " . $pack_var . ");\n";
         } else {
             $prev_rg = "";
-            if ($layout eq "grid2") {
-                my int $gc = $slot_idx % 2;
-                my int $gr = int($slot_idx / 2);
+            if ($grid_cols > 0) {
+                my int $gc = $slot_idx % $grid_cols;
+                my int $gr = int($slot_idx / $grid_cols);
                 $out = $out . "        gtk4::grid_attach(\$root, " . $pack_var . ", " . $gc . ", " . $gr . ", 1, 1);\n";
                 $slot_idx = $slot_idx + 1;
             } else {
@@ -952,7 +1136,9 @@ func _build_html_form(scalar $form, int $is_mobile) str {
                          ? $form->{"widgets"} : [];
     my scalar $menus = FormCodeGen::_menubar_list($form);
 
-    my str $card_cols = $layout eq "grid2" ? "grid-template-columns: 1fr 1fr;" : ($layout eq "horizontal" ? "grid-auto-flow: column; grid-auto-columns: 1fr;" : "");
+    my str $card_cols = $layout eq "grid3" ? "grid-template-columns: 1fr 1fr 1fr;"
+                    : ($layout eq "grid2" ? "grid-template-columns: 1fr 1fr;"
+                    : ($layout eq "horizontal" ? "grid-auto-flow: column; grid-auto-columns: 1fr;" : ""));
 
     my str $html = "<!doctype html>\n<html>\n<head>\n<meta charset='utf-8'>\n";
     if ($is_mobile) {
@@ -977,6 +1163,19 @@ func _build_html_form(scalar $form, int $is_mobile) str {
     $html = $html . "  hr { border: 0; border-top: 1px solid #334155; margin: 4px 0; grid-column: 1 / -1; }\n";
     $html = $html . "  progress { width: 100%; height: 12px; }\n";
     $html = $html . "  canvas { width: 100%; height: 140px; border-radius: 8px; background: #0b1120; border: 1px solid #334155; }\n";
+    $html = $html . "  .strada-tabs { border: 1px solid #334155; border-radius: 8px; overflow: hidden; background: #0f172a; }\n";
+    $html = $html . "  .strada-tab-bar { display: flex; gap: 2px; padding: 6px 8px 0 8px; background: #1e293b; border-bottom: 1px solid #334155; }\n";
+    $html = $html . "  .strada-tab-btn { padding: 6px 12px; border: 0; border-radius: 6px 6px 0 0; background: transparent; color: #94a3b8; font-size: 13px; cursor: pointer; }\n";
+    $html = $html . "  .strada-tab-btn.active { background: #0f172a; color: #f8fafc; }\n";
+    $html = $html . "  .strada-tab-pane { padding: 12px; font-size: 13px; color: #cbd5e1; display: none; }\n";
+    $html = $html . "  .strada-tab-pane.active { display: block; }\n";
+    $html = $html . "  .strada-table-wrap { border: 1px solid #334155; border-radius: 8px; overflow: hidden; background: #0f172a; }\n";
+    $html = $html . "  .strada-table { width: 100%; border-collapse: collapse; font-size: 13px; }\n";
+    $html = $html . "  .strada-table th { text-align: left; padding: 8px 10px; background: #1e293b; border-bottom: 1px solid #334155; color: #f8fafc; }\n";
+    $html = $html . "  .strada-table td { padding: 7px 10px; border-bottom: 1px solid #1e293b; color: #cbd5e1; cursor: pointer; }\n";
+    $html = $html . "  .strada-table tr.selected td { background: rgba(59,130,246,0.22); color: #fff; }\n";
+    $html = $html . "  .strada-grid { display: grid; gap: 8px; padding: 8px; border: 1px solid #334155; border-radius: 8px; background: #0f172a; }\n";
+    $html = $html . "  .strada-grid-cell { padding: 8px 10px; border-radius: 6px; background: #1e293b; border: 1px solid #334155; font-size: 13px; text-align: center; }\n";
     $html = $html . "  .toast { grid-column: 1 / -1; font-size: 13px; color: #4be1c0; min-height: 18px; }\n";
     $html = $html . "</style>\n</head>\n<body>\n<div class='form-card'>\n";
 
@@ -1082,6 +1281,55 @@ func _build_html_form(scalar $form, int $is_mobile) str {
             $html = $html . "  <hr>\n";
         } elsif ($wtype eq "canvas") {
             $html = $html . "  <canvas id='" . $wid . "' width='480' height='140'" . $ea . "></canvas>\n";
+        } elsif ($wtype eq "tabs") {
+            my scalar $tabs = FormCodeGen::_str_list($w, "tabs", ["General", "Details"]);
+            my scalar $tbodies = (defined($w) && exists($w, "tabContents") && ref($w->{"tabContents"}) eq "ARRAY")
+                                 ? $w->{"tabContents"} : [];
+            my int $notify = exists($evs, "onChange") ? 1 : 0;
+            $html = $html . "  <div class='strada-tabs' id='" . $wid . "'>\n    <div class='strada-tab-bar'>\n";
+            for (my int $ti = 0; $ti < size($tabs); $ti = $ti + 1) {
+                $html = $html . "      <button type='button' class='strada-tab-btn" . ($ti == 0 ? " active" : "") . "' onclick=\"switchTab('" . $wid . "'," . $ti . "," . $notify . ")\">" . FormCodeGen::esc_html("" . $tabs->[$ti]) . "</button>\n";
+            }
+            $html = $html . "    </div>\n";
+            for (my int $ti = 0; $ti < size($tabs); $ti = $ti + 1) {
+                my str $tname = "" . $tabs->[$ti];
+                my str $tbody = ($ti < size($tbodies) && length(trim("" . $tbodies->[$ti])) > 0)
+                                ? ("" . $tbodies->[$ti]) : ($tname . " content");
+                $html = $html . "    <div class='strada-tab-pane" . ($ti == 0 ? " active" : "") . "'>" . FormCodeGen::esc_html($tbody) . "</div>\n";
+            }
+            $html = $html . "  </div>\n";
+        } elsif ($wtype eq "table") {
+            my scalar $cols = FormCodeGen::_str_list($w, "columns", ["Name", "Role", "Status"]);
+            my scalar $rows = FormCodeGen::_table_rows($w);
+            my int $notify = (exists($evs, "onClick") || exists($evs, "onChange")) ? 1 : 0;
+            $html = $html . "  <div class='strada-table-wrap' id='" . $wid . "'>\n";
+            if (length($lbl) > 0) {
+                $html = $html . "    <div style='padding:6px 10px;font-size:12px;color:#94a3b8;border-bottom:1px solid #334155;'>" . $lbl . "</div>\n";
+            }
+            $html = $html . "    <table class='strada-table'><thead><tr>\n";
+            for (my int $ci = 0; $ci < size($cols); $ci = $ci + 1) {
+                $html = $html . "      <th>" . FormCodeGen::esc_html("" . $cols->[$ci]) . "</th>\n";
+            }
+            $html = $html . "    </tr></thead><tbody>\n";
+            for (my int $ri = 0; $ri < size($rows); $ri = $ri + 1) {
+                my scalar $row = $rows->[$ri];
+                $html = $html . "      <tr onclick=\"selectTableRow(this,'" . $wid . "'," . $ri . "," . $notify . ")\">\n";
+                for (my int $ci = 0; $ci < size($cols); $ci = $ci + 1) {
+                    my str $cv = $ci < size($row) ? trim("" . $row->[$ci]) : "";
+                    $html = $html . "        <td>" . FormCodeGen::esc_html($cv) . "</td>\n";
+                }
+                $html = $html . "      </tr>\n";
+            }
+            $html = $html . "    </tbody></table>\n  </div>\n";
+        } elsif ($wtype eq "grid") {
+            my int $gcols = FormCodeGen::_hget_int($w, "columns", 3);
+            if ($gcols < 1) { $gcols = 1; }
+            my scalar $items = FormCodeGen::_str_list($w, "items", ["Cell 1", "Cell 2", "Cell 3", "Cell 4"]);
+            $html = $html . "  <div class='strada-grid' id='" . $wid . "' style='grid-template-columns:repeat(" . $gcols . ",1fr);'" . $ea . ">\n";
+            for (my int $gi = 0; $gi < size($items); $gi = $gi + 1) {
+                $html = $html . "    <div class='strada-grid-cell'>" . FormCodeGen::esc_html("" . $items->[$gi]) . "</div>\n";
+            }
+            $html = $html . "  </div>\n";
         }
     }
     if ($in_hrow == 1) {
@@ -1123,6 +1371,18 @@ func _build_html_form(scalar $form, int $is_mobile) str {
         $html = $html . "    const res = await window[fn](payload);\n";
     }
     $html = $html . "    document.getElementById('__status').textContent = (res && res.message) ? res.message : JSON.stringify(res);\n";
+    $html = $html . "  }\n";
+    $html = $html . "  function switchTab(id, idx, notify) {\n";
+    $html = $html . "    const wrap = document.getElementById(id); if (!wrap) return;\n";
+    $html = $html . "    wrap.querySelectorAll('.strada-tab-btn').forEach((b, i) => b.classList.toggle('active', i === idx));\n";
+    $html = $html . "    wrap.querySelectorAll('.strada-tab-pane').forEach((p, i) => p.classList.toggle('active', i === idx));\n";
+    $html = $html . "    if (notify) invokeEvent(id, 'onChange');\n";
+    $html = $html . "  }\n";
+    $html = $html . "  function selectTableRow(tr, id, idx, notify) {\n";
+    $html = $html . "    const wrap = document.getElementById(id); if (!wrap) return;\n";
+    $html = $html . "    wrap.querySelectorAll('tbody tr').forEach((r) => r.classList.remove('selected'));\n";
+    $html = $html . "    if (tr) tr.classList.add('selected');\n";
+    $html = $html . "    if (notify) invokeEvent(id, 'onClick');\n";
     $html = $html . "  }\n";
     if ($is_mobile == 1 && size($menus) > 0) {
         $html = $html . "  async function invokeMenu(act) {\n";
@@ -1346,12 +1606,284 @@ func generate_mobile(scalar $form, str $strada_ui_dir) str {
     return $out;
 }
 
+func generate_stradagui(scalar $form, str $strada_ui_dir, str $backend) str {
+    my str $bk = $backend eq "gtk4" ? "gtk4" : "libui";
+    my str $title = FormCodeGen::_hget_str($form, "title", "Strada App");
+    my str $name = FormCodeGen::sanitize_ident(FormCodeGen::_hget_str($form, "name", "app"), "app");
+    my int $width = FormCodeGen::_hget_int($form, "width", 520);
+    my int $height = FormCodeGen::_hget_int($form, "height", 420);
+    my int $pad = FormCodeGen::_hget_int($form, "padding", 12);
+    my str $layout = FormCodeGen::_hget_str($form, "layout", "vertical");
+    my int $grid_cols = $layout eq "grid3" ? 3 : ($layout eq "grid2" ? 2 : 0);
+    my scalar $widgets = (defined($form) && exists($form, "widgets") && ref($form->{"widgets"}) eq "ARRAY")
+                         ? $form->{"widgets"} : [];
+    my int $use_cb = FormCodeGen::_form_uses_handlers($form);
+    my str $pkg = FormCodeGen::_handlers_pkg($form);
+
+    my str $out = "# Generated by Strada Studio Form Designer (engine: stradagui -> " . $bk . ", layout: " . $layout . ")\n";
+    if (length($strada_ui_dir) > 0) {
+        $out = $out . "use lib \"" . FormCodeGen::esc_str($strada_ui_dir . "/stradagui/backends/" . $bk) . "\";\n";
+        $out = $out . "use lib \"" . FormCodeGen::esc_str($strada_ui_dir . "/" . $bk) . "\";\n";
+    }
+    if ($use_cb == 1) {
+        $out = $out . "use lib \".\";\n";
+        $out = $out . "use " . $pkg . ";\n";
+    }
+    $out = $out . "use StradaGUI;\n\n";
+    $out = $out . "func main() int {\n";
+    $out = $out . "    return StradaGUI::run_app(\"org.strada." . $name . "\", \"" . FormCodeGen::esc_str($title) . "\", " .
+           $width . ", " . $height . ", func (int \$win) void {\n";
+    $out = $out . "        my hash \%state = (\"clicks\" => 0, \"window\" => \$win);\n";
+    $out = $out . "        my hash \%widgets = ();\n";
+    $out = $out . "        my hash \%wtypes = ();\n";
+    if ($use_cb == 1) {
+        $out = $out . "        my scalar \$fn_get_text = func (str \$id) str {\n";
+        $out = $out . "            if (!exists(\\%widgets, \$id)) { return \"\"; }\n";
+        $out = $out . "            my int \$hw = \$widgets{\$id};\n";
+        $out = $out . "            my str \$tp = \"\" . (\$wtypes{\$id} // \"\");\n";
+        $out = $out . "            if (\$tp eq \"label\") { return StradaGUI::label_get_text(\$hw); }\n";
+        $out = $out . "            if (\$tp eq \"button\") { return StradaGUI::button_get_text(\$hw); }\n";
+        $out = $out . "            if (\$tp eq \"entry\" || \$tp eq \"password\") { return StradaGUI::entry_get_text(\$hw); }\n";
+        $out = $out . "            if (\$tp eq \"textarea\") { return StradaGUI::textarea_get_text(\$hw); }\n";
+        $out = $out . "            return \"\";\n";
+        $out = $out . "        };\n";
+        $out = $out . "        my scalar \$fn_set_text = func (str \$id, str \$txt) void {\n";
+        $out = $out . "            if (!exists(\\%widgets, \$id)) { return; }\n";
+        $out = $out . "            my int \$hw = \$widgets{\$id};\n";
+        $out = $out . "            my str \$tp = \"\" . (\$wtypes{\$id} // \"\");\n";
+        $out = $out . "            if (\$tp eq \"label\") { StradaGUI::label_set_text(\$hw, \$txt); }\n";
+        $out = $out . "            elsif (\$tp eq \"button\") { StradaGUI::button_set_text(\$hw, \$txt); }\n";
+        $out = $out . "            elsif (\$tp eq \"entry\" || \$tp eq \"password\") { StradaGUI::entry_set_text(\$hw, \$txt); }\n";
+        $out = $out . "            elsif (\$tp eq \"textarea\") { StradaGUI::textarea_set_text(\$hw, \$txt); }\n";
+        $out = $out . "        };\n";
+        $out = $out . "        my scalar \$fn_alert = func (str \$t, str \$m) void {\n";
+        $out = $out . "            StradaGUI::alert(\$win, \$t, \$m);\n";
+        $out = $out . "        };\n\n";
+    }
+
+    if ($grid_cols > 0) {
+        $out = $out . "        my int \$root = StradaGUI::new_grid(" . $pad . ");\n\n";
+    } elsif ($layout eq "horizontal") {
+        $out = $out . "        my int \$root = StradaGUI::new_hbox(" . $pad . ");\n\n";
+    } else {
+        $out = $out . "        my int \$root = StradaGUI::new_vbox(" . $pad . ");\n\n";
+    }
+
+    my str $prev_rg = "";
+    my str $rg_var = "";
+    my int $slot_idx = 0;
+    my int $wn = size($widgets);
+    for (my int $idx = 1; $idx <= $wn; $idx = $idx + 1) {
+        my scalar $w = $widgets->[$idx - 1];
+        my str $wtype = FormCodeGen::_hget_str($w, "type", "label");
+        my str $wid = FormCodeGen::sanitize_ident(FormCodeGen::_hget_str($w, "id", "w_" . $idx), "w_" . $idx);
+        my str $v = "\$" . $wid;
+        my str $text = FormCodeGen::_hget_str($w, "text", FormCodeGen::_hget_str($w, "label", $wid));
+        my str $val = FormCodeGen::_hget_str($w, "value", "");
+        my int $expand = FormCodeGen::_hget_int($w, "expand", 0);
+        my str $rg_raw = trim(FormCodeGen::_hget_str($w, "rowGroup", ""));
+        my str $rg = length($rg_raw) > 0 ? FormCodeGen::sanitize_ident($rg_raw, "") : "";
+        my scalar $evs = FormCodeGen::_widget_events($w);
+        my str $target_var = $v;
+
+        if ($wtype eq "label" || $wtype eq "canvas") {
+            my str $ltxt = $wtype eq "canvas" ? ("[" . $wid . " canvas]") : $text;
+            $out = $out . "        my int " . $v . " = StradaGUI::new_label(\"" . FormCodeGen::esc_str($ltxt) . "\");\n";
+        } elsif ($wtype eq "button") {
+            my str $handler = exists($evs, "onClick") ? $evs->{"onClick"} : "";
+            my str $ctx = FormCodeGen::_libui_ctx("\$win", $wid, "onClick");
+            $out = $out . "        my int " . $v . " = StradaGUI::new_button(\"" . FormCodeGen::esc_str($text) . "\");\n";
+            $out = $out . "        StradaGUI::button_on_click(" . $v . ", func (int \$b) void {\n";
+            if (length(trim($handler)) > 0) {
+                $out = $out . FormCodeGen::_emit_action("            ", $handler, $pkg, $ctx);
+            } else {
+                $out = $out . "            \$state{\"clicks\"} = \$state{\"clicks\"} + 1;\n";
+                $out = $out . "            StradaGUI::alert(\$win, \"" . FormCodeGen::esc_str($text) . "\", \"Clicked! (count: \" . \$state{\"clicks\"} . \")\");\n";
+            }
+            $out = $out . "        });\n";
+        } elsif ($wtype eq "entry" || $wtype eq "password") {
+            my str $lbl = FormCodeGen::_hget_str($w, "label", "");
+            my str $ctor = $wtype eq "password" ? "new_password_entry" : "new_entry";
+            if (length($lbl) > 0) {
+                $out = $out . "        my int \$row_" . $wid . " = StradaGUI::new_hbox(8);\n";
+                $out = $out . "        StradaGUI::box_append(\$row_" . $wid . ", StradaGUI::new_label(\"" . FormCodeGen::esc_str($lbl) . "\"), 0);\n";
+            }
+            $out = $out . "        my int " . $v . " = StradaGUI::" . $ctor . "();\n";
+            if (length($val) > 0) {
+                $out = $out . "        StradaGUI::entry_set_text(" . $v . ", \"" . FormCodeGen::esc_str($val) . "\");\n";
+            }
+            if (exists($evs, "onChange")) {
+                my str $ctx = FormCodeGen::_libui_ctx("\$win", $wid, "onChange");
+                $out = $out . "        StradaGUI::entry_on_changed(" . $v . ", func (int \$e) void {\n" .
+                       FormCodeGen::_emit_action("            ", $evs->{"onChange"}, $pkg, $ctx) . "        });\n";
+            }
+            if (length($lbl) > 0) {
+                $out = $out . "        StradaGUI::box_append(\$row_" . $wid . ", " . $v . ", 1);\n";
+                $target_var = "\$row_" . $wid;
+            }
+        } elsif ($wtype eq "textarea") {
+            $out = $out . "        my int " . $v . " = StradaGUI::new_textarea();\n";
+            if (length($val) > 0) {
+                $out = $out . "        StradaGUI::textarea_set_text(" . $v . ", \"" . FormCodeGen::esc_str($val) . "\");\n";
+            }
+            if (exists($evs, "onChange")) {
+                my str $ctx = FormCodeGen::_libui_ctx("\$win", $wid, "onChange");
+                $out = $out . "        StradaGUI::textarea_on_changed(" . $v . ", func (int \$t) void {\n" .
+                       FormCodeGen::_emit_action("            ", $evs->{"onChange"}, $pkg, $ctx) . "        });\n";
+            }
+            $expand = 1;
+        } elsif ($wtype eq "checkbox" || $wtype eq "switch") {
+            my int $chk = FormCodeGen::_hget_int($w, "checked", 0);
+            $out = $out . "        my int " . $v . " = StradaGUI::new_checkbox(\"" . FormCodeGen::esc_str($text) . "\");\n";
+            if ($chk != 0) {
+                $out = $out . "        StradaGUI::checkbox_set_checked(" . $v . ", 1);\n";
+            }
+            if (exists($evs, "onChange")) {
+                my str $ctx = FormCodeGen::_libui_ctx("\$win", $wid, "onChange");
+                $out = $out . "        StradaGUI::checkbox_on_toggled(" . $v . ", func (int \$c) void {\n" .
+                       FormCodeGen::_emit_action("            ", $evs->{"onChange"}, $pkg, $ctx) . "        });\n";
+            }
+        } elsif ($wtype eq "slider" || $wtype eq "spinbox") {
+            my int $min = FormCodeGen::_hget_int($w, "min", 0);
+            my int $max = FormCodeGen::_hget_int($w, "max", 100);
+            my int $ival = FormCodeGen::_hget_int($w, "value", $min);
+            $out = $out . "        my int " . $v . " = StradaGUI::new_" . $wtype . "(" . $min . ", " . $max . ");\n";
+            $out = $out . "        StradaGUI::" . $wtype . "_set_value(" . $v . ", " . $ival . ");\n";
+            if (exists($evs, "onChange")) {
+                my str $ctx = FormCodeGen::_libui_ctx("\$win", $wid, "onChange");
+                $out = $out . "        StradaGUI::" . $wtype . "_on_changed(" . $v . ", func (int \$s) void {\n" .
+                       FormCodeGen::_emit_action("            ", $evs->{"onChange"}, $pkg, $ctx) . "        });\n";
+            }
+        } elsif ($wtype eq "progress") {
+            my int $pval = FormCodeGen::_hget_int($w, "value", 50);
+            $out = $out . "        my int " . $v . " = StradaGUI::new_progress();\n";
+            $out = $out . "        StradaGUI::progress_set_value(" . $v . ", " . $pval . ");\n";
+        } elsif ($wtype eq "dropdown" || $wtype eq "radio") {
+            my scalar $opts = FormCodeGen::_options_list($w);
+            my str $arr_lit = "[";
+            for (my int $oi = 0; $oi < size($opts); $oi = $oi + 1) {
+                if ($oi > 0) { $arr_lit = $arr_lit . ", "; }
+                $arr_lit = $arr_lit . "\"" . FormCodeGen::esc_str("" . $opts->[$oi]) . "\"";
+            }
+            $arr_lit = $arr_lit . "]";
+            $out = $out . "        my int " . $v . " = StradaGUI::new_dropdown(" . $arr_lit . ");\n";
+            if (exists($evs, "onChange")) {
+                my str $ctx = FormCodeGen::_libui_ctx("\$win", $wid, "onChange");
+                $out = $out . "        StradaGUI::dropdown_on_changed(" . $v . ", func (int \$d) void {\n" .
+                       FormCodeGen::_emit_action("            ", $evs->{"onChange"}, $pkg, $ctx) . "        });\n";
+            }
+        } elsif ($wtype eq "separator") {
+            $out = $out . "        my int " . $v . " = StradaGUI::new_separator(0);\n";
+        } elsif ($wtype eq "tabs") {
+            my scalar $tabs = FormCodeGen::_str_list($w, "tabs", ["General", "Details"]);
+            my scalar $tbodies = (defined($w) && exists($w, "tabContents") && ref($w->{"tabContents"}) eq "ARRAY")
+                                 ? $w->{"tabContents"} : [];
+            $out = $out . "        my int " . $v . " = StradaGUI::new_tabs();\n";
+            for (my int $ti = 0; $ti < size($tabs); $ti = $ti + 1) {
+                my str $tname = "" . $tabs->[$ti];
+                my str $tbody = ($ti < size($tbodies) && length(trim("" . $tbodies->[$ti])) > 0)
+                                ? ("" . $tbodies->[$ti]) : ($tname . " content");
+                my str $pg = "\$pg_" . $wid . "_" . $ti;
+                $out = $out . "        my int " . $pg . " = StradaGUI::new_vbox(8);\n";
+                $out = $out . "        StradaGUI::box_append(" . $pg . ", StradaGUI::new_label(\"" . FormCodeGen::esc_str($tbody) . "\"), 0);\n";
+                $out = $out . "        StradaGUI::tabs_append(" . $v . ", \"" . FormCodeGen::esc_str($tname) . "\", " . $pg . ");\n";
+            }
+            if (exists($evs, "onChange")) {
+                my str $ctx = FormCodeGen::_libui_ctx("\$win", $wid, "onChange");
+                $out = $out . "        StradaGUI::tabs_on_changed(" . $v . ", func (int \$tb, int \$pg_idx) void {\n" .
+                       "            \$state{\"tab_index\"} = \$pg_idx;\n" .
+                       FormCodeGen::_emit_action("            ", $evs->{"onChange"}, $pkg, $ctx) . "        });\n";
+            }
+            $expand = 1;
+        } elsif ($wtype eq "table") {
+            my scalar $cols = FormCodeGen::_str_list($w, "columns", ["Name", "Role", "Status"]);
+            my scalar $rows = FormCodeGen::_table_rows($w);
+            my int $ed = FormCodeGen::_hget_int($w, "editable", 0);
+            my str $col_lit = "[";
+            for (my int $ci = 0; $ci < size($cols); $ci = $ci + 1) {
+                if ($ci > 0) { $col_lit = $col_lit . ", "; }
+                $col_lit = $col_lit . "\"" . FormCodeGen::esc_str("" . $cols->[$ci]) . "\"";
+            }
+            $col_lit = $col_lit . "]";
+            $out = $out . "        my int " . $v . " = StradaGUI::new_table(" . $col_lit . ", " . $ed . ");\n";
+            for (my int $ri = 0; $ri < size($rows); $ri = $ri + 1) {
+                my scalar $row = $rows->[$ri];
+                my str $rlit = "[";
+                for (my int $ci = 0; $ci < size($cols); $ci = $ci + 1) {
+                    if ($ci > 0) { $rlit = $rlit . ", "; }
+                    my str $cv = $ci < size($row) ? trim("" . $row->[$ci]) : "";
+                    $rlit = $rlit . "\"" . FormCodeGen::esc_str($cv) . "\"";
+                }
+                $rlit = $rlit . "]";
+                $out = $out . "        StradaGUI::table_append_row(" . $v . ", " . $rlit . ");\n";
+            }
+            if (exists($evs, "onClick") || exists($evs, "onChange")) {
+                my str $evk = exists($evs, "onClick") ? "onClick" : "onChange";
+                my str $ctx = FormCodeGen::_libui_ctx("\$win", $wid, $evk);
+                $out = $out . "        StradaGUI::table_on_row_clicked(" . $v . ", func (int \$tbl, int \$row_idx) void {\n" .
+                       "            \$state{\"table_row\"} = \$row_idx;\n" .
+                       FormCodeGen::_emit_action("            ", $evs->{$evk}, $pkg, $ctx) . "        });\n";
+            }
+            $expand = 1;
+        } elsif ($wtype eq "grid") {
+            my int $gcols = FormCodeGen::_hget_int($w, "columns", 3);
+            if ($gcols < 1) { $gcols = 1; }
+            my scalar $items = FormCodeGen::_str_list($w, "items", ["Cell 1", "Cell 2", "Cell 3", "Cell 4"]);
+            $out = $out . "        my int " . $v . " = StradaGUI::new_grid(8);\n";
+            for (my int $gi = 0; $gi < size($items); $gi = $gi + 1) {
+                my int $gc = $gi % $gcols;
+                my int $gr = int($gi / $gcols);
+                $out = $out . "        StradaGUI::grid_attach(" . $v . ", StradaGUI::new_label(\"" . FormCodeGen::esc_str("" . $items->[$gi]) . "\"), " . $gc . ", " . $gr . ", 1, 1, 0);\n";
+            }
+        }
+
+        $out = $out . "        \$widgets{\"" . $wid . "\"} = " . $v . ";\n";
+        $out = $out . "        \$wtypes{\"" . $wid . "\"} = \"" . $wtype . "\";\n";
+
+        if (length($rg) > 0 && $layout ne "horizontal") {
+            if ($rg ne $prev_rg) {
+                $rg_var = "\$rg_" . $rg . "_" . $idx;
+                $out = $out . "        my int " . $rg_var . " = StradaGUI::new_hbox(8);\n";
+                if ($grid_cols > 0) {
+                    my int $gc = $slot_idx % $grid_cols;
+                    my int $gr = int($slot_idx / $grid_cols);
+                    $out = $out . "        StradaGUI::grid_attach(\$root, " . $rg_var . ", " . $gc . ", " . $gr . ", 1, 1, 0);\n";
+                    $slot_idx = $slot_idx + 1;
+                } else {
+                    $out = $out . "        StradaGUI::box_append(\$root, " . $rg_var . ", 0);\n";
+                }
+                $prev_rg = $rg;
+            }
+            $out = $out . "        StradaGUI::box_append(" . $rg_var . ", " . $target_var . ", 1);\n\n";
+        } else {
+            $prev_rg = "";
+            if ($grid_cols > 0) {
+                my int $gc = $slot_idx % $grid_cols;
+                my int $gr = int($slot_idx / $grid_cols);
+                $out = $out . "        StradaGUI::grid_attach(\$root, " . $target_var . ", " . $gc . ", " . $gr . ", 1, 1, " . $expand . ");\n\n";
+                $slot_idx = $slot_idx + 1;
+            } else {
+                $out = $out . "        StradaGUI::box_append(\$root, " . $target_var . ", " . $expand . ");\n\n";
+            }
+        }
+    }
+
+    $out = $out . "        StradaGUI::window_set_child(\$win, \$root);\n";
+    $out = $out . "    });\n";
+    $out = $out . "}\n";
+    return $out;
+}
+
 func generate(scalar $form, str $engine_override, str $strada_ui_dir) str {
     my str $eng = length($engine_override) > 0
                   ? $engine_override
                   : FormCodeGen::_hget_str($form, "engine", "libui");
     if ($eng eq "gtk4") {
         return FormCodeGen::generate_gtk4($form, $strada_ui_dir);
+    } elsif ($eng eq "stradagui") {
+        return FormCodeGen::generate_stradagui($form, $strada_ui_dir, "libui");
+    } elsif ($eng eq "stradagui-gtk4") {
+        return FormCodeGen::generate_stradagui($form, $strada_ui_dir, "gtk4");
     } elsif ($eng eq "webview") {
         return FormCodeGen::generate_webview($form, $strada_ui_dir);
     } elsif ($eng eq "mobile") {

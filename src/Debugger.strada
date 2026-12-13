@@ -335,17 +335,24 @@ func build_debug_binary(str $file_path, str $engine_in, str $strada_ui_dir) scal
         }
     }
 
+    my str $eng_libs = "";
     my str $eng_cflags = "";
     my str $eng_ldflags = "";
     my int $mac = Compiler::is_macos();
-    if ($engine eq "libui") {
+    if ($engine eq "libui" || $engine eq "stradagui") {
         my str $inc = Compiler::shell_quote($strada_ui_dir . "/libui/vendor/libui-ng");
         my str $liba = Compiler::shell_quote($strada_ui_dir . "/libui/vendor/libui-ng/build/meson-out/libui.a");
+        if ($engine eq "stradagui") {
+            $eng_libs = "-L " . Compiler::shell_quote($strada_ui_dir . "/stradagui/backends/libui") . " -L " . Compiler::shell_quote($strada_ui_dir . "/libui") . " ";
+        }
         $eng_cflags = "-I" . $inc;
         $eng_ldflags = $mac
             ? ($liba . " -Wl,-framework,Foundation -Wl,-framework,AppKit -lobjc")
             : ($liba . " $(pkg-config --libs gtk+-3.0) -lm -ldl");
-    } elsif ($engine eq "gtk4") {
+    } elsif ($engine eq "gtk4" || $engine eq "stradagui-gtk4") {
+        if ($engine eq "stradagui-gtk4") {
+            $eng_libs = "-L " . Compiler::shell_quote($strada_ui_dir . "/stradagui/backends/gtk4") . " -L " . Compiler::shell_quote($strada_ui_dir . "/gtk4") . " ";
+        }
         $eng_cflags = "$(pkg-config --cflags gtk4)";
         $eng_ldflags = "$(pkg-config --libs gtk4 | sed -E 's/-framework[[:space:]]+([^[:space:]]+)/-Wl,-framework,\\1/g')";
     } elsif ($engine eq "webview") {
@@ -358,7 +365,7 @@ func build_debug_binary(str $file_path, str $engine_in, str $strada_ui_dir) scal
     }
 
     my str $emit_c = "cd " . Compiler::shell_quote($dir) . " && " . $strada .
-                     " -c -g -O0 " . $eng_cflags . " " . Compiler::shell_quote($file_path) .
+                     " -c -g -O0 " . $eng_libs . $eng_cflags . " " . Compiler::shell_quote($file_path) .
                      " -o " . Compiler::shell_quote($bin) . $prep_cmd . " </dev/null 2>&1";
     my scalar $r1 = Compiler::run_cmd_capture($emit_c);
     if ($r1->{"code"} != 0 || core::is_file($cfile) != 1) {

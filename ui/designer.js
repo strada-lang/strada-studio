@@ -16,7 +16,10 @@
     { type: "dropdown",  icon: "▾",  label: "Dropdown",   defaults: { label: "Choice", options: ["macOS", "Linux", "Windows"] } },
     { type: "radio",     icon: "◉",  label: "Radio Group",defaults: { options: ["Option A", "Option B", "Option C"] } },
     { type: "separator", icon: "―",  label: "Separator",  defaults: {} },
-    { type: "canvas",    icon: "◈",  label: "2D Canvas",  defaults: {} }
+    { type: "canvas",    icon: "◈",  label: "2D Canvas",  defaults: {} },
+    { type: "tabs",      icon: "▤",  label: "Tabs",       defaults: { tabs: ["General", "Details", "Settings"], tabContents: ["General content", "Details overview", "Settings panel"], events: {} } },
+    { type: "table",     icon: "⊞",  label: "Data Table", defaults: { label: "Items", columns: ["Name", "Role", "Status"], rows: [["Alice", "Engineer", "Active"], ["Bob", "Designer", "Review"], ["Carol", "Lead", "Active"]], editable: 0, events: {} } },
+    { type: "grid",      icon: "▦",  label: "Grid Panel", defaults: { label: "Grid", columns: 3, items: ["Cell 1", "Cell 2", "Cell 3", "Cell 4", "Cell 5", "Cell 6"], events: {} } }
   ];
 
   const EVENT_SPECS = [
@@ -31,7 +34,7 @@
   ];
 
   function defaultEventForType(type) {
-    if (["entry", "password", "textarea", "checkbox", "switch", "slider", "spinbox", "dropdown", "radio"].includes(type)) {
+    if (["entry", "password", "textarea", "checkbox", "switch", "slider", "spinbox", "dropdown", "radio", "tabs"].includes(type)) {
       return "onChange";
     }
     return "onClick";
@@ -464,12 +467,12 @@
 
       const tb = document.createElement("div");
       tb.className = "preview-titlebar";
-      if (eng === "libui" || eng === "webview") {
+      if (eng === "libui" || eng === "webview" || eng === "stradagui") {
         tb.innerHTML = '<div class="mac-dots"><i></i><i></i><i></i></div><span>' +
           global.StradaLang.escHtml(this.form.title || "Strada App") +
           '</span><span style="font-size:10px;color:var(--text-faint);">' + eng + "</span>";
-      } else if (eng === "gtk4") {
-        tb.innerHTML = '<span style="font-size:10px;color:var(--teal);">GTK 4</span><span>' +
+      } else if (eng === "gtk4" || eng === "stradagui-gtk4") {
+        tb.innerHTML = '<span style="font-size:10px;color:var(--teal);">' + (eng === "stradagui-gtk4" ? "StradaGUI (GTK 4)" : "GTK 4") + '</span><span>' +
           global.StradaLang.escHtml(this.form.title || "Strada App") +
           '</span><span style="font-size:11px;color:var(--text-dim);">✕</span>';
       } else {
@@ -641,6 +644,33 @@
           return '<hr style="border:0;border-top:1px solid var(--border-strong);margin:2px 0;">';
         case "canvas":
           return '<div class="mock-canvas">2D Drawing Canvas (' + esc(w.id) + ")</div>";
+        case "tabs": {
+          const tlist = Array.isArray(w.tabs) ? w.tabs : String(w.tabs || "Tab 1,Tab 2").split(",").map((s) => s.trim()).filter(Boolean);
+          const clist = Array.isArray(w.tabContents) ? w.tabContents : String(w.tabContents || "").split("\n");
+          const first = tlist.length ? tlist : ["Tab 1"];
+          return '<div class="mock-tabs"><div class="mock-tab-bar">' +
+            first.map((t, i) => '<div class="mock-tab' + (i === 0 ? " active" : "") + '">' + esc(t) + "</div>").join("") +
+            '</div><div class="mock-tab-body">' + esc(clist[0] || (first[0] + " page content")) + "</div></div>";
+        }
+        case "table": {
+          const cols = Array.isArray(w.columns) ? w.columns : String(w.columns || "Name,Value").split(",").map((s) => s.trim()).filter(Boolean);
+          const rows = Array.isArray(w.rows) ? w.rows : [["Item 1", "Ready"]];
+          return lbl + '<table class="mock-table"><thead><tr>' +
+            cols.map((c) => "<th>" + esc(c) + "</th>").join("") +
+            "</tr></thead><tbody>" +
+            rows.slice(0, 4).map((r) => {
+              const cells = Array.isArray(r) ? r : String(r).split(",");
+              return "<tr>" + cols.map((_, ci) => "<td>" + esc((cells[ci] ?? "").toString().trim()) + "</td>").join("") + "</tr>";
+            }).join("") +
+            "</tbody></table>";
+        }
+        case "grid": {
+          const gcols = Math.max(1, Math.min(6, parseInt(w.columns, 10) || 3));
+          const items = Array.isArray(w.items) ? w.items : String(w.items || "Cell 1,Cell 2,Cell 3").split(",").map((s) => s.trim()).filter(Boolean);
+          return lbl + '<div class="mock-grid" style="grid-template-columns:repeat(' + gcols + ',1fr);">' +
+            (items.length ? items : ["Cell 1", "Cell 2", "Cell 3"]).map((it) => '<div class="mock-grid-cell">' + esc(it) + "</div>").join("") +
+            "</div>";
+        }
         default:
           return "<div>" + esc(w.type) + "</div>";
       }
@@ -661,6 +691,7 @@
         '<div class="prop-row"><label>Layout Mode</label><select id="fp-layout">' +
         '<option value="vertical"' + (layout === "vertical" ? " selected" : "") + ">Vertical Stack</option>" +
         '<option value="grid2"' + (layout === "grid2" ? " selected" : "") + ">2-Column Grid</option>" +
+        '<option value="grid3"' + (layout === "grid3" ? " selected" : "") + ">3-Column Grid</option>" +
         '<option value="horizontal"' + (layout === "horizontal" ? " selected" : "") + ">Horizontal Row</option>" +
         "</select></div>" +
         '<div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">' +
@@ -690,8 +721,26 @@
         if (w.type === "label" || w.type === "button" || w.type === "checkbox" || w.type === "switch") {
           html += '<div class="prop-row"><label>Text</label><input id="wp-text" value="' + esc(w.text || "") + '"></div>';
         }
-        if (w.type === "entry" || w.type === "password" || w.type === "textarea" || w.type === "slider" || w.type === "spinbox" || w.type === "dropdown") {
+        if (w.type === "entry" || w.type === "password" || w.type === "textarea" || w.type === "slider" || w.type === "spinbox" || w.type === "dropdown" || w.type === "table" || w.type === "grid") {
           html += '<div class="prop-row"><label>Label</label><input id="wp-label" value="' + esc(w.label || "") + '"></div>';
+        }
+        if (w.type === "tabs") {
+          const tabsStr = Array.isArray(w.tabs) ? w.tabs.join(", ") : (w.tabs || "General, Details");
+          const tabBodyStr = Array.isArray(w.tabContents) ? w.tabContents.join("\n") : (w.tabContents || "");
+          html += '<div class="prop-row"><label>Tab Titles (comma-separated)</label><input id="wp-tabs" value="' + esc(tabsStr) + '"></div>';
+          html += '<div class="prop-row"><label>Tab Contents (one per line)</label><textarea id="wp-tab-contents" rows="3">' + esc(tabBodyStr) + "</textarea></div>";
+        }
+        if (w.type === "table") {
+          const colsStr = Array.isArray(w.columns) ? w.columns.join(", ") : (w.columns || "Name, Role");
+          const rowsStr = Array.isArray(w.rows) ? w.rows.map((r) => Array.isArray(r) ? r.join(", ") : String(r)).join("\n") : (w.rows || "");
+          html += '<div class="prop-row"><label>Columns (comma-separated)</label><input id="wp-cols" value="' + esc(colsStr) + '"></div>';
+          html += '<div class="prop-row"><label>Rows (one CSV line per row)</label><textarea id="wp-rows" rows="3">' + esc(rowsStr) + "</textarea></div>";
+          html += '<div class="prop-row"><label><input id="wp-editable" type="checkbox"' + (w.editable ? " checked" : "") + "> Editable cells (libui)</label></div>";
+        }
+        if (w.type === "grid") {
+          const itemsStr = Array.isArray(w.items) ? w.items.join(", ") : (w.items || "Cell 1, Cell 2, Cell 3");
+          html += '<div class="prop-row"><label>Grid Columns</label><input id="wp-grid-cols" type="number" min="1" max="8" value="' + (w.columns ?? 3) + '"></div>';
+          html += '<div class="prop-row"><label>Cell Items (comma-separated)</label><textarea id="wp-grid-items" rows="3">' + esc(itemsStr) + "</textarea></div>";
         }
         if (w.type === "entry" || w.type === "password" || w.type === "textarea") {
           html += '<div class="prop-row"><label>Placeholder</label><input id="wp-ph" value="' + esc(w.placeholder || "") + '"></div>';
@@ -779,6 +828,32 @@
         if (chkEl) chkEl.addEventListener("change", (e) => { w.checked = e.target.checked ? 1 : 0; this._changed(); });
         const stEl = document.getElementById("wp-style");
         if (stEl) stEl.addEventListener("change", (e) => { w.style = e.target.value; this._changed(); });
+        bind("wp-tabs", (e) => {
+          w.tabs = e.target.value.split(",").map((s) => s.trim()).filter(Boolean);
+          this._changed();
+        });
+        bind("wp-tab-contents", (e) => {
+          w.tabContents = e.target.value.split("\n");
+          this._changed();
+        });
+        bind("wp-cols", (e) => {
+          w.columns = e.target.value.split(",").map((s) => s.trim()).filter(Boolean);
+          this._changed();
+        });
+        bind("wp-rows", (e) => {
+          w.rows = e.target.value.split("\n").filter((ln) => ln.trim() !== "").map((ln) => ln.split(",").map((c) => c.trim()));
+          this._changed();
+        });
+        const edEl = document.getElementById("wp-editable");
+        if (edEl) edEl.addEventListener("change", (e) => { w.editable = e.target.checked ? 1 : 0; this._changed(); });
+        bind("wp-grid-cols", (e) => {
+          w.columns = Math.max(1, Math.min(8, parseInt(e.target.value, 10) || 2));
+          this._changed();
+        });
+        bind("wp-grid-items", (e) => {
+          w.items = e.target.value.split(",").map((s) => s.trim()).filter(Boolean);
+          this._changed();
+        });
 
         pane.querySelectorAll(".wp-ev-jump").forEach((b) => {
           b.addEventListener("click", () => this.openHandlerForWidget(w, b.dataset.ev));

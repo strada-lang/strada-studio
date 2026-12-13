@@ -121,6 +121,17 @@ func completions() scalar {
     push(@c, Analyzer::_entry("libui::new_checkbox", "ui", "libui::new_checkbox(str $text) int", "Create a checkbox control.", "libui::new_checkbox("));
     push(@c, Analyzer::_entry("libui::new_slider", "ui", "libui::new_slider(int $min, int $max) int", "Create an integer slider.", "libui::new_slider(0, 100)"));
     push(@c, Analyzer::_entry("libui::new_combobox", "ui", "libui::new_combobox() int", "Create a dropdown selector.", "libui::new_combobox()"));
+    push(@c, Analyzer::_entry("libui::new_tab", "ui", "libui::new_tab() int", "Create a native tabbed notebook container.", "libui::new_tab()"));
+    push(@c, Analyzer::_entry("libui::tab_append", "ui", "libui::tab_append(int $tab, str $title, int $child) void", "Append a page to a libui tab container.", "libui::tab_append("));
+    push(@c, Analyzer::_entry("libui::new_grid", "ui", "libui::new_grid() int", "Create a 2D native layout grid.", "libui::new_grid()"));
+    push(@c, Analyzer::_entry("libui::grid_append", "ui", "libui::grid_append(int $g, int $c, int $left, int $top, int $xspan, int $yspan, int $hexp, int $halign, int $vexp, int $valign) void", "Attach a widget to a libui grid cell.", "libui::grid_append("));
+    push(@c, Analyzer::_entry("libui::new_table", "ui", "libui::new_table(scalar $columns, int $editable) int", "Create a native uiTable data grid with named columns.", "libui::new_table([\"Name\", \"Role\"], 0)"));
+    push(@c, Analyzer::_entry("libui::table_append_row", "ui", "libui::table_append_row(int $t, scalar $row) int", "Append a row of cell strings to a libui table.", "libui::table_append_row("));
+    push(@c, Analyzer::_entry("libui::table_set_cell", "ui", "libui::table_set_cell(int $t, int $row, int $col, str $val) void", "Update a cell in a libui table.", "libui::table_set_cell("));
+    push(@c, Analyzer::_entry("libui::table_get_cell", "ui", "libui::table_get_cell(int $t, int $row, int $col) str", "Read a cell value from a libui table.", "libui::table_get_cell("));
+    push(@c, Analyzer::_entry("libui::table_delete_row", "ui", "libui::table_delete_row(int $t, int $row) void", "Delete a row from a libui table.", "libui::table_delete_row("));
+    push(@c, Analyzer::_entry("libui::table_clear", "ui", "libui::table_clear(int $t) void", "Remove all rows from a libui table.", "libui::table_clear("));
+    push(@c, Analyzer::_entry("libui::table_on_row_clicked", "ui", "libui::table_on_row_clicked(int $t, scalar $cb) void", "Handle single-click on a table row: func (int $t, int $row) void", "libui::table_on_row_clicked("));
     push(@c, Analyzer::_entry("libui::new_area", "ui", "libui::new_area(scalar $handlers) int", "Create a 2D drawing canvas ({ draw => ..., mouse_event => ... }).", "libui::new_area("));
     push(@c, Analyzer::_entry("libui::new_menu", "ui", "libui::new_menu(str $name) int", "Create a top-level native OS menu before libui::new_window.", "libui::new_menu(\"File\")"));
     push(@c, Analyzer::_entry("libui::menu_append_item", "ui", "libui::menu_append_item(int $menu, str $name) int", "Append a clickable item to a libui menu.", "libui::menu_append_item("));
@@ -157,6 +168,37 @@ func completions() scalar {
     push(@c, Analyzer::_entry("gtk4::menu_new", "ui", "gtk4::menu_new() int", "Create a GMenu model for GTK 4 menu bars / popovers.", "gtk4::menu_new()"));
     push(@c, Analyzer::_entry("gtk4::popover_menu_bar_new_from_model", "ui", "gtk4::popover_menu_bar_new_from_model(int $menu) int", "Create a GtkPopoverMenuBar widget from a GMenu.", "gtk4::popover_menu_bar_new_from_model("));
     push(@c, Analyzer::_entry("gtk4::alert_dialog_show", "ui", "gtk4::alert_dialog_show(int $win, str $msg, str $detail, scalar $btns, scalar $cb) void", "Show an async native alert dialog.", "gtk4::alert_dialog_show("));
+    push(@c, Analyzer::_entry("gtk4::grid_new", "ui", "gtk4::grid_new() int", "Create a GtkGrid layout container.", "gtk4::grid_new()"));
+    push(@c, Analyzer::_entry("gtk4::grid_attach", "ui", "gtk4::grid_attach(int $g, int $child, int $col, int $row, int $w, int $h) void", "Attach a child widget to a GtkGrid cell.", "gtk4::grid_attach("));
+    push(@c, Analyzer::_entry("gtk4::notebook_new", "ui", "gtk4::notebook_new() int", "Create a GtkNotebook tabbed container.", "gtk4::notebook_new()"));
+    push(@c, Analyzer::_entry("gtk4::notebook_append_page_text", "ui", "gtk4::notebook_append_page_text(int $nb, int $child, str $title) int", "Append a labeled tab page to a GtkNotebook.", "gtk4::notebook_append_page_text("));
+    push(@c, Analyzer::_entry("gtk4::notebook_on_switch_page", "ui", "gtk4::notebook_on_switch_page(int $nb, scalar $cb) int", "Handle tab page switch: func (int $nb, int $page_idx) void", "gtk4::notebook_on_switch_page("));
+    push(@c, Analyzer::_entry("gtk4::table_new", "ui", "gtk4::table_new(scalar $columns) int", "Create a GTK 4 scrollable data table.", "gtk4::table_new([\"Name\", \"Role\"])"));
+    push(@c, Analyzer::_entry("gtk4::table_append_row", "ui", "gtk4::table_append_row(int $t, scalar $row) int", "Append a row of cell strings to a gtk4 table.", "gtk4::table_append_row("));
+    push(@c, Analyzer::_entry("gtk4::table_set_cell", "ui", "gtk4::table_set_cell(int $t, int $row, int $col, str $val) void", "Update a cell in a gtk4 table.", "gtk4::table_set_cell("));
+    push(@c, Analyzer::_entry("gtk4::table_get_cell", "ui", "gtk4::table_get_cell(int $t, int $row, int $col) str", "Read a cell value from a gtk4 table.", "gtk4::table_get_cell("));
+    push(@c, Analyzer::_entry("gtk4::table_on_row_selected", "ui", "gtk4::table_on_row_selected(int $t, scalar $cb) int", "Handle row selection: func (int $t, int $row) void", "gtk4::table_on_row_selected("));
+
+    # StradaGUI (swappable backend UI)
+    push(@c, Analyzer::_entry("StradaGUI::backend", "ui", "StradaGUI::backend() str", "Return the active backend name (\"libui\" or \"gtk4\").", "StradaGUI::backend()"));
+    push(@c, Analyzer::_entry("StradaGUI::run_app", "ui", "StradaGUI::run_app(str $id, str $title, int $w, int $h, scalar $on_ready) int", "Create window, run on_ready($win), show window, and enter event loop.", "StradaGUI::run_app(\"org.strada.app\", \"App\", 520, 420, func (int $win) void {\n    \n});"));
+    push(@c, Analyzer::_entry("StradaGUI::new_vbox", "ui", "StradaGUI::new_vbox(int $spacing) int", "Create a portable vertical box container.", "StradaGUI::new_vbox(8)"));
+    push(@c, Analyzer::_entry("StradaGUI::new_hbox", "ui", "StradaGUI::new_hbox(int $spacing) int", "Create a portable horizontal box container.", "StradaGUI::new_hbox(8)"));
+    push(@c, Analyzer::_entry("StradaGUI::new_grid", "ui", "StradaGUI::new_grid(int $spacing) int", "Create a portable grid layout container.", "StradaGUI::new_grid(8)"));
+    push(@c, Analyzer::_entry("StradaGUI::grid_attach", "ui", "StradaGUI::grid_attach(int $g, int $child, int $col, int $row, int $cspan, int $rspan, int $expand) void", "Attach a widget into a StradaGUI grid.", "StradaGUI::grid_attach("));
+    push(@c, Analyzer::_entry("StradaGUI::new_tabs", "ui", "StradaGUI::new_tabs() int", "Create a portable tabbed container.", "StradaGUI::new_tabs()"));
+    push(@c, Analyzer::_entry("StradaGUI::tabs_append", "ui", "StradaGUI::tabs_append(int $tabs, str $title, int $child) void", "Append a named tab page.", "StradaGUI::tabs_append("));
+    push(@c, Analyzer::_entry("StradaGUI::new_table", "ui", "StradaGUI::new_table(scalar $columns, int $editable) int", "Create a portable multi-column data table.", "StradaGUI::new_table([\"Name\", \"Role\"], 0)"));
+    push(@c, Analyzer::_entry("StradaGUI::table_append_row", "ui", "StradaGUI::table_append_row(int $t, scalar $row) int", "Append a row to a StradaGUI table.", "StradaGUI::table_append_row("));
+    push(@c, Analyzer::_entry("StradaGUI::table_set_cell", "ui", "StradaGUI::table_set_cell(int $t, int $row, int $col, str $val) void", "Update a cell in a StradaGUI table.", "StradaGUI::table_set_cell("));
+    push(@c, Analyzer::_entry("StradaGUI::table_get_cell", "ui", "StradaGUI::table_get_cell(int $t, int $row, int $col) str", "Read a cell value from a StradaGUI table.", "StradaGUI::table_get_cell("));
+    push(@c, Analyzer::_entry("StradaGUI::table_on_row_clicked", "ui", "StradaGUI::table_on_row_clicked(int $t, scalar $cb) void", "Handle row click/select: func (int $t, int $row) void", "StradaGUI::table_on_row_clicked("));
+    push(@c, Analyzer::_entry("StradaGUI::new_label", "ui", "StradaGUI::new_label(str $text) int", "Create a portable text label.", "StradaGUI::new_label("));
+    push(@c, Analyzer::_entry("StradaGUI::new_button", "ui", "StradaGUI::new_button(str $text) int", "Create a portable push button.", "StradaGUI::new_button("));
+    push(@c, Analyzer::_entry("StradaGUI::button_on_click", "ui", "StradaGUI::button_on_click(int $b, scalar $cb) void", "Handle button click event.", "StradaGUI::button_on_click("));
+    push(@c, Analyzer::_entry("StradaGUI::new_entry", "ui", "StradaGUI::new_entry() int", "Create a portable single-line text entry.", "StradaGUI::new_entry()"));
+    push(@c, Analyzer::_entry("StradaGUI::alert", "ui", "StradaGUI::alert(int $win, str $title, str $msg) void", "Display a native alert dialog.", "StradaGUI::alert("));
+    push(@c, Analyzer::_entry("StradaGUI::quit", "ui", "StradaGUI::quit() void", "Exit the StradaGUI event loop cleanly.", "StradaGUI::quit();"));
 
     # WebView
     push(@c, Analyzer::_entry("WebView::create", "ui", "WebView::create(int $debug) int", "Create a native WebView window (debug=1 enables DevTools).", "WebView::create(1)"));

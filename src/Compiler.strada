@@ -259,10 +259,15 @@ func strada_bin() str {
 }
 
 func detect_engine(str $file_path, str $content) str {
+    if ($content =~ /use\s+StradaGUI\b/) {
+        if (index($content, "backends/gtk4") >= 0) { return "stradagui-gtk4"; }
+        return "stradagui";
+    }
     if ($content =~ /use\s+MobileBridge\b/) { return "mobile"; }
     if ($content =~ /use\s+WebView\b/) { return "webview"; }
     if ($content =~ /use\s+gtk4\b/) { return "gtk4"; }
     if ($content =~ /use\s+libui\b/) { return "libui"; }
+    if (index($file_path, "/stradagui/") >= 0) { return "stradagui"; }
     if (index($file_path, "/mobile/") >= 0) { return "mobile"; }
     if (index($file_path, "/webview/") >= 0) { return "webview"; }
     if (index($file_path, "/gtk4/") >= 0) { return "gtk4"; }
@@ -289,6 +294,12 @@ func check_code(str $file_path, str $content, str $strada_ui_dir) scalar {
     my str $check_src = $content;
     if (length($strada_ui_dir) > 0 && core::is_dir($strada_ui_dir) == 1) {
         my str $prefix = "";
+        if ($content =~ /use\s+StradaGUI\b/ && !($content =~ /use\s+lib\s+["'][^"']*stradagui/)) {
+            my str $bk = (index($content, "backends/gtk4") >= 0) ? "gtk4" : "libui";
+            $prefix = $prefix . "use lib \"" . $strada_ui_dir . "/stradagui/backends/" . $bk . "\";\n";
+            $prefix = $prefix . "use lib \"" . $strada_ui_dir . "/" . $bk . "\";\n";
+            $line_offset = $line_offset + 2;
+        }
         if ($content =~ /use\s+libui\b/ && !($content =~ /use\s+lib\s+["'][^"']*libui/)) {
             $prefix = $prefix . "use lib \"" . $strada_ui_dir . "/libui\";\n";
             $line_offset = $line_offset + 1;
@@ -426,6 +437,23 @@ func prepare_build_cfg(str $file_path, str $engine_in, str $strada_ui_dir, str $
         }
         $cmd = "make -C " . Compiler::shell_quote($mroot) . " host-test </dev/null 2>&1";
         $bin = $mroot . "/t/test_mobile";
+    } elsif ($engine eq "stradagui" || $engine eq "stradagui-gtk4") {
+        my str $bk = ($engine eq "stradagui-gtk4") ? "gtk4" : "libui";
+        my str $sg_inc = "-L " . Compiler::shell_quote($strada_ui_dir . "/stradagui/backends/" . $bk) .
+                         " -L " . Compiler::shell_quote($strada_ui_dir . "/" . $bk);
+        if ($bk eq "gtk4") {
+            $cmd = "cd " . Compiler::shell_quote($dir) . " && " . $strada .
+                   " " . $cflags . " " . $sg_inc . " $(pkg-config --cflags gtk4) " . $qfile . " -o " . $qbin .
+                   " $(pkg-config --libs gtk4 | sed -E 's/-framework[[:space:]]+([^[:space:]]+)/-Wl,-framework,\\1/g') </dev/null 2>&1";
+        } else {
+            my str $inc = Compiler::shell_quote($strada_ui_dir . "/libui/vendor/libui-ng");
+            my str $liba = Compiler::shell_quote($strada_ui_dir . "/libui/vendor/libui-ng/build/meson-out/libui.a");
+            my str $ldflags = $mac
+                ? $liba . " -Wl,-framework,Foundation -Wl,-framework,AppKit -lobjc"
+                : $liba . " $(pkg-config --libs gtk+-3.0) -lm -ldl";
+            $cmd = "cd " . Compiler::shell_quote($dir) . " && " . $strada .
+                   " " . $cflags . " " . $sg_inc . " -I" . $inc . " " . $qfile . " -o " . $qbin . " " . $ldflags . " </dev/null 2>&1";
+        }
     } elsif ($engine eq "libui") {
         my str $inc = Compiler::shell_quote($strada_ui_dir . "/libui/vendor/libui-ng");
         my str $liba = Compiler::shell_quote($strada_ui_dir . "/libui/vendor/libui-ng/build/meson-out/libui.a");
@@ -493,7 +521,7 @@ func run_file(str $file_path, str $engine_in, str $strada_ui_dir) scalar {
         return $bres;
     }
 
-    if ($engine eq "libui" || $engine eq "gtk4" || $engine eq "webview") {
+    if ($engine eq "libui" || $engine eq "gtk4" || $engine eq "webview" || $engine eq "stradagui" || $engine eq "stradagui-gtk4") {
         my int $pid = Compiler::spawn_detached($dir, $bin, "/tmp/strada-studio-app.log");
         if ($pid <= 0) {
             return {

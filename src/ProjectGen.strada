@@ -122,6 +122,30 @@ func create_project(str $parent_dir, str $raw_name, str $template, str $strada_u
                      $name . ": MainForm.strada MainFormHandlers.strada\n\t\$(STRADA) -DWEBVIEW_STATIC -I\$(WV_INC) MainForm.strada -o " . $name . " \$(LDFLAGS)\n\n" .
                      "clean:\n\trm -f " . $name . " MainForm.c MainFormHandlers.o\n";
         core::spew($proj_dir . "/Makefile", $mk);
+    } elsif ($template eq "stradagui" || $template eq "stradagui-gtk4") {
+        my scalar $form = ProjectGen::_starter_form($name, $template);
+        $form_file = $proj_dir . "/MainForm.sform.json";
+        core::spew($form_file, JSON::encode($form));
+        my str $handlers_src = ProjectGen::_starter_handlers("MainFormHandlers");
+        my scalar $syn = FormHandlers::sync_form_files($form_file, $form, $handlers_src, $strada_ui_dir);
+        $main_file = "" . $syn->{"ui_path"};
+        $handlers_file = "" . $syn->{"handlers_path"};
+        my str $def_bk = $template eq "stradagui-gtk4" ? "gtk4" : "libui";
+        my str $mk = "STRADA ?= strada\nSTRADA_UI ?= " . $strada_ui_dir . "\nBACKEND ?= " . $def_bk . "\n" .
+                     "LIBUI_DIR = \$(STRADA_UI)/libui/vendor/libui-ng\nUNAME_S := \$(shell uname -s)\n" .
+                     "ifeq (\$(BACKEND),gtk4)\n" .
+                     "  CFLAGS = -L \$(STRADA_UI)/stradagui/backends/gtk4 -L \$(STRADA_UI)/gtk4 \$(shell pkg-config --cflags gtk4)\n" .
+                     "  LDFLAGS = \$(shell pkg-config --libs gtk4 | sed -E 's/-framework[[:space:]]+([^[:space:]]+)/-Wl,-framework,\\1/g')\n" .
+                     "else\n" .
+                     "  CFLAGS = -L \$(STRADA_UI)/stradagui/backends/libui -L \$(STRADA_UI)/libui -I\$(LIBUI_DIR)\n" .
+                     "  ifeq (\$(UNAME_S),Darwin)\n" .
+                     "    LDFLAGS = \$(LIBUI_DIR)/build/meson-out/libui.a -Wl,-framework,Foundation -Wl,-framework,AppKit -lobjc\n" .
+                     "  else\n" .
+                     "    LDFLAGS = \$(LIBUI_DIR)/build/meson-out/libui.a \$(shell pkg-config --libs gtk+-3.0) -lm -ldl\n" .
+                     "  endif\nendif\n\nall: " . $name . "\n\n" .
+                     $name . ": MainForm.strada MainFormHandlers.strada\n\t\$(STRADA) \$(CFLAGS) MainForm.strada -o " . $name . " \$(LDFLAGS)\n\n" .
+                     "clean:\n\trm -f " . $name . " MainForm.c MainFormHandlers.o\n";
+        core::spew($proj_dir . "/Makefile", $mk);
     } elsif ($template eq "mobile") {
         my scalar $form = ProjectGen::_starter_form($name, "mobile");
         $form_file = $proj_dir . "/MainForm.sform.json";

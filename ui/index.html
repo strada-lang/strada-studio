@@ -28,6 +28,8 @@
           <option value="">Auto Detect</option>
           <option value="libui">libui (Native Desktop)</option>
           <option value="gtk4">GTK 4 (Linux / macOS)</option>
+          <option value="stradagui">StradaGUI (Portable -> libui)</option>
+          <option value="stradagui-gtk4">StradaGUI (Portable -> GTK 4)</option>
           <option value="webview">WebView (HTML/CSS/JS)</option>
           <option value="mobile">Mobile (iOS / Android)</option>
           <option value="cli">CLI (Terminal)</option>
@@ -272,6 +274,8 @@
                   <select id="des-engine" class="tb-select">
                     <option value="libui">libui-ng (Native Desktop)</option>
                     <option value="gtk4">GTK 4 (Linux / macOS)</option>
+                    <option value="stradagui">StradaGUI (Portable -&gt; libui)</option>
+                    <option value="stradagui-gtk4">StradaGUI (Portable -&gt; GTK 4)</option>
                     <option value="webview">WebView (HTML/CSS/JS)</option>
                     <option value="mobile">Mobile (iOS / Android)</option>
                   </select>
@@ -282,6 +286,7 @@
                   <div id="des-layout-seg" class="segmented" title="Quick Form Layout">
                     <button type="button" class="active" data-layout="vertical">Stack</button>
                     <button type="button" data-layout="grid2">Grid 2</button>
+                    <button type="button" data-layout="grid3">Grid 3</button>
                     <button type="button" data-layout="horizontal">Row</button>
                   </div>
                   <button id="des-menus-btn" class="tb-btn" type="button" title="Edit Application Menubar">☰ Menus</button>
@@ -369,6 +374,8 @@
                       <select id="pm-engine">
                         <option value="libui">libui</option>
                         <option value="gtk4">gtk4</option>
+                        <option value="stradagui">stradagui (libui)</option>
+                        <option value="stradagui-gtk4">stradagui (gtk4)</option>
                         <option value="webview">webview</option>
                         <option value="mobile">mobile</option>
                         <option value="cli">cli</option>
@@ -510,6 +517,7 @@
         <select id="np-tpl">
           <option value="libui">Native Desktop (libui-ng)</option>
           <option value="gtk4">GTK 4 Desktop (gtk4)</option>
+          <option value="stradagui">StradaGUI Portable (libui / GTK 4)</option>
           <option value="webview">WebView Desktop (HTML/CSS/JS)</option>
           <option value="mobile">Mobile App (iOS &amp; Android Bridge)</option>
           <option value="cli">Command-Line Application (CLI)</option>
