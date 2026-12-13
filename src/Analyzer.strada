@@ -127,6 +127,10 @@ func completions() scalar {
     push(@c, Analyzer::_entry("libui::new_search_entry", "ui", "libui::new_search_entry() int", "Create a search field with native search icon.", "libui::new_search_entry()"));
     push(@c, Analyzer::_entry("libui::new_group", "ui", "libui::new_group(str $title) int", "Create a titled group box container.", "libui::new_group(\"Options\")"));
     push(@c, Analyzer::_entry("libui::control_set_text_style", "ui", "libui::control_set_text_style(int $c, str $family, num $size, int $bold, int $italic, num $r, num $g, num $b, int $use_color, int $align) void", "Apply font family/size/bold/italic, RGB color, and alignment on macOS Cocoa.", "libui::control_set_text_style("));
+    push(@c, Analyzer::_entry("libui::new_editable_combobox", "ui", "libui::new_editable_combobox() int", "Create an editable dropdown + text combo box.", "libui::new_editable_combobox()"));
+    push(@c, Analyzer::_entry("libui::new_date_time_picker", "ui", "libui::new_date_time_picker() int", "Create a native combined date & time picker.", "libui::new_date_time_picker()"));
+    push(@c, Analyzer::_entry("libui::new_font_button", "ui", "libui::new_font_button() int", "Create a native OS font selection button.", "libui::new_font_button()"));
+    push(@c, Analyzer::_entry("libui::control_set_image_from_file", "ui", "libui::control_set_image_from_file(int $c, str $path) int", "Render a local image file on a libui button control via AppKit NSImage.", "libui::control_set_image_from_file("));
     push(@c, Analyzer::_entry("libui::new_tab", "ui", "libui::new_tab() int", "Create a native tabbed notebook container.", "libui::new_tab()"));
     push(@c, Analyzer::_entry("libui::tab_append", "ui", "libui::tab_append(int $tab, str $title, int $child) void", "Append a page to a libui tab container.", "libui::tab_append("));
     push(@c, Analyzer::_entry("libui::new_grid", "ui", "libui::new_grid() int", "Create a 2D native layout grid.", "libui::new_grid()"));
@@ -192,6 +196,14 @@ func completions() scalar {
     push(@c, Analyzer::_entry("gtk4::search_entry_new", "ui", "gtk4::search_entry_new() int", "Create a GTK 4 GtkSearchEntry.", "gtk4::search_entry_new()"));
     push(@c, Analyzer::_entry("gtk4::link_button_new", "ui", "gtk4::link_button_new(str $uri, str $label) int", "Create a clickable hyperlink button.", "gtk4::link_button_new("));
     push(@c, Analyzer::_entry("gtk4::frame_new", "ui", "gtk4::frame_new(str $label) int", "Create a bordered titled GtkFrame group box.", "gtk4::frame_new("));
+    push(@c, Analyzer::_entry("gtk4::expander_new", "ui", "gtk4::expander_new(str $label) int", "Create a collapsible GtkExpander disclosure container.", "gtk4::expander_new("));
+    push(@c, Analyzer::_entry("gtk4::font_button_new", "ui", "gtk4::font_button_new() int", "Create a GTK 4 GtkFontDialogButton.", "gtk4::font_button_new()"));
+    push(@c, Analyzer::_entry("gtk4::list_box_new", "ui", "gtk4::list_box_new() int", "Create a vertical scrollable list container (GtkListBox).", "gtk4::list_box_new()"));
+    push(@c, Analyzer::_entry("gtk4::paned_new", "ui", "gtk4::paned_new(int $orientation) int", "Create a resizable split-pane GtkPaned container.", "gtk4::paned_new(gtk4::ORIENTATION_HORIZONTAL())"));
+    push(@c, Analyzer::_entry("gtk4::spinner_new", "ui", "gtk4::spinner_new() int", "Create an animated GTK 4 GtkSpinner.", "gtk4::spinner_new()"));
+    push(@c, Analyzer::_entry("gtk4::picture_new_for_filename", "ui", "gtk4::picture_new_for_filename(str $path) int", "Display an image file using GtkPicture.", "gtk4::picture_new_for_filename("));
+    push(@c, Analyzer::_entry("gtk4::toggle_button_new_with_label", "ui", "gtk4::toggle_button_new_with_label(str $label) int", "Create a stateful toggle push button.", "gtk4::toggle_button_new_with_label("));
+    push(@c, Analyzer::_entry("gtk4::file_dialog_open", "ui", "gtk4::file_dialog_open(int $parent, str $title, scalar $cb) void", "Show an async native open-file dialog.", "gtk4::file_dialog_open("));
 
     # StradaGUI (swappable backend UI)
     push(@c, Analyzer::_entry("StradaGUI::backend", "ui", "StradaGUI::backend() str", "Return the active backend name (\"libui\" or \"gtk4\").", "StradaGUI::backend()"));
@@ -218,6 +230,16 @@ func completions() scalar {
     push(@c, Analyzer::_entry("StradaGUI::new_link", "ui", "StradaGUI::new_link(str $uri, str $label) int", "Create a portable clickable link.", "StradaGUI::new_link("));
     push(@c, Analyzer::_entry("StradaGUI::new_group", "ui", "StradaGUI::new_group(str $title) int", "Create a portable titled group box.", "StradaGUI::new_group("));
     push(@c, Analyzer::_entry("StradaGUI::widget_set_text_style", "ui", "StradaGUI::widget_set_text_style(int $w, str $family, num $size, int $bold, int $italic, num $r, num $g, num $b, int $use_color, int $align) void", "Apply font style, color, and alignment across backends.", "StradaGUI::widget_set_text_style("));
+    push(@c, Analyzer::_entry("StradaGUI::new_image", "ui", "StradaGUI::new_image(str $path, str $alt) int", "Create a portable image widget from a file path.", "StradaGUI::new_image("));
+    push(@c, Analyzer::_entry("StradaGUI::new_spinner", "ui", "StradaGUI::new_spinner(int $active) int", "Create a portable activity spinner / indeterminate indicator.", "StradaGUI::new_spinner(1)"));
+    push(@c, Analyzer::_entry("StradaGUI::new_combobox", "ui", "StradaGUI::new_combobox(scalar $options) int", "Create a portable editable combo box.", "StradaGUI::new_combobox([\"Opt 1\", \"Opt 2\"])"));
+    push(@c, Analyzer::_entry("StradaGUI::new_listbox", "ui", "StradaGUI::new_listbox(scalar $items) int", "Create a portable selectable list box.", "StradaGUI::new_listbox([\"Item 1\", \"Item 2\"])"));
+    push(@c, Analyzer::_entry("StradaGUI::new_font_picker", "ui", "StradaGUI::new_font_picker() int", "Create a portable OS font picker.", "StradaGUI::new_font_picker()"));
+    push(@c, Analyzer::_entry("StradaGUI::new_datetime_picker", "ui", "StradaGUI::new_datetime_picker() int", "Create a portable date & time picker.", "StradaGUI::new_datetime_picker()"));
+    push(@c, Analyzer::_entry("StradaGUI::new_toggle_button", "ui", "StradaGUI::new_toggle_button(str $label, int $active) int", "Create a portable stateful toggle button.", "StradaGUI::new_toggle_button(\"Pin\", 0)"));
+    push(@c, Analyzer::_entry("StradaGUI::new_expander", "ui", "StradaGUI::new_expander(str $title, int $expanded, int $child) int", "Create a portable collapsible expander container.", "StradaGUI::new_expander(\"Details\", 0, $child)"));
+    push(@c, Analyzer::_entry("StradaGUI::new_split", "ui", "StradaGUI::new_split(int $start_child, int $end_child, int $pos) int", "Create a portable two-pane split view container.", "StradaGUI::new_split($left, $right, 180)"));
+    push(@c, Analyzer::_entry("StradaGUI::open_file_dialog", "ui", "StradaGUI::open_file_dialog(int $win, scalar $cb) void", "Open a native file picker dialog and invoke $cb($path).", "StradaGUI::open_file_dialog("));
     push(@c, Analyzer::_entry("StradaGUI::alert", "ui", "StradaGUI::alert(int $win, str $title, str $msg) void", "Display a native alert dialog.", "StradaGUI::alert("));
     push(@c, Analyzer::_entry("StradaGUI::quit", "ui", "StradaGUI::quit() void", "Exit the StradaGUI event loop cleanly.", "StradaGUI::quit();"));
 

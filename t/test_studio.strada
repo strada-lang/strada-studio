@@ -702,6 +702,60 @@ func main(int $argc, array @argv) int {
         ok($hi->{"found"} == 1, "Analyzer::hover_info finds " . $sy);
     }
 
+    /* 16. Extended Widget Palette (14 new widgets across all 6 engines) */
+    my str $ext_dir = $tmp_ws . "/ext_ws";
+    Workspace::create_dir($ext_dir);
+    my scalar $ext_form = {
+        "name" => "ExtForm", "title" => "Extended Palette", "engine" => "libui", "layout" => "vertical",
+        "widgets" => [
+            { "id" => "img_logo", "type" => "image", "src" => "", "alt" => "App Logo", "width" => 120, "height" => 64 },
+            { "id" => "spn_busy", "type" => "spinner", "text" => "Syncing...", "active" => 1 },
+            { "id" => "bdg_stat", "type" => "badge", "text" => "Online", "variant" => "success" },
+            { "id" => "cmb_env",  "type" => "combobox", "label" => "Target", "options" => ["Dev", "Prod"], "value" => "Dev", "events" => { "onChange" => "on_ext_act" } },
+            { "id" => "lst_nav",  "type" => "listbox", "label" => "Sections", "items" => ["Home", "Logs", "Prefs"], "events" => { "onChange" => "on_ext_act" } },
+            { "id" => "fp_cfg",   "type" => "filepicker", "label" => "Config", "mode" => "open", "buttonText" => "Choose", "value" => "", "events" => { "onChange" => "on_ext_act" } },
+            { "id" => "fnt_ed",   "type" => "fontpicker", "label" => "Editor Font", "events" => { "onChange" => "on_ext_act" } },
+            { "id" => "dt_due",   "type" => "datetime", "label" => "Due At", "value" => "2026-12-15 10:00", "events" => { "onChange" => "on_ext_act" } },
+            { "id" => "tog_pin",  "type" => "togglebutton", "text" => "Pinned", "checked" => 1, "events" => { "onChange" => "on_ext_act" } },
+            { "id" => "exp_adv",  "type" => "expander", "text" => "Advanced", "content" => "Extra settings", "expanded" => 1 },
+            { "id" => "spl_main", "type" => "split", "leftTitle" => "Tree", "leftContent" => "src/", "rightTitle" => "View", "rightContent" => "Ready", "position" => 160 },
+            { "id" => "tb_acts",  "type" => "toolbar", "items" => ["New", "Save"], "events" => { "onClick" => "on_ext_act" } },
+            { "id" => "spc_gap",  "type" => "spacer", "size" => 20 },
+            { "id" => "sb_msg",   "type" => "statusbar", "text" => "Ready" }
+        ]
+    };
+    my str $ext_hcode = FormHandlers::default_content("ExtFormHandlers") . "\n" .
+        "func on_ext_act(scalar \$ctx) void {\n" .
+        "    my str \$cmb = \$ctx->get_text(\"cmb_env\");\n" .
+        "    my str \$fp  = \$ctx->get_text(\"fp_cfg\");\n" .
+        "    my int \$pin = \$ctx->get_checked(\"tog_pin\");\n" .
+        "    \$ctx->set_checked(\"tog_pin\", \$pin);\n" .
+        "    \$ctx->set_text(\"sb_msg\", \$cmb . \":\" . \$fp);\n" .
+        "    \$ctx->alert(\"Ext\", \$ctx->get_value(\"fnt_ed\"));\n" .
+        "}\n";
+    my scalar $ext_sync = FormHandlers::sync_form_files($ext_dir . "/ExtForm.sform.json", $ext_form, $ext_hcode, $ui_dir);
+    ok($ext_sync->{"ok"} == 1, "FormHandlers::sync_form_files writes ExtFormHandlers");
+
+    my array @ext_engs = ("libui", "gtk4", "webview", "stradagui", "stradagui-gtk4", "mobile");
+    for (my int $ei = 0; $ei < size(@ext_engs); $ei = $ei + 1) {
+        my str $ee = $ext_engs[$ei];
+        $ext_form->{"engine"} = $ee;
+        my str $ec = FormCodeGen::generate($ext_form, "", $ui_dir);
+        my scalar $echk = Compiler::check_code($ext_dir . "/Ext_" . $ee . ".strada", $ec, $ui_dir);
+        if ($echk->{"ok"} != 1) {
+            say("# ExtForm check failure (" . $ee . "): " . $echk->{"raw"});
+        }
+        ok($echk->{"ok"} == 1 && index($ec, "tog_pin") >= 0 && index($ec, "sb_msg") >= 0,
+           "Extended 14 widgets (" . $ee . ") compile & pass strada --check");
+    }
+
+    my array @ext_syms = ("libui::new_editable_combobox", "libui::control_set_image_from_file", "gtk4::expander_new", "gtk4::font_button_new", "StradaGUI::new_expander", "StradaGUI::new_split", "StradaGUI::new_toggle_button");
+    for (my int $xi = 0; $xi < size(@ext_syms); $xi = $xi + 1) {
+        my str $xsy = $ext_syms[$xi];
+        my scalar $xhi = Analyzer::hover_info($xsy);
+        ok($xhi->{"found"} == 1, "Analyzer::hover_info finds " . $xsy);
+    }
+
     core::system("rm -rf " . Compiler::shell_quote($tmp_ws));
     say("1.." . $g_tests);
     if ($g_fails > 0) {

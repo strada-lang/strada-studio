@@ -4,11 +4,15 @@
 
   const WIDGET_PALETTE = [
     { type: "label",       cat: "Display",    icon: "Aa", label: "Label",       defaults: { text: "Label Text", style: "default" } },
+    { type: "image",       cat: "Display",    icon: "🖼", label: "Image",       defaults: { src: "", alt: "Preview Image", width: 160, height: 96 } },
+    { type: "badge",       cat: "Display",    icon: "🏷", label: "Status Badge",defaults: { text: "Active", variant: "info" } },
+    { type: "spinner",     cat: "Display",    icon: "◌",  label: "Spinner",     defaults: { text: "Loading...", active: 1 } },
     { type: "link",        cat: "Display",    icon: "🔗", label: "Hyperlink",   defaults: { text: "Visit Strada Docs", url: "https://strada-lang.github.io" } },
     { type: "progress",    cat: "Display",    icon: "▬",  label: "Progress",    defaults: { value: 65 } },
     { type: "separator",   cat: "Display",    icon: "―",  label: "Separator",   defaults: {} },
     { type: "canvas",      cat: "Display",    icon: "◈",  label: "2D Canvas",   defaults: {} },
     { type: "button",      cat: "Inputs",     icon: "▣",  label: "Button",      defaults: { text: "Click Me", style: "primary", events: {} } },
+    { type: "togglebutton",cat: "Inputs",     icon: "⏯", label: "Toggle Btn",  defaults: { text: "Pinned", checked: 0 } },
     { type: "entry",       cat: "Inputs",     icon: "⌨",  label: "Text Entry",  defaults: { label: "Field", placeholder: "Enter text...", value: "" } },
     { type: "password",    cat: "Inputs",     icon: "••", label: "Password",    defaults: { label: "Password", placeholder: "Secret...", value: "" } },
     { type: "search",      cat: "Inputs",     icon: "🔍", label: "Search Box",  defaults: { label: "Search", placeholder: "Search...", value: "" } },
@@ -18,11 +22,21 @@
     { type: "slider",      cat: "Inputs",     icon: "⊶",  label: "Slider",      defaults: { label: "Value", min: 0, max: 100, value: 45 } },
     { type: "spinbox",     cat: "Inputs",     icon: "±",  label: "Spinbox",     defaults: { label: "Count", min: 0, max: 100, value: 10 } },
     { type: "dropdown",    cat: "Inputs",     icon: "▾",  label: "Dropdown",    defaults: { label: "Choice", options: ["macOS", "Linux", "Windows"] } },
+    { type: "combobox",    cat: "Inputs",     icon: "⌄",  label: "Combo Box",   defaults: { label: "Editable", options: ["Option A", "Option B", "Option C"], value: "" } },
+    { type: "listbox",     cat: "Inputs",     icon: "☰",  label: "List Box",    defaults: { label: "Items", items: ["Item 1", "Item 2", "Item 3"] } },
     { type: "radio",       cat: "Inputs",     icon: "◉",  label: "Radio Group", defaults: { options: ["Option A", "Option B", "Option C"] } },
     { type: "calendar",    cat: "Inputs",     icon: "📅", label: "Calendar",    defaults: { label: "Date", value: "2026-01-01" } },
     { type: "timepicker",  cat: "Inputs",     icon: "⏰", label: "Time Picker", defaults: { label: "Time", value: "09:30" } },
+    { type: "datetime",    cat: "Inputs",     icon: "🗓", label: "Date & Time", defaults: { label: "Schedule", value: "2026-01-01 09:30" } },
     { type: "colorpicker", cat: "Inputs",     icon: "🎨", label: "Color Picker",defaults: { label: "Accent Color", value: "#3b82f6" } },
+    { type: "fontpicker",  cat: "Inputs",     icon: "𝐹",  label: "Font Picker", defaults: { label: "Font" } },
+    { type: "filepicker",  cat: "Inputs",     icon: "📂", label: "File Picker", defaults: { label: "File Path", mode: "open", buttonText: "Browse...", value: "" } },
     { type: "group",       cat: "Containers", icon: "▢",  label: "Group Box",   defaults: { text: "Group Title", content: "Grouped content area" } },
+    { type: "expander",    cat: "Containers", icon: "▸",  label: "Expander",    defaults: { text: "Advanced Options", content: "Collapsible details", expanded: 0 } },
+    { type: "split",       cat: "Containers", icon: "⫼",  label: "Split View",  defaults: { leftTitle: "Sidebar", leftContent: "Navigation", rightTitle: "Details", rightContent: "Inspector / Content", position: 180 } },
+    { type: "toolbar",     cat: "Containers", icon: "⊟",  label: "Toolbar",     defaults: { items: ["New", "Save", "Export"], events: {} } },
+    { type: "statusbar",   cat: "Containers", icon: "▁",  label: "Status Bar",  defaults: { text: "Ready" } },
+    { type: "spacer",      cat: "Containers", icon: "↕",  label: "Spacer",      defaults: { size: 24 } },
     { type: "tabs",        cat: "Containers", icon: "▤",  label: "Tabs",        defaults: { tabs: ["General", "Details", "Settings"], tabContents: ["General content", "Details overview", "Settings panel"], events: {} } },
     { type: "table",       cat: "Containers", icon: "⊞",  label: "Data Table",  defaults: { label: "Items", columns: ["Name", "Role", "Status"], rows: [["Alice", "Engineer", "Active"], ["Bob", "Designer", "Review"], ["Carol", "Lead", "Active"]], editable: 0, events: {} } },
     { type: "grid",        cat: "Containers", icon: "▦",  label: "Grid Panel",  defaults: { label: "Grid", columns: 3, items: ["Cell 1", "Cell 2", "Cell 3", "Cell 4", "Cell 5", "Cell 6"], events: {} } }
@@ -40,7 +54,7 @@
   ];
 
   function defaultEventForType(type) {
-    if (["entry", "password", "search", "textarea", "checkbox", "switch", "slider", "spinbox", "dropdown", "radio", "tabs", "calendar", "timepicker", "colorpicker"].includes(type)) {
+    if (["entry", "password", "search", "textarea", "checkbox", "switch", "slider", "spinbox", "dropdown", "combobox", "listbox", "filepicker", "fontpicker", "datetime", "togglebutton", "radio", "tabs", "calendar", "timepicker", "colorpicker"].includes(type)) {
       return "onChange";
     }
     return "onClick";
@@ -741,14 +755,38 @@
           return '<div class="mock-lbl ' + (w.style === "heading" ? "heading" : "") + '"' + tyAttr + ">" + text + "</div>";
         case "link":
           return '<div class="mock-link"' + tyAttr + ">🔗 " + text + "</div>";
+        case "image": {
+          const alt = esc(w.alt || w.src || "Image Preview");
+          return '<div class="mock-image">🖼 ' + alt + "</div>";
+        }
+        case "badge":
+          return '<div><span class="mock-badge ' + esc(w.variant || "info") + '"' + tyAttr + ">" + text + "</span></div>";
+        case "spinner":
+          return '<div class="mock-spinner-row"><span class="mock-spinner' + (w.active !== 0 ? " spin" : "") + '"></span><span>' + esc(w.text || "Loading...") + "</span></div>";
         case "button":
           return '<div class="mock-btn ' + (w.style || "") + '"' + tyAttr + ">" + text + "</div>";
+        case "togglebutton":
+          return '<div class="mock-btn mock-toggle' + (w.checked ? " active" : "") + '"' + tyAttr + ">" + (w.checked ? "✓ " : "○ ") + text + "</div>";
         case "entry":
           return lbl + '<div class="mock-input"' + tyAttr + ">" + esc(w.value || w.placeholder || "Text entry...") + "</div>";
         case "password":
           return lbl + '<div class="mock-input"' + tyAttr + ">••••••••</div>";
         case "search":
           return lbl + '<div class="mock-input" style="display:flex;align-items:center;gap:6px;' + tyCss + '"><span>🔍</span><span>' + esc(w.value || w.placeholder || "Search...") + "</span></div>";
+        case "combobox": {
+          const opts = Array.isArray(w.options) ? w.options : String(w.options || "Option A,Option B").split(",");
+          return lbl + '<div class="mock-input" style="display:flex;justify-content:space-between;' + tyCss + '"><span>' + esc(w.value || opts[0] || "Editable choice...") + "</span><span>⌄</span></div>";
+        }
+        case "listbox": {
+          const items = Array.isArray(w.items) ? w.items : String(w.items || "Item 1,Item 2,Item 3").split(",").map((s) => s.trim()).filter(Boolean);
+          return lbl + '<div class="mock-listbox">' + items.map((it, idx) => '<div class="mock-lb-row' + (idx === 0 ? " sel" : "") + '">' + esc(it) + "</div>").join("") + "</div>";
+        }
+        case "filepicker":
+          return lbl + '<div style="display:flex;gap:6px;"><div class="mock-input" style="flex:1;">' + esc(w.value || "Select file...") + '</div><div class="mock-btn" style="padding:5px 10px;">' + esc(w.buttonText || "Browse...") + "</div></div>";
+        case "fontpicker":
+          return lbl + '<div class="mock-input" style="display:flex;justify-content:space-between;"><span>System Sans · 13pt</span><span>𝐹</span></div>';
+        case "datetime":
+          return lbl + '<div class="mock-input" style="display:flex;justify-content:space-between;"><span>🗓 ' + esc(w.value || "2026-01-01 09:30") + '</span><span style="font-size:11px;color:var(--text-faint);">DATE+TIME</span></div>';
         case "calendar":
           return lbl + '<div class="mock-calendar"><div class="mock-cal-hdr">📅 ' + esc(w.value || "2026-01-01") + '</div><div class="mock-cal-grid"><span>M</span><span>T</span><span>W</span><span>T</span><span>F</span><span>S</span><span>S</span><span class="sel">1</span><span>2</span><span>3</span><span>4</span><span>5</span><span>6</span><span>7</span></div></div>';
         case "timepicker":
@@ -759,6 +797,18 @@
         }
         case "group":
           return '<div class="mock-group"><div class="mock-group-title"' + tyAttr + ">" + text + '</div><div style="font-size:12px;color:var(--text-dim);">' + esc(w.content || "Grouped content area") + "</div></div>";
+        case "expander":
+          return '<div class="mock-expander"><div class="mock-exp-hdr"' + tyAttr + ">" + (w.expanded ? "▾ " : "▸ ") + text + "</div>" + (w.expanded ? '<div style="font-size:12px;color:var(--text-dim);padding-top:6px;">' + esc(w.content || "Collapsible details") + "</div>" : "") + "</div>";
+        case "split":
+          return '<div class="mock-split"><div class="mock-split-pane"><strong>' + esc(w.leftTitle || "Sidebar") + '</strong><div>' + esc(w.leftContent || "Navigation") + '</div></div><div class="mock-split-pane"><strong>' + esc(w.rightTitle || "Details") + '</strong><div>' + esc(w.rightContent || "Content") + "</div></div></div>";
+        case "toolbar": {
+          const items = Array.isArray(w.items) ? w.items : String(w.items || "New,Save,Export").split(",").map((s) => s.trim()).filter(Boolean);
+          return '<div class="mock-toolbar">' + items.map((it) => '<span class="mock-tb-btn">' + esc(it) + "</span>").join("") + "</div>";
+        }
+        case "statusbar":
+          return '<div class="mock-statusbar"' + tyAttr + ">" + esc(w.text || "Ready") + "</div>";
+        case "spacer":
+          return '<div class="mock-spacer" style="min-height:' + Math.max(14, parseInt(w.size, 10) || 24) + 'px;">↕ Spacer (' + (parseInt(w.size, 10) || 24) + "px)</div>";
         case "textarea":
           return lbl + '<div class="mock-input" style="min-height:54px;' + tyCss + '">' + esc(w.value || w.placeholder || "Multiline text...") + "</div>";
         case "checkbox":
@@ -881,17 +931,59 @@
             (maxSp >= 3 ? ('<option value="3"' + (sp === 3 ? " selected" : "") + ">3 Columns (Full Row)</option>") : "") +
             "</select></div>";
         }
-        if (w.type === "label" || w.type === "button" || w.type === "checkbox" || w.type === "switch" || w.type === "link" || w.type === "group") {
+        if (["label", "button", "checkbox", "switch", "link", "group", "badge", "spinner", "togglebutton", "expander", "statusbar"].includes(w.type)) {
           html += '<div class="prop-row"><label>Text</label><input id="wp-text" value="' + esc(w.text || "") + '"></div>';
         }
-        if (w.type === "entry" || w.type === "password" || w.type === "search" || w.type === "textarea" || w.type === "slider" || w.type === "spinbox" || w.type === "dropdown" || w.type === "table" || w.type === "grid" || w.type === "calendar" || w.type === "timepicker" || w.type === "colorpicker") {
+        if (["entry", "password", "search", "textarea", "slider", "spinbox", "dropdown", "combobox", "listbox", "table", "grid", "calendar", "timepicker", "datetime", "colorpicker", "filepicker", "fontpicker"].includes(w.type)) {
           html += '<div class="prop-row"><label>Label</label><input id="wp-label" value="' + esc(w.label || "") + '"></div>';
+        }
+        if (w.type === "image") {
+          html += '<div class="prop-row"><label>Image File Path / URL</label><input id="wp-src" placeholder="/path/to/logo.png" value="' + esc(w.src || "") + '"></div>';
+          html += '<div class="prop-row"><label>Alt / Fallback Label</label><input id="wp-alt" value="' + esc(w.alt || "") + '"></div>';
+        }
+        if (w.type === "badge") {
+          html += '<div class="prop-row"><label>Badge Variant</label><select id="wp-variant">' +
+            '<option value="info"' + ((w.variant || "info") === "info" ? " selected" : "") + ">Info (Blue)</option>" +
+            '<option value="success"' + (w.variant === "success" ? " selected" : "") + ">Success (Green)</option>" +
+            '<option value="warning"' + (w.variant === "warning" ? " selected" : "") + ">Warning (Amber)</option>" +
+            '<option value="error"' + (w.variant === "error" ? " selected" : "") + ">Error (Red)</option>" +
+            "</select></div>";
+        }
+        if (w.type === "spinner") {
+          html += '<div class="prop-row"><label><input id="wp-spin-act" type="checkbox"' + (w.active !== 0 ? " checked" : "") + '> Spinning initially</label></div>';
+        }
+        if (w.type === "filepicker") {
+          html += '<div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">' +
+            '<div class="prop-row"><label>Dialog Mode</label><select id="wp-fpmode">' +
+            '<option value="open"' + ((w.mode || "open") === "open" ? " selected" : "") + ">Open File</option>" +
+            '<option value="save"' + (w.mode === "save" ? " selected" : "") + ">Save File</option>" +
+            '<option value="folder"' + (w.mode === "folder" ? " selected" : "") + ">Select Folder</option>" +
+            "</select></div>" +
+            '<div class="prop-row"><label>Button Text</label><input id="wp-fpbtn" value="' + esc(w.buttonText || "Browse...") + '"></div>' +
+            "</div>";
         }
         if (w.type === "link") {
           html += '<div class="prop-row"><label>Target URL</label><input id="wp-url" value="' + esc(w.url || "https://strada-lang.github.io") + '"></div>';
         }
-        if (w.type === "group") {
-          html += '<div class="prop-row"><label>Group Content</label><input id="wp-content" value="' + esc(w.content || "Grouped content area") + '"></div>';
+        if (w.type === "group" || w.type === "expander") {
+          html += '<div class="prop-row"><label>Body Content</label><input id="wp-content" value="' + esc(w.content || "Content area") + '"></div>';
+        }
+        if (w.type === "expander") {
+          html += '<div class="prop-row"><label><input id="wp-exp-init" type="checkbox"' + (w.expanded ? " checked" : "") + '> Expanded initially</label></div>';
+        }
+        if (w.type === "split") {
+          html += '<div class="prop-row"><label>Left Title</label><input id="wp-spl-lt" value="' + esc(w.leftTitle || "Sidebar") + '"></div>';
+          html += '<div class="prop-row"><label>Left Content</label><input id="wp-spl-lc" value="' + esc(w.leftContent || "Navigation") + '"></div>';
+          html += '<div class="prop-row"><label>Right Title</label><input id="wp-spl-rt" value="' + esc(w.rightTitle || "Details") + '"></div>';
+          html += '<div class="prop-row"><label>Right Content</label><input id="wp-spl-rc" value="' + esc(w.rightContent || "Inspector / Content") + '"></div>';
+          html += '<div class="prop-row"><label>Divider Position (px)</label><input id="wp-spl-pos" type="number" min="40" max="600" value="' + (w.position ?? 180) + '"></div>';
+        }
+        if (w.type === "listbox" || w.type === "toolbar") {
+          const liStr = Array.isArray(w.items) ? w.items.join(", ") : (w.items || "Item 1, Item 2");
+          html += '<div class="prop-row"><label>' + (w.type === "toolbar" ? "Toolbar Buttons" : "List Items") + ' (comma-separated)</label><textarea id="wp-grid-items" rows="3">' + esc(liStr) + "</textarea></div>";
+        }
+        if (w.type === "spacer") {
+          html += '<div class="prop-row"><label>Height (px)</label><input id="wp-sp-sz" type="number" min="4" max="300" value="' + (w.size ?? 24) + '"></div>';
         }
         if (w.type === "tabs") {
           const tabsStr = Array.isArray(w.tabs) ? w.tabs.join(", ") : (w.tabs || "General, Details");
@@ -917,8 +1009,8 @@
         if (w.type === "colorpicker") {
           const chex = /^#[0-9a-fA-F]{6}$/.test(String(w.value || "")) ? w.value : "#3b82f6";
           html += '<div class="prop-row"><label>Initial Color</label><input id="wp-val" type="color" value="' + esc(chex) + '"></div>';
-        } else if (w.type === "entry" || w.type === "search" || w.type === "textarea" || w.type === "slider" || w.type === "spinbox" || w.type === "progress" || w.type === "calendar" || w.type === "timepicker") {
-          const lblVal = w.type === "calendar" ? "Initial Date (YYYY-MM-DD)" : (w.type === "timepicker" ? "Initial Time (HH:MM)" : "Initial Value");
+        } else if (["entry", "search", "textarea", "slider", "spinbox", "progress", "calendar", "timepicker", "datetime", "combobox", "filepicker"].includes(w.type)) {
+          const lblVal = w.type === "calendar" ? "Initial Date (YYYY-MM-DD)" : (w.type === "timepicker" ? "Initial Time (HH:MM)" : (w.type === "datetime" ? "Initial Date & Time" : "Initial Value"));
           html += '<div class="prop-row"><label>' + lblVal + '</label><input id="wp-val" value="' + esc(String(w.value ?? "")) + '"></div>';
         }
         if (w.type === "slider" || w.type === "spinbox") {
@@ -928,10 +1020,10 @@
             '<div class="prop-row"><label>Max</label><input id="wp-max" type="number" value="' + (w.max ?? 100) + '"></div>' +
             "</div>";
         }
-        if (w.type === "dropdown" || w.type === "radio") {
+        if (w.type === "dropdown" || w.type === "combobox" || w.type === "radio") {
           html += '<div class="prop-row"><label>Options (comma-separated)</label><input id="wp-opts" value="' + esc(optsStr) + '"></div>';
         }
-        if (w.type === "checkbox" || w.type === "switch") {
+        if (w.type === "checkbox" || w.type === "switch" || w.type === "togglebutton") {
           html += '<div class="prop-row"><label><input id="wp-chk" type="checkbox"' + (w.checked ? " checked" : "") + "> Checked initially</label></div>";
         }
         if (w.type === "button" || w.type === "label") {
@@ -945,7 +1037,7 @@
         }
         html += "</div>";
 
-        if (["label", "button", "entry", "password", "search", "textarea", "checkbox", "switch", "link", "group"].includes(w.type)) {
+        if (["label", "button", "entry", "password", "search", "textarea", "checkbox", "switch", "link", "group", "badge", "combobox", "togglebutton", "expander", "statusbar"].includes(w.type)) {
           const colVal = /^#[0-9a-fA-F]{6}$/.test(String(w.textColor || "")) ? w.textColor : "#f8fafc";
           html +=
             '<div class="prop-group">' +
@@ -1043,6 +1135,23 @@
         bind("wp-label", (e) => { w.label = e.target.value; this._changed(); });
         bind("wp-url", (e) => { w.url = e.target.value; this._changed(); });
         bind("wp-content", (e) => { w.content = e.target.value; this._changed(); });
+        bind("wp-src", (e) => { w.src = e.target.value; this._changed(); });
+        bind("wp-alt", (e) => { w.alt = e.target.value; this._changed(); });
+        const varEl = document.getElementById("wp-variant");
+        if (varEl) varEl.addEventListener("change", (e) => { w.variant = e.target.value; this._changed(); });
+        const spActEl = document.getElementById("wp-spin-act");
+        if (spActEl) spActEl.addEventListener("change", (e) => { w.active = e.target.checked ? 1 : 0; this._changed(); });
+        const fpmEl = document.getElementById("wp-fpmode");
+        if (fpmEl) fpmEl.addEventListener("change", (e) => { w.mode = e.target.value; this._changed(); });
+        bind("wp-fpbtn", (e) => { w.buttonText = e.target.value; this._changed(); });
+        const exInitEl = document.getElementById("wp-exp-init");
+        if (exInitEl) exInitEl.addEventListener("change", (e) => { w.expanded = e.target.checked ? 1 : 0; this._changed(); });
+        bind("wp-spl-lt", (e) => { w.leftTitle = e.target.value; this._changed(); });
+        bind("wp-spl-lc", (e) => { w.leftContent = e.target.value; this._changed(); });
+        bind("wp-spl-rt", (e) => { w.rightTitle = e.target.value; this._changed(); });
+        bind("wp-spl-rc", (e) => { w.rightContent = e.target.value; this._changed(); });
+        bind("wp-spl-pos", (e) => { w.position = parseInt(e.target.value, 10) || 180; this._changed(); });
+        bind("wp-sp-sz", (e) => { w.size = Math.max(4, parseInt(e.target.value, 10) || 24); this._changed(); });
         bind("wp-ph", (e) => { w.placeholder = e.target.value; this._changed(); });
         bind("wp-val", (e) => { w.value = e.target.value; this._changed(); });
         const ffEl = document.getElementById("wp-ffam");
