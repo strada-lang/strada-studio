@@ -1026,6 +1026,38 @@ func main(int $argc, array @argv) int {
         return JSON::encode(ProjectMeta::build_macos_bundle($ws, $g_strada_ui_dir));
     });
 
+    WebView::bind_sync($w, "item_create", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(ProjectGen::create_item(
+            _arg_str($a, 0, $g_workspace),
+            _arg_str($a, 1, "module"),
+            _arg_str($a, 2, "NewItem"),
+            _arg_str($a, 3, "libui"),
+            $g_strada_ui_dir
+        ));
+    });
+
+    WebView::bind_sync($w, "analyzer_code_metrics", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(Analyzer::code_metrics(_arg_str($a, 0, $g_workspace)));
+    });
+
+    WebView::bind_sync($w, "packages_list", func (str $req) str {
+        return JSON::encode(Analyzer::list_packages($g_strada_ui_dir));
+    });
+
+    WebView::bind_sync($w, "session_save", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        my str $ws = _arg_str($a, 0, $g_workspace);
+        my scalar $sdata = size($a) > 1 ? $a->[1] : {};
+        return JSON::encode(Settings::save_session($ws, $sdata));
+    });
+
+    WebView::bind_sync($w, "session_load", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        return JSON::encode(Settings::load_session(_arg_str($a, 0, $g_workspace)));
+    });
+
     my str $html = _load_ui_html($g_studio_dir);
     WebView::set_html($w, $html);
 
@@ -1035,6 +1067,7 @@ func main(int $argc, array @argv) int {
             "title" => "File",
             "items" => [
                 { "label" => "New File...",    "action" => "file.new",         "shortcut" => "Cmd+N" },
+                { "label" => "Add New Item...", "action" => "file.new_item",   "shortcut" => "Shift+Cmd+A" },
                 { "label" => "New Form...",    "action" => "file.new_form",    "shortcut" => "Shift+Cmd+N" },
                 { "label" => "New Project...", "action" => "file.new_project", "shortcut" => "" },
                 { "label" => "Open Folder...", "action" => "file.open_folder", "shortcut" => "Cmd+O" },

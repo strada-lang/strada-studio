@@ -67,6 +67,10 @@
     ptyTimer: null,
     testFilter: "",
     wsDiagnostics: [],
+    probFilter: "all",
+    probScope: "auto",
+    pkgList: [],
+    metricsData: null,
     reloadPendingPath: "",
     settingsCat: "all",
     settingsPath: "~/.strada-studio/settings.json",
@@ -156,11 +160,13 @@
     document.querySelectorAll(".panel-tab").forEach((b) => {
       b.classList.toggle("active", b.dataset.panel === name);
     });
-    ["problems", "tasks", "refs", "output", "profiler", "immediate", "terminal", "docs"].forEach((p) => {
+    ["problems", "tasks", "refs", "output", "profiler", "metrics", "immediate", "terminal", "docs"].forEach((p) => {
       const el = $("pane-" + p);
       if (el) el.classList.toggle("hidden", p !== name);
     });
-    if (name === "terminal") {
+    if (name === "metrics" && !state.metricsData) {
+      runCodeMetrics();
+    } else if (name === "terminal") {
       ensurePtyStarted();
       startPtyPoller();
       setTimeout(() => $("term-input").focus(), 20);
@@ -779,24 +785,49 @@
       const key = "strada_studio_ws_" + state.info.workspace;
       const cur = activeTab();
       const sp = state.splitIdx >= 0 ? state.tabs[state.splitIdx] : null;
-      localStorage.setItem(key, JSON.stringify({
+      const payload = {
         tabs: state.tabs.map((t) => t.path),
         activePath: cur ? cur.path : "",
         splitPath: sp ? sp.path : "",
+        cursorLine: cur ? (getCursorLineCol().line || 1) : 1,
+        engine: selectedEngine(),
+        buildConfig: selectedBuildConfig(),
+        watches: (state.watches || []).slice(0, 40).map((w) => w.expr),
         bookmarks: state.bookmarks.slice(0, 100),
         breakpoints: state.breakpoints.slice(0, 100)
-      }));
+      };
+      localStorage.setItem(key, JSON.stringify(payload));
+      if (window.session_save) {
+        clearTimeout(state.sessionTimer);
+        const ws = state.info.workspace;
+        state.sessionTimer = setTimeout(() => { window.session_save(ws, payload); }, 350);
+      }
     } catch (_) {}
   }
 
   async function restoreWorkspaceSession(root) {
     try {
-      const raw = localStorage.getItem("strada_studio_ws_" + root);
-      if (!raw) return false;
-      const data = JSON.parse(raw);
+      let data = null;
+      if (window.session_load) {
+        const sres = await window.session_load(root);
+        if (sres && sres.ok && sres.found && sres.session) data = sres.session;
+      }
+      if (!data) {
+        const raw = localStorage.getItem("strada_studio_ws_" + root);
+        if (raw) data = JSON.parse(raw);
+      }
       if (!data || !Array.isArray(data.tabs) || data.tabs.length === 0) return false;
       if (Array.isArray(data.bookmarks)) state.bookmarks = data.bookmarks;
       if (Array.isArray(data.breakpoints)) state.breakpoints = data.breakpoints;
+      if (Array.isArray(data.watches)) {
+        state.watches = data.watches.map((expr) => ({ expr: String(expr), value: "" }));
+      }
+      if (data.engine && $("engine-select")) $("engine-select").value = data.engine;
+      if (data.buildConfig && $("build-config")) {
+        state.buildConfig = data.buildConfig;
+        $("build-config").value = data.buildConfig;
+        renderBuildConfigBadge();
+      }
       for (const p of data.tabs.slice(0, 14)) {
         const res = await window.fs_read(p);
         if (res && res.ok) {
@@ -815,6 +846,9 @@
       const sIdx = data.splitPath ? state.tabs.findIndex((t) => t.path === data.splitPath) : -1;
       state.splitIdx = sIdx >= 0 ? sIdx : -1;
       activateTab(aIdx >= 0 ? aIdx : 0);
+      if (data.cursorLine && Number(data.cursorLine) > 1) {
+        setTimeout(() => jumpToLine(Number(data.cursorLine)), 30);
+      }
       return true;
     } catch (_) {
       return false;
@@ -958,9 +992,15 @@
       el.className = "tab" + (idx === state.activeIdx ? " active" : "");
       el.title = tab.path;
       const ico = tab.isForm ? "◈" : (tab.name.endsWith(".strada") ? "⚡" : "📄");
+      const errCnt = (tab.diagList || []).filter((d) => (d.severity || "error") !== "warning").length;
+      const warnCnt = (tab.diagList || []).filter((d) => d.severity === "warning").length;
+      const badgeHtml = errCnt > 0
+        ? ('<span class="tab-err-badge" title="' + errCnt + ' error(s)">' + errCnt + "</span>")
+        : (warnCnt > 0 ? ('<span class="tab-err-badge warn" title="' + warnCnt + ' warning(s)">' + warnCnt + "</span>") : "");
       el.innerHTML =
         "<span>" + ico + "</span>" +
         "<span>" + esc(tab.name) + "</span>" +
+        badgeHtml +
         (tab.dirty ? '<span class="dirty-dot" title="Unsaved"></span>' : "") +
         '<span class="tab-close" title="Close">×</span>';
       el.addEventListener("click", (ev) => {
@@ -1117,6 +1157,11 @@
 
     const formToggle = $("toggle-form-source-btn");
     const backBtn = $("back-to-form-btn");
+    const refBtn = $("refactor-btn");
+    const symCrumb = $("editor-sym-crumb");
+    const isCodeStrada = (!tab.isForm || tab.viewMode !== "designer") && tab.path.endsWith(".strada");
+    if (refBtn) refBtn.classList.toggle("hidden", !isCodeStrada);
+    if (symCrumb) symCrumb.classList.toggle("hidden", !isCodeStrada);
     const matchingForm = (!tab.isForm && tab.name.endsWith("Handlers.strada")) ? findMatchingFormForHandlers(tab.path) : "";
     if (backBtn) {
       backBtn.classList.toggle("hidden", !matchingForm);
@@ -2138,21 +2183,42 @@
 
   function renderProblems() {
     const tab = activeTab();
-    const useWs = state.wsDiagnostics && state.wsDiagnostics.length > 0;
-    const list = useWs ? state.wsDiagnostics : (tab ? (tab.diagList || []) : []);
-    $("prob-count").textContent = String(list.length);
+    const hasWs = state.wsDiagnostics && state.wsDiagnostics.length > 0;
+    const scope = state.probScope === "auto" ? (hasWs ? "solution" : "file") : state.probScope;
+    const baseList = scope === "solution" ? (state.wsDiagnostics || []) : (tab ? (tab.diagList || []) : []);
+    const errTotal = baseList.filter((d) => (d.severity || "error") !== "warning").length;
+    const warnTotal = baseList.filter((d) => d.severity === "warning").length;
+    const list = baseList.filter((d) => {
+      const sev = d.severity || "error";
+      if (state.probFilter === "errors") return sev !== "warning";
+      if (state.probFilter === "warnings") return sev === "warning";
+      return true;
+    });
+    $("prob-count").textContent = String(baseList.length);
     const wrap = $("pane-problems");
     wrap.innerHTML = "";
 
     const bar = document.createElement("div");
-    bar.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:8px;padding-bottom:6px;margin-bottom:6px;border-bottom:1px solid var(--border);";
-    bar.innerHTML = '<span style="font-size:11px;color:var(--text-dim);">' +
-      (useWs ? ("Workspace Diagnostics (" + list.length + ")") : ("Active File Diagnostics (" + list.length + ")")) +
-      '</span><div style="display:flex;gap:6px;">' +
+    bar.className = "prob-filter-bar";
+    bar.innerHTML =
+      '<div class="prob-pills">' +
+      '<button type="button" class="prob-pill' + (state.probFilter === "all" ? " active" : "") + '" data-pf="all">All (' + baseList.length + ")</button>" +
+      '<button type="button" class="prob-pill' + (state.probFilter === "errors" ? " active" : "") + '" data-pf="errors">Errors (' + errTotal + ")</button>" +
+      '<button type="button" class="prob-pill' + (state.probFilter === "warnings" ? " active" : "") + '" data-pf="warnings">Warnings (' + warnTotal + ")</button>" +
+      '<select id="prob-scope-sel" class="tb-select" style="padding:1px 6px;font-size:11px;margin-left:4px;">' +
+      '<option value="file"' + (scope === "file" ? " selected" : "") + ">Current File</option>" +
+      '<option value="solution"' + (scope === "solution" ? " selected" : "") + ">Entire Solution</option>" +
+      "</select></div>" +
+      '<div style="display:flex;gap:6px;">' +
       '<button type="button" id="check-ws-btn" class="tb-btn" style="padding:2px 8px;font-size:11px;">✓ Check Entire Project</button>' +
       '<button type="button" id="doctor-open-btn" class="tb-btn" style="padding:2px 8px;font-size:11px;">🩺 Toolchain Doctor</button>' +
       "</div>";
     wrap.appendChild(bar);
+    bar.querySelectorAll(".prob-pill").forEach((b) => {
+      b.addEventListener("click", () => { state.probFilter = b.dataset.pf; renderProblems(); });
+    });
+    const scopeSel = bar.querySelector("#prob-scope-sel");
+    if (scopeSel) scopeSel.addEventListener("change", (e) => { state.probScope = e.target.value; renderProblems(); });
     const cwsBtn = bar.querySelector("#check-ws-btn");
     if (cwsBtn) cwsBtn.addEventListener("click", checkWorkspace);
     const docBtn = bar.querySelector("#doctor-open-btn");
@@ -2160,8 +2226,10 @@
 
     if (list.length === 0) {
       const okEl = document.createElement("div");
-      okEl.style.cssText = "color:var(--text-faint);font-size:12px;";
-      okEl.textContent = "No syntax or type diagnostics in active file.";
+      okEl.style.cssText = "color:var(--text-faint);font-size:12px;padding:8px 10px;";
+      okEl.textContent = baseList.length === 0
+        ? ("No syntax or type diagnostics in " + (scope === "solution" ? "workspace." : "active file."))
+        : "No diagnostics match the active severity filter.";
       wrap.appendChild(okEl);
       return;
     }
@@ -2184,12 +2252,20 @@
   async function refreshOutline() {
     const tab = activeTab();
     const box = $("outline-list");
+    const crumbSel = $("editor-sym-crumb");
     if (!tab || !tab.path.endsWith(".strada") || tab.isForm) {
       box.innerHTML = '<div style="padding:12px;color:var(--text-faint);font-size:12px;">Open a .strada file to inspect symbols.</div>';
+      if (crumbSel) { crumbSel.innerHTML = ""; crumbSel.classList.add("hidden"); }
       return;
     }
     const res = await window.code_outline(tab.content);
     const syms = (res && res.symbols) || [];
+    if (crumbSel) {
+      crumbSel.innerHTML = '<option value="">(Symbols)</option>' + syms.map((s) =>
+        '<option value="' + s.line + '">' + esc((s.kind === "package" ? "📦 " : "𝑓 ") + s.name + " :" + s.line) + "</option>"
+      ).join("");
+      crumbSel.classList.toggle("hidden", syms.length === 0);
+    }
     box.innerHTML = "";
     if (syms.length === 0) {
       box.innerHTML = '<div style="padding:12px;color:var(--text-faint);font-size:12px;">No symbols found.</div>';
@@ -2204,6 +2280,54 @@
         '<span style="margin-left:auto;color:var(--text-faint);font-size:11px;">:' + s.line + "</span>";
       el.addEventListener("click", () => jumpToLine(s.line));
       box.appendChild(el);
+    });
+  }
+
+  async function runCodeMetrics() {
+    const pane = $("pane-metrics");
+    if (!pane) return;
+    pane.innerHTML = '<div style="padding:12px;color:var(--text-faint);font-size:12px;">Calculating workspace code metrics &amp; cyclomatic complexity...</div>';
+    if (!window.analyzer_code_metrics) return;
+    const res = await window.analyzer_code_metrics(state.info.workspace);
+    state.metricsData = res;
+    if (!res || !res.ok) {
+      pane.innerHTML = '<div style="padding:12px;color:var(--red);font-size:12px;">Could not compute code metrics.</div>';
+      return;
+    }
+    const t = res.totals || {};
+    const hotspots = res.hotspots || [];
+    const files = res.files || [];
+    let html =
+      '<div class="prob-filter-bar"><span style="font-size:11px;font-weight:700;color:var(--teal);text-transform:uppercase;">Visual Studio Code Metrics</span>' +
+      '<button type="button" id="metrics-refresh-btn" class="tb-btn" style="padding:2px 9px;font-size:11px;">↻ Calculate Code Metrics</button></div>' +
+      '<div class="metrics-grid">' +
+      '<div class="metrics-kpi"><div class="metrics-kpi-val">' + esc(t.files ?? 0) + '</div><div class="metrics-kpi-lbl">Strada Files</div></div>' +
+      '<div class="metrics-kpi"><div class="metrics-kpi-val">' + esc(t.code_lines ?? 0) + '</div><div class="metrics-kpi-lbl">Lines of Code</div></div>' +
+      '<div class="metrics-kpi"><div class="metrics-kpi-val">' + esc(t.functions ?? 0) + '</div><div class="metrics-kpi-lbl">Functions</div></div>' +
+      '<div class="metrics-kpi"><div class="metrics-kpi-val">' + esc(t.classes ?? 0) + '</div><div class="metrics-kpi-lbl">Packages / Classes</div></div>' +
+      '<div class="metrics-kpi"><div class="metrics-kpi-val">' + esc(t.avg_complexity ?? "0.0") + '</div><div class="metrics-kpi-lbl">Avg Complexity</div></div>' +
+      '<div class="metrics-kpi"><div class="metrics-kpi-val">' + esc(t.max_complexity ?? 1) + '</div><div class="metrics-kpi-lbl">Max Complexity</div></div>' +
+      "</div>";
+
+    if (hotspots.length > 0) {
+      html += '<div style="padding:4px 12px;font-size:11px;font-weight:700;color:var(--amber);">Complexity Hotspots (Cyclomatic ≥ 5)</div>' +
+        '<table class="prof-table"><thead><tr><th>Function</th><th>Location</th><th>Complexity</th></tr></thead><tbody>' +
+        hotspots.map((h) => '<tr class="metric-jump" data-file="' + esc(h.file) + '" data-ln="' + esc(h.line) + '" style="cursor:pointer;">' +
+          "<td>" + esc(h.func) + "</td><td>" + esc(h.rel) + ":" + esc(h.line) + "</td><td><strong>" + esc(h.complexity) + "</strong></td></tr>"
+        ).join("") + "</tbody></table>";
+    }
+    if (files.length > 0) {
+      html += '<div style="padding:8px 12px 4px 12px;font-size:11px;font-weight:700;color:var(--text-dim);">Per-File Breakdown</div>' +
+        '<table class="prof-table"><thead><tr><th>File</th><th>LOC</th><th>Total</th><th>Funcs</th><th>Max Cx</th></tr></thead><tbody>' +
+        files.slice(0, 40).map((f) => '<tr class="metric-jump" data-file="' + esc(f.path) + '" data-ln="1" style="cursor:pointer;">' +
+          "<td>" + esc(f.rel) + "</td><td>" + esc(f.code_lines) + "</td><td>" + esc(f.lines) + "</td><td>" + esc(f.functions) + "</td><td>" + esc(f.max_complexity) + "</td></tr>"
+        ).join("") + "</tbody></table>";
+    }
+    pane.innerHTML = html;
+    const rbtn = pane.querySelector("#metrics-refresh-btn");
+    if (rbtn) rbtn.addEventListener("click", runCodeMetrics);
+    pane.querySelectorAll(".metric-jump").forEach((tr) => {
+      tr.addEventListener("click", () => openFile(tr.dataset.file, Number(tr.dataset.ln) || 1));
     });
   }
 
@@ -3085,12 +3209,85 @@
     m.copyright = $("pm-copy").value.trim();
     if ($("pm-launch-args")) m.launch_args = $("pm-launch-args").value.trim();
     if ($("pm-launch-env")) m.launch_env = $("pm-launch-env").value.trim();
+    if ($("pm-inc-dirs")) m.include_dirs = $("pm-inc-dirs").value.trim();
+    if ($("pm-c-inc")) m.c_includes = $("pm-c-inc").value.trim();
+    if ($("pm-link-flags")) m.link_flags = $("pm-link-flags").value.trim();
+    if ($("pm-pre-build")) m.pre_build = $("pm-pre-build").value.trim();
+    if ($("pm-post-build")) m.post_build = $("pm-post-build").value.trim();
     m.icon_glyph = $("pm-glyph").value;
     m.icon_shape = $("pm-shape").value;
     m.icon_bg1 = $("pm-bg1").value;
     m.icon_bg2 = $("pm-bg2").value;
     m.icon_fg = $("pm-fg").value;
     return m;
+  }
+
+  async function loadPackageBrowser() {
+    if (!window.packages_list) return;
+    const res = await window.packages_list();
+    if (res && res.ok && Array.isArray(res.packages)) {
+      state.pkgList = res.packages;
+      renderPackageBrowser();
+    }
+  }
+
+  function renderPackageBrowser() {
+    const host = $("pm-pkg-list");
+    if (!host) return;
+    const q = ($("pm-pkg-filter") ? $("pm-pkg-filter").value : "").trim().toLowerCase();
+    const list = (state.pkgList || []).filter((p) =>
+      !q || p.name.toLowerCase().includes(q) || (p.desc || "").toLowerCase().includes(q) || (p.category || "").toLowerCase().includes(q)
+    );
+    host.innerHTML = "";
+    if (!list.length) {
+      host.innerHTML = '<div style="font-size:11px;color:var(--text-faint);padding:6px;">No matching packages.</div>';
+      return;
+    }
+    list.forEach((p) => {
+      const row = document.createElement("div");
+      row.className = "pkg-row";
+      row.innerHTML =
+        '<div style="min-width:0;flex:1;">' +
+        '<div class="pkg-name">' + esc(p.name) + ' <span style="font-weight:400;font-size:10px;color:var(--teal);">(' + esc(p.category) + ")</span></div>" +
+        '<div class="pkg-desc">' + esc(p.desc || "") + "</div></div>" +
+        '<div style="display:flex;gap:4px;flex-shrink:0;">' +
+        '<button type="button" class="tb-btn pkg-use-btn" style="padding:2px 7px;font-size:10.5px;">+ use</button>' +
+        '<button type="button" class="tb-btn pkg-lib-btn" style="padding:2px 7px;font-size:10.5px;" title="Add folder to -L library paths">+ -L</button>' +
+        "</div>";
+      row.querySelector(".pkg-use-btn").addEventListener("click", () => {
+        const tab = activeTab();
+        if (!tab || tab.isForm || !tab.path.endsWith(".strada")) {
+          setStatus("Open a .strada file first to insert " + p.use_stmt);
+          return;
+        }
+        if (tab.content.includes(p.use_stmt)) {
+          setStatus(p.use_stmt + " is already imported in " + tab.name);
+          return;
+        }
+        const lines = tab.content.split("\n");
+        let insAt = 0;
+        for (let i = 0; i < lines.length && i < 20; i++) {
+          if (/^\s*(?:package|version|use)\b/.test(lines[i])) insAt = i + 1;
+        }
+        lines.splice(insAt, 0, p.use_stmt);
+        tab.content = lines.join("\n");
+        tab.dirty = tab.content !== tab.savedContent;
+        $("code-input").value = tab.content;
+        renderTabs();
+        renderEditor();
+        setStatus("Inserted '" + p.use_stmt + "' into " + tab.name);
+      });
+      row.querySelector(".pkg-lib-btn").addEventListener("click", () => {
+        const el = $("pm-inc-dirs");
+        if (!el || !p.dir) return;
+        const cur = el.value.trim();
+        if (!cur.split(/\s+/).includes(p.dir)) {
+          el.value = cur ? (cur + " " + p.dir) : p.dir;
+        }
+        setStatus("Added -L " + p.dir + " (click Save strada-project.json to persist)");
+      });
+      host.appendChild(row);
+    });
   }
 
   async function openProjectSettings() {
@@ -3113,6 +3310,11 @@
       $("pm-copy").value = m.copyright || "";
       if ($("pm-launch-args")) $("pm-launch-args").value = m.launch_args || "";
       if ($("pm-launch-env")) $("pm-launch-env").value = m.launch_env || "";
+      if ($("pm-inc-dirs")) $("pm-inc-dirs").value = m.include_dirs || "";
+      if ($("pm-c-inc")) $("pm-c-inc").value = m.c_includes || "";
+      if ($("pm-link-flags")) $("pm-link-flags").value = m.link_flags || "";
+      if ($("pm-pre-build")) $("pm-pre-build").value = m.pre_build || "";
+      if ($("pm-post-build")) $("pm-post-build").value = m.post_build || "";
       $("pm-glyph").value = m.icon_glyph || "S";
       $("pm-shape").value = m.icon_shape || "squircle";
       $("pm-bg1").value = m.icon_bg1 || "#ff6a52";
@@ -3120,8 +3322,9 @@
       $("pm-fg").value = m.icon_fg || "#ffffff";
       $("pm-icon-status").textContent = m.icns ? ("Configured icon: " + m.icon + " / " + m.icns) : "";
     }
+    loadPackageBrowser();
     renderIconPreview();
-    setStatus("Project Identity & App Icon Studio");
+    setStatus("Project Identity, Build & Packages Studio");
   }
 
   function closeProjectSettings() {
@@ -4457,6 +4660,13 @@
     { label: "Edit: Quick Fixes", key: "Cmd+.", run: () => showQuickFixes() },
     { label: "Git: Blame Active File", key: "", run: () => openGitBlameActive() },
     { label: "View: Open Immediate Window (REPL)", key: "", run: () => switchBottomTab("immediate") },
+    { label: "File: Add New Item...", key: "Shift+Cmd+A", run: () => openNewItemModal() },
+    { label: "View: Calculate Code Metrics", key: "", run: () => { switchBottomTab("metrics"); runCodeMetrics(); } },
+    { label: "Refactor: Organize use Imports", key: "", run: () => organizeUseImports() },
+    { label: "Refactor: Extract Selection to Function", key: "Shift+Cmd+R", run: () => extractSelectionToFunc() },
+    { label: "Refactor: Surround with try/catch", key: "", run: () => surroundWith("try") },
+    { label: "Edit: Sort Selected Lines", key: "", run: () => sortSelectedLines() },
+    { label: "Edit: Trim Trailing Whitespace", key: "", run: () => trimTrailingWhitespace() },
     { label: "View: Open Task List (TODO/FIXME)", key: "", run: () => { refreshTasks(); switchBottomTab("tasks"); } },
     { label: "Help: Keyboard Shortcuts Reference", key: "", run: () => openShortcutsModal() }
   );
@@ -4843,6 +5053,172 @@
     handleCodeChanged("programmatic");
   }
 
+  function deleteCurrentLine() {
+    const tab = activeTab();
+    if (!tab || tab.isForm) return;
+    const ta = $("code-input");
+    const v = ta.value;
+    const s = ta.selectionStart || 0;
+    const lines = v.split("\n");
+    const lnIdx = v.slice(0, s).split("\n").length - 1;
+    lines.splice(lnIdx, 1);
+    ta.value = lines.join("\n");
+    handleCodeChanged("programmatic");
+  }
+
+  function trimTrailingWhitespace() {
+    const tab = activeTab();
+    if (!tab || tab.isForm) return;
+    const ta = $("code-input");
+    ta.value = ta.value.split("\n").map((l) => l.replace(/[ \t]+$/, "")).join("\n");
+    handleCodeChanged("programmatic");
+    setStatus("Trimmed trailing whitespace.");
+  }
+
+  function sortSelectedLines() {
+    const tab = activeTab();
+    if (!tab || tab.isForm) return;
+    const ta = $("code-input");
+    const s = ta.selectionStart || 0;
+    const e = ta.selectionEnd || 0;
+    if (s === e) { setStatus("Select multiple lines to sort."); return; }
+    const lStart = ta.value.lastIndexOf("\n", s - 1) + 1;
+    let lEnd = ta.value.indexOf("\n", e);
+    if (lEnd < 0) lEnd = ta.value.length;
+    const sorted = ta.value.slice(lStart, lEnd).split("\n").sort((a, b) => a.localeCompare(b)).join("\n");
+    ta.value = ta.value.slice(0, lStart) + sorted + ta.value.slice(lEnd);
+    ta.setSelectionRange(lStart, lStart + sorted.length);
+    handleCodeChanged("programmatic");
+    setStatus("Sorted selected lines.");
+  }
+
+  function organizeUseImports() {
+    const tab = activeTab();
+    if (!tab || tab.isForm || !tab.path.endsWith(".strada")) return;
+    const ta = $("code-input");
+    const lines = ta.value.split("\n");
+    const header = [];
+    const useLibs = [];
+    const uses = [];
+    const seen = new Set();
+    const body = [];
+    lines.forEach((ln) => {
+      const t = ln.trim();
+      if (/^(package|version)\s+/.test(t) && body.length === 0) {
+        header.push(ln);
+      } else if (/^use\s+lib\s+/.test(t)) {
+        if (!seen.has(t)) { seen.add(t); useLibs.push(t); }
+      } else if (/^use\s+[A-Za-z_][A-Za-z0-9_:]*\s*;/.test(t)) {
+        if (!seen.has(t)) { seen.add(t); uses.push(t); }
+      } else {
+        body.push(ln);
+      }
+    });
+    uses.sort((a, b) => a.localeCompare(b));
+    while (body.length && body[0].trim() === "") body.shift();
+    const parts = [];
+    if (header.length) parts.push(header.join("\n"));
+    if (useLibs.length || uses.length) parts.push(useLibs.concat(uses).join("\n"));
+    if (body.length) parts.push(body.join("\n"));
+    ta.value = parts.join("\n\n") + "\n";
+    handleCodeChanged("programmatic");
+    setStatus("Organized & deduplicated use imports.");
+  }
+
+  function surroundWith(kind) {
+    const tab = activeTab();
+    if (!tab || tab.isForm) return;
+    const ta = $("code-input");
+    const s = ta.selectionStart || 0;
+    const e = ta.selectionEnd || 0;
+    const sel = s !== e ? ta.value.slice(s, e) : '    say("step");';
+    const indented = sel.split("\n").map((l) => (l.startsWith("    ") ? l : ("    " + l))).join("\n");
+    let block = "";
+    if (kind === "try") {
+      block = "try {\n" + indented + "\n} catch ($err) {\n    say(\"Error: \" . $err);\n}";
+    } else if (kind === "if") {
+      block = "if ($cond) {\n" + indented + "\n}";
+    } else {
+      block = "for (my int $i = 0; $i < $n; $i = $i + 1) {\n" + indented + "\n}";
+    }
+    ta.value = ta.value.slice(0, s) + block + ta.value.slice(e);
+    ta.setSelectionRange(s, s + block.length);
+    handleCodeChanged("programmatic");
+  }
+
+  async function extractSelectionToFunc() {
+    const tab = activeTab();
+    if (!tab || tab.isForm || !tab.path.endsWith(".strada")) return;
+    const ta = $("code-input");
+    const s = ta.selectionStart || 0;
+    const e = ta.selectionEnd || 0;
+    if (s === e) { setStatus("Select statements in editor first to Extract Function."); return; }
+    const sel = ta.value.slice(s, e);
+    const fnName = await showInputDialog("Extract Function", "extracted_helper", "New Strada function name:");
+    if (!fnName || !fnName.trim()) return;
+    const clean = fnName.trim().replace(/[^A-Za-z0-9_]/g, "_") || "extracted_helper";
+
+    // Infer free scalar parameters from declarations earlier in the file
+    const declMap = {};
+    const declRe = /\b(?:my|our)\s+(int|num|str|array|hash|scalar)\s+(\$[A-Za-z_][A-Za-z0-9_]*)/g;
+    let m;
+    while ((m = declRe.exec(ta.value.slice(0, s))) !== null) declMap[m[2]] = m[1];
+    const localInSel = new Set();
+    let lm;
+    const locRe = /\bmy\s+[A-Za-z0-9_<>]+\s+(\$[A-Za-z_][A-Za-z0-9_]*)/g;
+    while ((lm = locRe.exec(sel)) !== null) localInSel.add(lm[1]);
+    const refVars = [];
+    const seenV = new Set();
+    let vm;
+    const vRe = /(\$[A-Za-z_][A-Za-z0-9_]*)/g;
+    while ((vm = vRe.exec(sel)) !== null) {
+      const vn = vm[1];
+      if (!localInSel.has(vn) && declMap[vn] && !seenV.has(vn)) {
+        seenV.add(vn);
+        refVars.push({ name: vn, type: declMap[vn] });
+      }
+    }
+    const sigParams = refVars.map((rv) => rv.type + " " + rv.name).join(", ");
+    const callArgs = refVars.map((rv) => rv.name).join(", ");
+    const bodyInd = sel.split("\n").map((l) => "    " + l.trim()).join("\n");
+    const newFn = "func " + clean + "(" + sigParams + ") void {\n" + bodyInd + "\n}\n\n";
+    const replaced = ta.value.slice(0, s) + clean + "(" + callArgs + ");" + ta.value.slice(e);
+    const beforeCall = replaced.slice(0, s);
+    const fnPos = beforeCall.lastIndexOf("func ");
+    const insAt = fnPos >= 0 ? fnPos : 0;
+    ta.value = replaced.slice(0, insAt) + newFn + replaced.slice(insAt);
+    handleCodeChanged("programmatic");
+    setStatus("Extracted " + clean + "(" + sigParams + ").");
+  }
+
+  function openRefactorMenu(anchorEl) {
+    const rect = anchorEl ? anchorEl.getBoundingClientRect() : { left: 320, bottom: 110 };
+    showContextMenu(rect.left, rect.bottom + 4, [
+      { label: "Extract Selection to Function...", key: "Shift+Cmd+R", run: extractSelectionToFunc },
+      { label: "Organize & Sort use Imports", run: organizeUseImports },
+      { sep: true },
+      { label: "Surround with try / catch", run: () => surroundWith("try") },
+      { label: "Surround with if block", run: () => surroundWith("if") },
+      { label: "Surround with for loop", run: () => surroundWith("for") },
+      { sep: true },
+      { label: "Sort Selected Lines", run: sortSelectedLines },
+      { label: "Trim Trailing Whitespace", run: trimTrailingWhitespace },
+      { label: "Rename Symbol Across Workspace", key: "F2", run: renameSymbolAtCursor }
+    ]);
+  }
+
+  function openNewItemModal() {
+    const m = $("ni-modal");
+    if (!m) return;
+    const eng = (state.projectMeta && state.projectMeta.engine && state.projectMeta.engine !== "cli")
+      ? state.projectMeta.engine
+      : ((state.settings && state.settings.default_engine) || "libui");
+    if ($("ni-engine")) $("ni-engine").value = eng;
+    if ($("ni-eng-row")) $("ni-eng-row").classList.toggle("hidden", $("ni-kind").value !== "form");
+    m.classList.remove("hidden");
+    setTimeout(() => { $("ni-name").focus(); $("ni-name").select(); }, 20);
+  }
+
   function showQuickFixes() {
     const tab = activeTab();
     if (!tab || tab.isForm || !global.StradaLang.suggestQuickFixes) return;
@@ -5175,7 +5551,34 @@
     });
     $("syntax-filter").addEventListener("input", renderSyntaxHelper);
     $("new-file-btn").addEventListener("click", () => promptNewFile());
+    if ($("new-item-btn")) $("new-item-btn").addEventListener("click", openNewItemModal);
     $("new-form-side-btn").addEventListener("click", () => promptNewForm());
+    if ($("pm-pkg-refresh")) $("pm-pkg-refresh").addEventListener("click", loadPackageBrowser);
+    if ($("pm-pkg-filter")) $("pm-pkg-filter").addEventListener("input", renderPackageBrowser);
+    if ($("refactor-btn")) $("refactor-btn").addEventListener("click", () => openRefactorMenu($("refactor-btn")));
+    if ($("editor-sym-crumb")) $("editor-sym-crumb").addEventListener("change", (ev) => {
+      const ln = parseInt(ev.target.value, 10);
+      if (ln > 0) jumpToLine(ln);
+    });
+    if ($("ni-kind")) $("ni-kind").addEventListener("change", (ev) => {
+      if ($("ni-eng-row")) $("ni-eng-row").classList.toggle("hidden", ev.target.value !== "form");
+    });
+    if ($("ni-cancel")) $("ni-cancel").addEventListener("click", () => $("ni-modal").classList.add("hidden"));
+    if ($("ni-create")) $("ni-create").addEventListener("click", async () => {
+      const kind = $("ni-kind").value;
+      const name = $("ni-name").value.trim();
+      const eng = $("ni-engine") ? $("ni-engine").value : "libui";
+      if (!name || !window.item_create) return;
+      const res = await window.item_create(state.info.workspace, kind, name, eng);
+      $("ni-modal").classList.add("hidden");
+      if (!res || !res.ok) {
+        await showAlertDialog("Add New Item Failed", (res && res.error) || "Could not create item.");
+        return;
+      }
+      await refreshTree();
+      if (res.open_path) await openFile(res.open_path);
+      setStatus("Created " + kind + " item: " + (res.open_path || res.path));
+    });
     $("new-dir-btn").addEventListener("click", () => promptNewFolder());
     $("collapse-tree-btn").addEventListener("click", collapseAllTree);
     $("refresh-tree-btn").addEventListener("click", refreshTree);
@@ -5615,6 +6018,15 @@
       } else if ((ev.metaKey || ev.ctrlKey) && ev.key === "/") {
         ev.preventDefault();
         toggleLineComment();
+      } else if ((ev.metaKey || ev.ctrlKey) && ev.shiftKey && ev.key.toLowerCase() === "a") {
+        ev.preventDefault();
+        openNewItemModal();
+      } else if ((ev.metaKey || ev.ctrlKey) && ev.shiftKey && ev.key.toLowerCase() === "r") {
+        ev.preventDefault();
+        extractSelectionToFunc();
+      } else if ((ev.metaKey || ev.ctrlKey) && ev.shiftKey && ev.key.toLowerCase() === "k") {
+        ev.preventDefault();
+        deleteCurrentLine();
       } else if ((ev.metaKey || ev.ctrlKey) && ev.key === "\\") {
         ev.preventDefault();
         toggleSplitEditor();
@@ -5801,6 +6213,7 @@
   global.__studioMenuAction = function (action) {
     switch (action) {
       case "file.new":         promptNewFile(); break;
+      case "file.new_item":    openNewItemModal(); break;
       case "file.new_form":    openNewForm(); break;
       case "file.new_project": openNewProjectModal(); break;
       case "file.open_folder": openFolderModal(); break;

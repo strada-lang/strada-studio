@@ -1,6 +1,8 @@
 package Compiler;
 version "1.0.0";
 
+use JSON;
+
 __C__ {
 #include <stdio.h>
 #include <stdlib.h>
@@ -469,6 +471,29 @@ func _find_mobile_root(str $file_path) str {
     return "";
 }
 
+func _split_opts(str $raw) scalar {
+    my array @out = ();
+    my str $clean = replace_all(trim($raw), ",", " ");
+    my array @parts = split(/\s+/, $clean);
+    for (my int $i = 0; $i < size(@parts); $i = $i + 1) {
+        my str $t = trim($parts[$i]);
+        if (length($t) > 0) { push(@out, $t); }
+    }
+    return \@out;
+}
+
+func _load_proj_build_opts(str $file_path) scalar {
+    my str $d1 = "" . (core::dirname($file_path) // ".");
+    my str $d2 = "" . (core::dirname($d1) // ".");
+    my str $p = $d1 . "/strada-project.json";
+    if (core::is_file($p) != 1) { $p = $d2 . "/strada-project.json"; }
+    if (core::is_file($p) != 1) { return {}; }
+    my scalar $raw = core::slurp($p);
+    if (!defined($raw)) { return {}; }
+    my scalar $parsed = JSON::decode("" . $raw);
+    return (defined($parsed) && ref($parsed) eq "HASH") ? $parsed : {};
+}
+
 func prepare_build_cfg(str $file_path, str $engine_in, str $strada_ui_dir, str $config_in) scalar {
     if (core::is_file($file_path) != 1) {
         return {
@@ -505,6 +530,21 @@ func prepare_build_cfg(str $file_path, str $engine_in, str $strada_ui_dir, str $
     my int $mac = Compiler::is_macos();
     my str $cmd = "";
 
+    my str $mac_or_empty = "";
+    my scalar $popts = Compiler::_load_proj_build_opts($file_path);
+    my str $extra_inc = "";
+    my scalar $inc_dirs = Compiler::_split_opts("" . ($popts->{"include_dirs"} // ""));
+    for (my int $ii = 0; $ii < size($inc_dirs); $ii = $ii + 1) {
+        $extra_inc = $extra_inc . " -L " . Compiler::shell_quote($inc_dirs->[$ii]);
+    }
+    my scalar $c_incs = Compiler::_split_opts("" . ($popts->{"c_includes"} // ""));
+    for (my int $ci = 0; $ci < size($c_incs); $ci = $ci + 1) {
+        $extra_inc = $extra_inc . " -I" . Compiler::shell_quote($c_incs->[$ci]);
+    }
+    my str $extra_ld = trim("" . ($popts->{"link_flags"} // ""));
+    my str $pre_hook = trim("" . ($popts->{"pre_build"} // ""));
+    my str $post_hook = trim("" . ($popts->{"post_build"} // ""));
+
     if ($engine eq "mobile") {
         my str $mroot = Compiler::_find_mobile_root($file_path);
         if (length($mroot) == 0 && length($strada_ui_dir) > 0) {
@@ -515,11 +555,12 @@ func prepare_build_cfg(str $file_path, str $engine_in, str $strada_ui_dir, str $
     } elsif ($engine eq "stradagui" || $engine eq "stradagui-gtk4") {
         my str $bk = ($engine eq "stradagui-gtk4") ? "gtk4" : "libui";
         my str $sg_inc = "-L " . Compiler::shell_quote($strada_ui_dir . "/stradagui/backends/" . $bk) .
-                         " -L " . Compiler::shell_quote($strada_ui_dir . "/" . $bk);
+                         " -L " . Compiler::shell_quote($strada_ui_dir . "/" . $bk) . $extra_inc;
         if ($bk eq "gtk4") {
             $cmd = "cd " . Compiler::shell_quote($dir) . " && " . $strada .
                    " " . $cflags . " " . $sg_inc . " $(pkg-config --cflags gtk4) " . $qfile . " -o " . $qbin .
-                   " $(pkg-config --libs gtk4 | sed -E 's/-framework[[:space:]]+([^[:space:]]+)/-Wl,-framework,\\1/g') </dev/null 2>&1";
+                   " $(pkg-config --libs gtk4 | sed -E 's/-framework[[:space:]]+([^[:space:]]+)/-Wl,-framework,\\1/g')" .
+                   (length($extra_ld) > 0 ? (" " . $extra_ld) : "") . " </dev/null 2>&1";
         } else {
             my str $inc = Compiler::shell_quote($strada_ui_dir . "/libui/vendor/libui-ng");
             my str $liba = Compiler::shell_quote($strada_ui_dir . "/libui/vendor/libui-ng/build/meson-out/libui.a");
@@ -527,7 +568,8 @@ func prepare_build_cfg(str $file_path, str $engine_in, str $strada_ui_dir, str $
                 ? $liba . " -Wl,-framework,Foundation -Wl,-framework,AppKit -lobjc"
                 : $liba . " $(pkg-config --libs gtk+-3.0) -lm -ldl";
             $cmd = "cd " . Compiler::shell_quote($dir) . " && " . $strada .
-                   " " . $cflags . " " . $sg_inc . " -I" . $inc . " " . $qfile . " -o " . $qbin . " " . $ldflags . " </dev/null 2>&1";
+                   " " . $cflags . " " . $sg_inc . " -I" . $inc . " " . $qfile . " -o " . $qbin . " " . $ldflags .
+                   (length($extra_ld) > 0 ? (" " . $extra_ld) : "") . " </dev/null 2>&1";
         }
     } elsif ($engine eq "libui") {
         my str $inc = Compiler::shell_quote($strada_ui_dir . "/libui/vendor/libui-ng");
@@ -536,11 +578,13 @@ func prepare_build_cfg(str $file_path, str $engine_in, str $strada_ui_dir, str $
             ? $liba . " -Wl,-framework,Foundation -Wl,-framework,AppKit -lobjc"
             : $liba . " $(pkg-config --libs gtk+-3.0) -lm -ldl";
         $cmd = "cd " . Compiler::shell_quote($dir) . " && " . $strada .
-               " " . $cflags . " -I" . $inc . " " . $qfile . " -o " . $qbin . " " . $ldflags . " </dev/null 2>&1";
+               " " . $cflags . $extra_inc . " -I" . $inc . " " . $qfile . " -o " . $qbin . " " . $ldflags .
+               (length($extra_ld) > 0 ? (" " . $extra_ld) : "") . " </dev/null 2>&1";
     } elsif ($engine eq "gtk4") {
         $cmd = "cd " . Compiler::shell_quote($dir) . " && " . $strada .
-               " " . $cflags . " $(pkg-config --cflags gtk4) " . $qfile . " -o " . $qbin .
-               " $(pkg-config --libs gtk4 | sed -E 's/-framework[[:space:]]+([^[:space:]]+)/-Wl,-framework,\\1/g') </dev/null 2>&1";
+               " " . $cflags . $extra_inc . " $(pkg-config --cflags gtk4) " . $qfile . " -o " . $qbin .
+               " $(pkg-config --libs gtk4 | sed -E 's/-framework[[:space:]]+([^[:space:]]+)/-Wl,-framework,\\1/g')" .
+               (length($extra_ld) > 0 ? (" " . $extra_ld) : "") . " </dev/null 2>&1";
     } elsif ($engine eq "webview") {
         my str $inc = Compiler::shell_quote($strada_ui_dir . "/webview/vendor/webview/core/include");
         my str $liba = Compiler::shell_quote($strada_ui_dir . "/webview/build/libwebview.a");
@@ -548,10 +592,20 @@ func prepare_build_cfg(str $file_path, str $engine_in, str $strada_ui_dir, str $
             ? $liba . " -Wl,-framework,WebKit -Wl,-framework,Cocoa -lc++ -ldl"
             : $liba . " $(pkg-config --libs gtk4 webkitgtk-6.0 2>/dev/null || pkg-config --libs gtk+-3.0 webkit2gtk-4.1) -lstdc++ -ldl";
         $cmd = "cd " . Compiler::shell_quote($dir) . " && " . $strada .
-               " " . $cflags . " -DWEBVIEW_STATIC -I" . $inc . " " . $qfile . " -o " . $qbin . " " . $ldflags . " </dev/null 2>&1";
+               " " . $cflags . $extra_inc . " -DWEBVIEW_STATIC -I" . $inc . " " . $qfile . " -o " . $qbin . " " . $ldflags .
+               (length($extra_ld) > 0 ? (" " . $extra_ld) : "") . " </dev/null 2>&1";
     } else {
         $cmd = "cd " . Compiler::shell_quote($dir) . " && " . $strada .
-               " " . $cflags . " " . $qfile . " -o " . $qbin . " </dev/null 2>&1";
+               " " . $cflags . $extra_inc . " " . $qfile . " -o " . $qbin .
+               (length($extra_ld) > 0 ? (" " . $extra_ld) : "") . " </dev/null 2>&1";
+    }
+    if ($engine ne "mobile") {
+        if (length($pre_hook) > 0) {
+            $cmd = "cd " . Compiler::shell_quote($dir) . " && (" . $pre_hook . ") && " . $cmd;
+        }
+        if (length($post_hook) > 0) {
+            $cmd = $cmd . " && cd " . Compiler::shell_quote($dir) . " && (" . $post_hook . ")";
+        }
     }
 
     return {

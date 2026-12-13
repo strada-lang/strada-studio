@@ -178,6 +178,54 @@ func remove_recent_from(str $path, str $proj_path) scalar {
     return \@out;
 }
 
+func session_path(str $workspace) str {
+    my str $raw = length($workspace) > 0 ? $workspace : "default";
+    my str $safe = "";
+    my int $n = length($raw);
+    for (my int $i = 0; $i < $n; $i = $i + 1) {
+        my str $ch = substr($raw, $i, 1);
+        if ($ch =~ /[A-Za-z0-9._-]/) { $safe = $safe . $ch; }
+        else { $safe = $safe . "_"; }
+    }
+    if (length($safe) > 100) {
+        $safe = substr($safe, length($safe) - 100, 100);
+    }
+    return Settings::config_dir() . "/sessions/" . $safe . ".json";
+}
+
+func save_session_to(str $path, scalar $data) scalar {
+    my str $dir = "" . (core::dirname($path) // ".");
+    if (core::is_dir($dir) != 1) {
+        core::system("mkdir -p " . "\"" . replace_all($dir, "\"", "") . "\"");
+    }
+    my scalar $payload = (defined($data) && ref($data) eq "HASH") ? $data : {};
+    my int $rc = core::spew($path, JSON::encode($payload));
+    return { "ok" => ($rc != 0 ? 1 : 0), "path" => $path };
+}
+
+func load_session_from(str $path) scalar {
+    if (core::is_file($path) != 1) {
+        return { "ok" => 0, "found" => 0, "session" => {} };
+    }
+    my scalar $raw = core::slurp($path);
+    if (!defined($raw)) {
+        return { "ok" => 0, "found" => 0, "session" => {} };
+    }
+    my scalar $parsed = JSON::decode("" . $raw);
+    if (!defined($parsed) || ref($parsed) ne "HASH") {
+        return { "ok" => 0, "found" => 0, "session" => {} };
+    }
+    return { "ok" => 1, "found" => 1, "session" => $parsed };
+}
+
+func save_session(str $workspace, scalar $data) scalar {
+    return Settings::save_session_to(Settings::session_path($workspace), $data);
+}
+
+func load_session(str $workspace) scalar {
+    return Settings::load_session_from(Settings::session_path($workspace));
+}
+
 func remove_recent(str $proj_path) scalar {
     return Settings::remove_recent_from(Settings::recent_path(), $proj_path);
 }

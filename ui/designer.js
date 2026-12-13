@@ -145,6 +145,8 @@
       this._tbFilter = "";
       this._previewTabIdx = {};
       this.viewportMode = "desktop";
+      this.sideTab = "toolbox";
+      this.clipboardWidget = null;
       this._restoringHistory = false;
       this.history = global.UndoHistory ? new global.UndoHistory(this.toJSON(), 0, 0) : null;
 
@@ -208,21 +210,49 @@
         });
       }
 
+      const tabTb = document.getElementById("des-tab-toolbox");
+      const tabOut = document.getElementById("des-tab-outline");
+      if (tabTb) tabTb.addEventListener("click", () => { this.sideTab = "toolbox"; this.render(); });
+      if (tabOut) tabOut.addEventListener("click", () => { this.sideTab = "outline"; this.render(); });
+
+      const tplSel = document.getElementById("des-tpl-sel");
+      if (tplSel) {
+        tplSel.addEventListener("change", (e) => {
+          const k = e.target.value;
+          e.target.value = "";
+          if (k) this.applyTemplate(k);
+        });
+      }
+
       const vp = document.getElementById("des-canvas-viewport");
       if (vp) {
         vp.tabIndex = 0;
         vp.addEventListener("keydown", (ev) => {
           const tag = ev.target && ev.target.tagName ? ev.target.tagName.toLowerCase() : "";
           if (tag === "input" || tag === "textarea" || tag === "select") return;
+          if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === "v" && this.clipboardWidget) {
+            ev.preventDefault();
+            this.pasteWidget();
+            return;
+          }
           if (this.inspectorMode !== "widget" || this.selectedIndex < 0) return;
           const w = this.form.widgets[this.selectedIndex];
           if (!w) return;
           if (ev.key === "Delete" || ev.key === "Backspace") {
             ev.preventDefault();
             this.deleteWidget(this.selectedIndex);
+          } else if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === "c") {
+            ev.preventDefault();
+            this.copySelectedWidget();
           } else if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === "d") {
             ev.preventDefault();
             this.duplicateWidget(this.selectedIndex);
+          } else if (ev.altKey && ev.key === "ArrowUp") {
+            ev.preventDefault();
+            this.moveWidget(this.selectedIndex, -1);
+          } else if (ev.altKey && ev.key === "ArrowDown") {
+            ev.preventDefault();
+            this.moveWidget(this.selectedIndex, 1);
           } else if (ev.key === "Enter") {
             ev.preventDefault();
             this.openHandlerForWidget(w, defaultEventForType(w.type));
@@ -402,6 +432,98 @@
       this._changed();
     }
 
+    copySelectedWidget() {
+      if (this.inspectorMode !== "widget" || this.selectedIndex < 0) return;
+      const w = this.form.widgets[this.selectedIndex];
+      if (!w) return;
+      this.clipboardWidget = JSON.parse(JSON.stringify(w));
+      if (this.hooks.onStatus) this.hooks.onStatus("Copied widget '" + (w.id || w.type) + "' (Cmd+V to paste).");
+    }
+
+    pasteWidget() {
+      if (!this.clipboardWidget) return;
+      const clone = JSON.parse(JSON.stringify(this.clipboardWidget));
+      let n = 2;
+      const base = String(clone.id || "widget").replace(/_(?:copy|\d+)$/, "");
+      let nid = base + "_copy";
+      const used = new Set(this.form.widgets.map((w) => w.id));
+      while (used.has(nid)) { n++; nid = base + "_" + n; }
+      clone.id = nid;
+      const at = (this.selectedIndex >= 0 && this.selectedIndex < this.form.widgets.length)
+        ? (this.selectedIndex + 1) : this.form.widgets.length;
+      this.form.widgets.splice(at, 0, clone);
+      this.selectedIndex = at;
+      this.inspectorMode = "widget";
+      this._changed();
+    }
+
+    applyTemplate(tplKey) {
+      const mk = String(tplKey || "").toLowerCase();
+      if (mk === "login") {
+        this.form.title = "Sign In";
+        this.form.layout = "vertical";
+        this.form.width = 420;
+        this.form.height = 340;
+        this.form.widgets = [
+          { id: "lbl_hdr",  type: "label",    text: "Welcome Back", style: "heading", textAlign: "center", fontSize: 20 },
+          { id: "bdg_env",  type: "badge",    text: "Secure Session", variant: "success" },
+          { id: "ent_user", type: "entry",    label: "Username / Email", placeholder: "you@example.com", value: "" },
+          { id: "pwd_pass", type: "password", label: "Password", placeholder: "••••••••", value: "" },
+          { id: "chk_rem",  type: "checkbox", text: "Remember me on this Mac", checked: 1 },
+          { id: "btn_login",type: "button",   text: "Sign In", style: "primary", events: { onClick: "on_btn_login_onClick" } },
+          { id: "sb_msg",   type: "statusbar", text: "Ready to authenticate" }
+        ];
+      } else if (mk === "settings") {
+        this.form.title = "Application Preferences";
+        this.form.layout = "vertical";
+        this.form.width = 580;
+        this.form.height = 460;
+        this.form.widgets = [
+          { id: "lbl_prefs", type: "label", text: "Preferences", style: "heading" },
+          { id: "tabs_cfg",  type: "tabs",  tabs: ["General", "Appearance", "Advanced"], tabContents: ["General settings", "Theme & Fonts", "Advanced options"] },
+          { id: "sw_dark",   type: "switch", label: "Theme", text: "Enable Dark Mode", checked: 1, tabParent: "tabs_cfg", tabPage: 1 },
+          { id: "fnt_ui",    type: "fontpicker", label: "Editor Font", tabParent: "tabs_cfg", tabPage: 1 },
+          { id: "col_acc",   type: "colorpicker", label: "Accent Color", value: "#3b82f6", tabParent: "tabs_cfg", tabPage: 1 },
+          { id: "cmb_lang",  type: "combobox", label: "Runtime Target", options: ["macOS Arm64", "Linux x86_64", "Windows x64"], value: "macOS Arm64", tabParent: "tabs_cfg", tabPage: 0 },
+          { id: "exp_diag",  type: "expander", text: "Diagnostics & Telemetry", content: "Detailed compiler trace options", expanded: 0, tabParent: "tabs_cfg", tabPage: 2 },
+          { id: "btn_save",  type: "button", text: "Save Preferences", style: "primary", events: { onClick: "on_btn_save_onClick" } }
+        ];
+      } else if (mk === "crud") {
+        this.form.title = "Records Manager";
+        this.form.layout = "vertical";
+        this.form.width = 680;
+        this.form.height = 500;
+        this.form.widgets = [
+          { id: "tb_crud",   type: "toolbar", items: ["New", "Save", "Delete", "Export"], events: { onClick: "on_tb_crud_onClick" } },
+          { id: "srch_rec",  type: "search",  label: "Filter Records", placeholder: "Search name or role..." },
+          { id: "tbl_recs",  type: "table",   label: "Records", columns: ["Name", "Role", "Status"], rows: [["Alice", "Engineer", "Active"], ["Bob", "Designer", "Review"]], editable: 0 },
+          { id: "ent_rname", type: "entry",   label: "Selected Name", placeholder: "Edit name...", rowGroup: "edit" },
+          { id: "btn_apply", type: "button",  text: "Update Row", style: "primary", rowGroup: "edit", events: { onClick: "on_btn_apply_onClick" } },
+          { id: "sb_crud",   type: "statusbar", text: "2 records loaded" }
+        ];
+      } else if (mk === "dashboard") {
+        this.form.title = "Analytics Overview";
+        this.form.layout = "grid2";
+        this.form.width = 720;
+        this.form.height = 520;
+        this.form.widgets = [
+          { id: "lbl_dash",  type: "label",    text: "Operations Dashboard", style: "heading", colSpan: 2 },
+          { id: "bdg_live",  type: "badge",    text: "LIVE METRICS", variant: "success" },
+          { id: "cal_range", type: "calendar", label: "Reporting Date", value: "2026-12-12" },
+          { id: "prg_cpu",   type: "progress", value: 68 },
+          { id: "spn_sync",  type: "spinner",  text: "Streaming telemetry...", active: 1 },
+          { id: "spl_view",  type: "split",    leftTitle: "Nodes", leftContent: "3 active clusters", rightTitle: "Alerts", rightContent: "0 critical alerts", colSpan: 2 },
+          { id: "sb_dash",   type: "statusbar", text: "Updated just now", colSpan: 2 }
+        ];
+      } else {
+        return;
+      }
+      this.selectedIndex = this.form.widgets.length > 0 ? 0 : -1;
+      this.inspectorMode = "widget";
+      this._changed();
+      if (this.hooks.onStatus) this.hooks.onStatus("Applied '" + tplKey + "' starter form template.");
+    }
+
     _changed() {
       if (this.history && !this._restoringHistory) {
         this.history.record(this.toJSON(), 0, 0, "form");
@@ -472,8 +594,66 @@
       });
       const menuBtn = document.getElementById("des-menus-btn");
       if (menuBtn) menuBtn.classList.toggle("active", this.inspectorMode === "menu");
+      const tabTb = document.getElementById("des-tab-toolbox");
+      const tabOut = document.getElementById("des-tab-outline");
+      const wrapTb = document.getElementById("des-toolbox-wrap");
+      const wrapOut = document.getElementById("des-outline-wrap");
+      if (tabTb) tabTb.classList.toggle("active", this.sideTab !== "outline");
+      if (tabOut) tabOut.classList.toggle("active", this.sideTab === "outline");
+      if (wrapTb) wrapTb.classList.toggle("hidden", this.sideTab === "outline");
+      if (wrapOut) wrapOut.classList.toggle("hidden", this.sideTab !== "outline");
+      this._renderOutline();
       this._renderCanvas();
       this._renderInspector();
+    }
+
+    _renderOutline() {
+      const host = document.getElementById("des-outline-tree");
+      if (!host) return;
+      const esc = global.StradaLang.escHtml;
+      host.innerHTML = "";
+      if (!this.form.widgets.length) {
+        host.innerHTML = '<div style="padding:10px;font-size:11px;color:var(--text-faint);">No widgets yet.</div>';
+        return;
+      }
+      const tabParents = new Set(this.form.widgets.filter((tw) => tw.type === "tabs").map((tw) => String(tw.id || "")));
+      const appendRow = (w, idx, isNested) => {
+        const row = document.createElement("div");
+        row.className = "des-outline-row" + (isNested ? " nested" : "") + (this.inspectorMode === "widget" && idx === this.selectedIndex ? " selected" : "");
+        const meta = document.createElement("span");
+        meta.className = "des-outline-meta";
+        const lbl = w.id || w.type;
+        meta.innerHTML = (isNested ? ("↳ [T" + ((parseInt(w.tabPage, 10) || 0) + 1) + "] ") : "") + esc(lbl);
+        const tp = document.createElement("span");
+        tp.className = "des-outline-type";
+        tp.textContent = w.type;
+        row.appendChild(meta);
+        row.appendChild(tp);
+        row.addEventListener("click", () => {
+          this.selectedIndex = idx;
+          this.inspectorMode = "widget";
+          this.openMenuDropdown = -1;
+          this.render();
+        });
+        row.addEventListener("dblclick", () => {
+          this.selectedIndex = idx;
+          this.inspectorMode = "widget";
+          this.openHandlerForWidget(w, defaultEventForType(w.type));
+        });
+        host.appendChild(row);
+      };
+
+      this.form.widgets.forEach((w, idx) => {
+        if (w.type !== "tabs" && w.tabParent && tabParents.has(String(w.tabParent))) return;
+        appendRow(w, idx, false);
+        if (w.type === "tabs") {
+          this.form.widgets.forEach((cw, ci) => {
+            if (cw.type !== "tabs" && String(cw.tabParent || "") === String(w.id || "")) {
+              appendRow(cw, ci, true);
+            }
+          });
+        }
+      });
     }
 
     _buildWidgetNode(w, idx) {

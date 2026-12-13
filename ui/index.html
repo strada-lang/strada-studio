@@ -82,6 +82,7 @@
           <span id="sidebar-title">Explorer</span>
           <div class="sidebar-actions">
             <button id="new-file-btn" class="icon-btn" title="New File">+📄</button>
+            <button id="new-item-btn" class="icon-btn" title="Add New Item... (Cmd+Shift+A)">+✨</button>
             <button id="new-form-side-btn" class="icon-btn" title="New Form">+◈</button>
             <button id="new-dir-btn" class="icon-btn" title="New Folder">+📁</button>
             <button id="collapse-tree-btn" class="icon-btn" title="Collapse All">⊟</button>
@@ -247,7 +248,9 @@
               <button id="nav-fwd-btn" class="icon-btn" title="Navigate Forward (Ctrl+Shift+-)">→</button>
             </div>
             <span id="editor-breadcrumbs" class="breadcrumbs"></span>
+            <select id="editor-sym-crumb" class="tb-select hidden" style="max-width:190px;padding:1px 6px;font-size:11px;" title="Jump to Symbol in File"></select>
             <span id="hint-banner" class="hint-banner">Strada Studio</span>
+            <button id="refactor-btn" class="icon-btn hidden" title="Refactor &amp; Code Actions (Cmd+Shift+R)">🔧</button>
             <button id="bm-toggle-btn" class="icon-btn" title="Toggle Bookmark (Cmd+F2)">⚑</button>
             <button id="quickfix-btn" class="icon-btn hidden" title="Quick Fixes (Cmd+.)" style="color:var(--amber);">💡</button>
             <button id="split-editor-btn" class="icon-btn" title="Toggle Split Editor Right (Cmd+\)">◫</button>
@@ -336,9 +339,18 @@
           <!-- Visual Form Designer Stage -->
           <div id="designer-stage" class="designer-stage hidden">
             <div class="toolbox">
-              <div class="pane-title">UI Widgets</div>
-              <input id="des-tb-search" type="text" placeholder="Filter widgets..." class="des-tb-search" />
-              <div id="des-toolbox-grid" class="toolbox-grid"></div>
+              <div class="des-side-tabs">
+                <button id="des-tab-toolbox" type="button" class="des-side-tab active">Toolbox</button>
+                <button id="des-tab-outline" type="button" class="des-side-tab">Outline</button>
+              </div>
+              <div id="des-toolbox-wrap" style="display:flex;flex-direction:column;min-height:0;flex:1;">
+                <input id="des-tb-search" type="text" placeholder="Filter widgets..." class="des-tb-search" />
+                <div id="des-toolbox-grid" class="toolbox-grid"></div>
+              </div>
+              <div id="des-outline-wrap" class="des-outline-wrap hidden">
+                <div style="font-size:10.5px;color:var(--text-faint);padding:2px 6px 6px 6px;">Click to select · Alt+↑/↓ reorder</div>
+                <div id="des-outline-tree" class="des-outline-tree"></div>
+              </div>
             </div>
 
             <div class="designer-center">
@@ -368,6 +380,13 @@
                     <button type="button" data-vp="tablet">Tablet</button>
                     <button type="button" data-vp="mobile">Mobile</button>
                   </div>
+                  <select id="des-tpl-sel" class="tb-select" title="Apply Starter Form Template">
+                    <option value="">+ Template...</option>
+                    <option value="login">Login Dialog</option>
+                    <option value="settings">Settings Panel</option>
+                    <option value="crud">CRUD Master-Detail</option>
+                    <option value="dashboard">Analytics Dashboard</option>
+                  </select>
                   <button id="des-menus-btn" class="tb-btn" type="button" title="Edit Application Menubar">☰ Menus</button>
                   <button id="des-view-code" class="tb-btn" type="button" title="Edit Form Events in Full Strada Code Editor (F7)">&lt;/&gt; View Code</button>
                   <button id="des-toggle-ui" class="tb-btn" type="button" title="Toggle Generated UI Preview Pane">UI Preview</button>
@@ -464,6 +483,11 @@
                   <div class="prop-row"><label>Main Entry File</label><input id="pm-main" type="text" placeholder="src/main.strada" /></div>
                   <div class="prop-row"><label>Launch Arguments (Run &amp; Debug)</label><input id="pm-launch-args" type="text" placeholder="--port 8080 --verbose" /></div>
                   <div class="prop-row"><label>Environment Variables (KEY=VAL ...)</label><input id="pm-launch-env" type="text" placeholder="STRADA_DEBUG=1 LOG_LEVEL=debug" /></div>
+                  <div class="prop-row"><label>Library Search Paths (-L, space-separated)</label><input id="pm-inc-dirs" type="text" placeholder="./lib /opt/strada/lib" /></div>
+                  <div class="prop-row"><label>C Header Include Paths (-I, space-separated)</label><input id="pm-c-inc" type="text" placeholder="./include /opt/homebrew/include" /></div>
+                  <div class="prop-row"><label>Extra Linker Flags (e.g. -lm -lsqlite3)</label><input id="pm-link-flags" type="text" placeholder="-lm -lsqlite3" /></div>
+                  <div class="prop-row"><label>Pre-Build Hook Command</label><input id="pm-pre-build" type="text" placeholder="echo Pre-building..." /></div>
+                  <div class="prop-row"><label>Post-Build Hook Command</label><input id="pm-post-build" type="text" placeholder="echo Build complete!" /></div>
                   <div class="prop-row"><label>App Icon Path (PNG)</label><input id="pm-icon-path" type="text" placeholder="assets/AppIcon.png" /></div>
                   <div class="prop-row"><label>Author</label><input id="pm-author" type="text" placeholder="Your Name" /></div>
                   <div class="prop-row"><label>Copyright</label><input id="pm-copy" type="text" placeholder="Copyright © 2026" /></div>
@@ -509,6 +533,15 @@
                   <button id="pm-gen-icon-btn" class="tb-btn primary" type="button">Generate &amp; Save Icon (PNG + .icns)</button>
                 </div>
                 <div id="pm-icon-status" style="font-size:11.5px;color:var(--teal);margin-top:6px;"></div>
+
+                <div class="prop-group" style="margin-top:12px;">
+                  <div style="display:flex;justify-content:space-between;align-items:center;">
+                    <span style="font-size:11px;font-weight:700;color:var(--teal);text-transform:uppercase;">Strada Packages &amp; References</span>
+                    <button id="pm-pkg-refresh" class="icon-btn" type="button" title="Refresh Packages">↻</button>
+                  </div>
+                  <input id="pm-pkg-filter" type="text" placeholder="Filter packages (e.g. DBI, JSON, libui, gtk4)..." style="padding:5px 8px;border-radius:5px;border:1px solid var(--border);background:var(--bg);font-size:11.5px;outline:none;" />
+                  <div id="pm-pkg-list" class="pkg-list"></div>
+                </div>
               </div>
             </div>
           </div>
@@ -525,6 +558,7 @@
               <button class="panel-tab" data-panel="refs">References <span id="refs-count" class="panel-count">0</span></button>
               <button class="panel-tab" data-panel="output">Build &amp; App Output</button>
               <button class="panel-tab" data-panel="profiler">Profiler</button>
+              <button class="panel-tab" data-panel="metrics">Metrics</button>
               <button class="panel-tab" data-panel="immediate">Immediate</button>
               <button class="panel-tab" data-panel="terminal">Terminal</button>
               <button class="panel-tab" data-panel="docs">Strada Docs</button>
@@ -541,6 +575,7 @@
             <div id="pane-refs" class="hidden"></div>
             <pre id="pane-output" class="log-pre hidden"><code id="panel-output-pre"></code></pre>
             <div id="pane-profiler" class="hidden"></div>
+            <div id="pane-metrics" class="hidden"></div>
             <div id="pane-immediate" class="term-wrap hidden">
               <pre id="imm-out" class="term-out"></pre>
               <div class="term-in-row">
@@ -714,6 +749,46 @@
       <div id="shortcuts-body" class="shortcuts-grid"></div>
     </div>
   </div>
+
+  <!-- Add New Item Modal (Cmd+Shift+A) -->
+  <div id="ni-modal" class="modal-bg hidden">
+    <div class="modal" style="width:460px;">
+      <h3>✨ Add New Item to Workspace</h3>
+      <div class="prop-row">
+        <label>Item Template</label>
+        <select id="ni-kind">
+          <option value="form">Visual Form (.sform.json + OOP Code-Behind)</option>
+          <option value="class">Strada OOP Class (package + has + bless)</option>
+          <option value="module">Library Package Module (package Name;)</option>
+          <option value="test">TAP Unit Test Suite (t/test_*.strada)</option>
+          <option value="ffi">Inline C FFI Module (__C__ block)</option>
+          <option value="cli">Runnable CLI Script (func main)</option>
+        </select>
+      </div>
+      <div class="prop-row">
+        <label>Item Name (identifier)</label>
+        <input id="ni-name" type="text" value="CustomerDialog" placeholder="e.g. UserProfile, SettingsForm, MathOps" />
+      </div>
+      <div id="ni-eng-row" class="prop-row">
+        <label>Form UI Engine</label>
+        <select id="ni-engine">
+          <option value="libui">libui-ng (Native Desktop)</option>
+          <option value="gtk4">GTK 4</option>
+          <option value="stradagui">StradaGUI Portable (libui)</option>
+          <option value="stradagui-gtk4">StradaGUI Portable (GTK 4)</option>
+          <option value="webview">WebView (HTML/CSS/JS)</option>
+          <option value="mobile">Mobile (iOS &amp; Android)</option>
+        </select>
+      </div>
+      <div class="modal-actions">
+        <button id="ni-cancel" class="tb-btn" type="button">Cancel</button>
+        <button id="ni-create" class="tb-btn primary" type="button">Add Item</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Refactor & Code Actions Popover -->
+  <div id="refactor-menu" class="tab-ctx-menu hidden"></div>
 
   <!-- Tab Context Menu -->
   <div id="tab-ctx-menu" class="tab-ctx-menu hidden"></div>

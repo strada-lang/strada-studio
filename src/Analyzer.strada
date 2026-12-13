@@ -663,3 +663,197 @@ func call_hierarchy(str $root, str $symbol) scalar {
         "outgoing" => \@outgoing
     };
 }
+
+func _line_branch_score(str $line) int {
+    my str $t = trim($line);
+    if (length($t) == 0 || substr($t, 0, 1) eq "#") { return 0; }
+    my int $b = 0;
+    my str $s = $t;
+    while ($s =~ /\b(?:if|elsif|while|for|foreach|catch)\b(.*)$/) { $b = $b + 1; $s = $1; }
+    $s = $t;
+    while ($s =~ /(?:\&\&|\|\||\?)(.*)$/) { $b = $b + 1; $s = $1; }
+    return $b;
+}
+
+func code_metrics(str $root) scalar {
+    if (length($root) == 0 || core::is_dir($root) != 1) {
+        return { "ok" => 0, "error" => "Workspace directory not found" };
+    }
+    my scalar $real = core::realpath($root);
+    my str $clean_root = (defined($real) && length("" . $real) > 0) ? ("" . $real) : $root;
+    my int $rlen = length($clean_root);
+    my array @files = ();
+    Analyzer::_scan_strada_files($clean_root, $clean_root, \@files, 0);
+
+    my int $tot_lines = 0;
+    my int $tot_code = 0;
+    my int $tot_comm = 0;
+    my int $tot_funcs = 0;
+    my int $tot_classes = 0;
+    my int $max_cx = 0;
+    my int $sum_cx = 0;
+    my array @file_rows = ();
+    my array @hotspots = ();
+
+    for (my int $i = 0; $i < size(@files); $i = $i + 1) {
+        my str $fp = $files[$i];
+        my scalar $raw = core::slurp($fp);
+        if (!defined($raw)) { next; }
+        my str $rel = ($rlen > 0 && index($fp, $clean_root . "/") == 0)
+            ? substr($fp, $rlen + 1, length($fp) - $rlen - 1) : $fp;
+        my array @lines = split("\n", "" . $raw);
+        my int $fln = size(@lines);
+        my int $fcode = 0;
+        my int $fcomm = 0;
+        my int $ffns = 0;
+        my int $fcls = 0;
+        my int $fmax_cx = 1;
+        my int $in_fn = 0;
+        my int $depth = 0;
+        my str $fn_name = "";
+        my int $fn_line = 1;
+        my int $fn_cx = 1;
+
+        for (my int $li = 0; $li < $fln; $li = $li + 1) {
+            my str $t = trim($lines[$li]);
+            if (length($t) == 0) { next; }
+            if (substr($t, 0, 1) eq "#") { $fcomm = $fcomm + 1; next; }
+            $fcode = $fcode + 1;
+            if ($t =~ /^package\s+[A-Za-z_][A-Za-z0-9_:]*\s*;/) { $fcls = $fcls + 1; }
+            if ($t =~ /^(?:(?:async|extern|private)\s+)?(?:func|fn)\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(/) {
+                if ($in_fn == 1) {
+                    $sum_cx = $sum_cx + $fn_cx;
+                    if ($fn_cx > $fmax_cx) { $fmax_cx = $fn_cx; }
+                    if ($fn_cx >= 5) {
+                        push(@hotspots, { "func" => $fn_name, "file" => $fp, "rel" => $rel, "line" => $fn_line, "complexity" => $fn_cx });
+                    }
+                }
+                $ffns = $ffns + 1;
+                $in_fn = 1;
+                $fn_name = $1;
+                $fn_line = $li + 1;
+                $fn_cx = 1;
+                $depth = 0;
+            }
+            if ($in_fn == 1) {
+                $fn_cx = $fn_cx + Analyzer::_line_branch_score($t);
+                $depth = $depth + Analyzer::_count_braces_delta($lines[$li]);
+                if ($depth <= 0 && index($lines[$li], "}") >= 0) {
+                    $sum_cx = $sum_cx + $fn_cx;
+                    if ($fn_cx > $fmax_cx) { $fmax_cx = $fn_cx; }
+                    if ($fn_cx >= 5) {
+                        push(@hotspots, { "func" => $fn_name, "file" => $fp, "rel" => $rel, "line" => $fn_line, "complexity" => $fn_cx });
+                    }
+                    $in_fn = 0;
+                }
+            }
+        }
+        if ($in_fn == 1) {
+            $sum_cx = $sum_cx + $fn_cx;
+            if ($fn_cx > $fmax_cx) { $fmax_cx = $fn_cx; }
+            if ($fn_cx >= 5) {
+                push(@hotspots, { "func" => $fn_name, "file" => $fp, "rel" => $rel, "line" => $fn_line, "complexity" => $fn_cx });
+            }
+        }
+        $tot_lines = $tot_lines + $fln;
+        $tot_code = $tot_code + $fcode;
+        $tot_comm = $tot_comm + $fcomm;
+        $tot_funcs = $tot_funcs + $ffns;
+        $tot_classes = $tot_classes + $fcls;
+        if ($fmax_cx > $max_cx) { $max_cx = $fmax_cx; }
+        push(@file_rows, {
+            "path"           => $fp,
+            "rel"            => $rel,
+            "lines"          => $fln,
+            "code_lines"     => $fcode,
+            "comment_lines"  => $fcomm,
+            "functions"      => $ffns,
+            "classes"        => $fcls,
+            "max_complexity" => $fmax_cx
+        });
+    }
+
+    # Sort hotspots descending by complexity (simple selection/insertion sort)
+    my int $hn = size(@hotspots);
+    for (my int $a = 0; $a < $hn; $a = $a + 1) {
+        my int $best = $a;
+        for (my int $b = $a + 1; $b < $hn; $b = $b + 1) {
+            if (int($hotspots[$b]->{"complexity"}) > int($hotspots[$best]->{"complexity"})) {
+                $best = $b;
+            }
+        }
+        if ($best != $a) {
+            my scalar $tmp = $hotspots[$a];
+            $hotspots[$a] = $hotspots[$best];
+            $hotspots[$best] = $tmp;
+        }
+    }
+    if (size(@hotspots) > 30) {
+        my array @top_h = ();
+        for (my int $k = 0; $k < 30; $k = $k + 1) { push(@top_h, $hotspots[$k]); }
+        @hotspots = @top_h;
+    }
+    my num $avg_cx = $tot_funcs > 0 ? ((0.0 + $sum_cx) / (0.0 + $tot_funcs)) : 0.0;
+    return {
+        "ok"       => 1,
+        "totals"   => {
+            "files"          => size(@file_rows),
+            "lines"          => $tot_lines,
+            "code_lines"     => $tot_code,
+            "comment_lines"  => $tot_comm,
+            "functions"      => $tot_funcs,
+            "classes"        => $tot_classes,
+            "avg_complexity" => sprintf("%.1f", $avg_cx),
+            "max_complexity" => $max_cx
+        },
+        "files"    => \@file_rows,
+        "hotspots" => \@hotspots
+    };
+}
+
+func list_packages(str $strada_ui_dir) scalar {
+    my array @pkgs = ();
+    my hash %seen = ();
+    if (length($strada_ui_dir) > 0) {
+        push(@pkgs, { "name" => "libui",        "category" => "UI Toolkit", "dir" => $strada_ui_dir . "/libui",                    "use_stmt" => "use libui;",        "desc" => "Cross-platform native Cocoa / GTK3 / Win32 GUI" });
+        push(@pkgs, { "name" => "gtk4",         "category" => "UI Toolkit", "dir" => $strada_ui_dir . "/gtk4",                     "use_stmt" => "use gtk4;",         "desc" => "Modern GTK 4 UI toolkit with CSS & Cairo" });
+        push(@pkgs, { "name" => "StradaGUI",    "category" => "UI Toolkit", "dir" => $strada_ui_dir . "/stradagui/backends/libui", "use_stmt" => "use StradaGUI;",    "desc" => "Backend-agnostic UI wrapper (libui or gtk4)" });
+        push(@pkgs, { "name" => "WebView",      "category" => "UI Toolkit", "dir" => $strada_ui_dir . "/webview",                  "use_stmt" => "use WebView;",      "desc" => "Native WebKit / WebView2 HTML/JS desktop window" });
+        push(@pkgs, { "name" => "MobileBridge", "category" => "Mobile",     "dir" => $strada_ui_dir . "/mobile/strada",            "use_stmt" => "use MobileBridge;", "desc" => "iOS & Android JSON-RPC native WebView bridge" });
+        $seen{"libui"} = 1; $seen{"gtk4"} = 1; $seen{"StradaGUI"} = 1; $seen{"WebView"} = 1; $seen{"MobileBridge"} = 1;
+    }
+
+    my str $lib_dir = "";
+    if (length($strada_ui_dir) > 0) {
+        my str $cand = "" . (core::dirname($strada_ui_dir) // "") . "/strada-lang/lib";
+        if (core::is_dir($cand) == 1) { $lib_dir = $cand; }
+    }
+    if (length($lib_dir) == 0 && core::is_dir("/Users/mflickin/build/strada-lang/lib") == 1) {
+        $lib_dir = "/Users/mflickin/build/strada-lang/lib";
+    }
+    if (length($lib_dir) == 0 && core::is_dir("/usr/local/lib/strada") == 1) {
+        $lib_dir = "/usr/local/lib/strada";
+    }
+
+    if (length($lib_dir) > 0 && core::is_dir($lib_dir) == 1) {
+        my scalar $raw = core::readdir($lib_dir);
+        if (defined($raw)) {
+            my array @entries = sort($raw);
+            for (my int $i = 0; $i < size(@entries); $i = $i + 1) {
+                my str $en = $entries[$i];
+                if (Workspace::path_ext($en) ne "strada") { next; }
+                my str $mname = substr($en, 0, length($en) - 7);
+                if (exists(\%seen, $mname)) { next; }
+                $seen{$mname} = 1;
+                push(@pkgs, {
+                    "name"     => $mname,
+                    "category" => "Standard Library",
+                    "dir"      => $lib_dir,
+                    "use_stmt" => "use " . $mname . ";",
+                    "desc"     => "Strada stdlib module (" . $en . ")"
+                });
+            }
+        }
+    }
+    return { "ok" => 1, "lib_dir" => $lib_dir, "packages" => \@pkgs };
+}

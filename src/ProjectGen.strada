@@ -181,3 +181,137 @@ func create_project(str $parent_dir, str $raw_name, str $template, str $strada_u
         "project_file"  => $proj_dir . "/strada-project.json"
     };
 }
+
+func create_item(str $workspace, str $kind, str $raw_name, str $engine, str $strada_ui_dir) scalar {
+    if (length($workspace) == 0 || core::is_dir($workspace) != 1) {
+        return { "ok" => 0, "error" => "Workspace directory not found" };
+    }
+    my str $k = lc(trim($kind));
+    my str $name = FormCodeGen::sanitize_ident(trim($raw_name), "NewItem");
+    my str $eng = length(trim($engine)) > 0 ? trim($engine) : "libui";
+    my str $base_dir = $workspace;
+    if ($k ne "test" && $k ne "form" && core::is_dir($workspace . "/src") == 1) {
+        $base_dir = $workspace . "/src";
+    }
+
+    if ($k eq "form") {
+        my str $fjson = $workspace . "/" . $name . ".sform.json";
+        if (core::is_file($fjson) == 1) {
+            return { "ok" => 0, "error" => "Form already exists: " . $fjson };
+        }
+        my str $hpkg = $name . "Handlers";
+        my scalar $form = {
+            "name"    => $name,
+            "title"   => $name,
+            "engine"  => $eng,
+            "layout"  => "vertical",
+            "width"   => 520,
+            "height"  => 420,
+            "padding" => 14,
+            "menubar" => [
+                { "title" => "File", "items" => [
+                    { "label" => "New",  "type" => "item", "action" => "file.new", "shortcut" => "Cmd+N", "onClick" => "on_menu_file_new" },
+                    { "type"  => "separator" },
+                    { "label" => "Quit", "type" => "quit", "action" => "std:quit", "shortcut" => "Cmd+Q" }
+                ] }
+            ],
+            "widgets" => [
+                { "id" => "lbl_title", "type" => "label", "text" => $name, "style" => "heading" },
+                { "id" => "ent_name",  "type" => "entry", "label" => "Input", "placeholder" => "Enter text...", "value" => "" },
+                { "id" => "btn_go",    "type" => "button", "text" => "Submit", "style" => "primary", "onClick" => "on_btn_go_onClick", "events" => { "onClick" => "on_btn_go_onClick" } }
+            ]
+        };
+        core::spew($fjson, JSON::encode($form));
+        my str $hcode = FormHandlers::default_content($hpkg) . "\n" .
+            "func on_btn_go_onClick(scalar \$ctx) void {\n" .
+            "    my str \$val = \$ctx->get_text(\"ent_name\");\n" .
+            "    if (length(\$val) == 0) { \$val = \"Strada\"; }\n" .
+            "    \$ctx->set_text(\"lbl_title\", \"Hello, \" . \$val . \"!\");\n" .
+            "    \$ctx->alert(\"" . FormCodeGen::esc_str($name) . "\", \"Submitted: \" . \$val);\n" .
+            "}\n\n" .
+            "func on_menu_file_new(scalar \$ctx) void {\n" .
+            "    \$ctx->set_text(\"ent_name\", \"\");\n" .
+            "    \$ctx->set_text(\"lbl_title\", \"" . FormCodeGen::esc_str($name) . "\");\n" .
+            "}\n";
+        my scalar $syn = FormHandlers::sync_form_files($fjson, $form, $hcode, $strada_ui_dir);
+        return {
+            "ok"        => 1,
+            "kind"      => "form",
+            "path"      => $fjson,
+            "open_path" => $fjson,
+            "code_path" => "" . ($syn->{"ui_path"} // ""),
+            "handlers"  => "" . ($syn->{"handlers_path"} // "")
+        };
+    } elsif ($k eq "class") {
+        my str $p = $base_dir . "/" . $name . ".strada";
+        if (core::is_file($p) == 1) { return { "ok" => 0, "error" => "File already exists: " . $p }; }
+        my str $src = "package " . $name . ";\nversion \"1.0.0\";\n\n" .
+            "has rw str \$name = \"" . $name . "\";\n\n" .
+            "func new(str \$name) scalar {\n" .
+            "    return bless({ \"name\" => \$name }, \"" . $name . "\");\n" .
+            "}\n\n" .
+            "func describe(scalar \$self) str {\n" .
+            "    return \"" . $name . "(\" . (\$self->{\"name\"} // \"\") . \")\";\n" .
+            "}\n";
+        core::spew($p, $src);
+        return { "ok" => 1, "kind" => "class", "path" => $p, "open_path" => $p };
+    } elsif ($k eq "module") {
+        my str $p = $base_dir . "/" . $name . ".strada";
+        if (core::is_file($p) == 1) { return { "ok" => 0, "error" => "File already exists: " . $p }; }
+        my str $src = "package " . $name . ";\nversion \"1.0.0\";\n\n" .
+            "func greet(str \$who) str {\n" .
+            "    return \"Hello from " . $name . ", \" . \$who . \"!\";\n" .
+            "}\n";
+        core::spew($p, $src);
+        return { "ok" => 1, "kind" => "module", "path" => $p, "open_path" => $p };
+    } elsif ($k eq "test") {
+        my str $tdir = $workspace . "/t";
+        if (core::is_dir($tdir) != 1) { core::mkdir($tdir, 493); }
+        my str $fn = lc($name);
+        if (index($fn, "test_") != 0) { $fn = "test_" . $fn; }
+        my str $p = $tdir . "/" . $fn . ".strada";
+        if (core::is_file($p) == 1) { return { "ok" => 0, "error" => "Test already exists: " . $p }; }
+        my str $src = "# TAP Unit Tests for " . $name . "\n" .
+            "our int \$g_tests = 0;\n" .
+            "our int \$g_fails = 0;\n\n" .
+            "func ok(int \$cond, str \$msg) void {\n" .
+            "    \$g_tests = \$g_tests + 1;\n" .
+            "    if (\$cond != 0) { say(\"ok \" . \$g_tests . \" - \" . \$msg); }\n" .
+            "    else { \$g_fails = \$g_fails + 1; say(\"not ok \" . \$g_tests . \" - \" . \$msg); }\n" .
+            "}\n\n" .
+            "func main() int {\n" .
+            "    ok(1 == 1, \"" . $name . " sanity check\");\n" .
+            "    say(\"1..\" . \$g_tests);\n" .
+            "    return \$g_fails > 0 ? 1 : 0;\n" .
+            "}\n";
+        core::spew($p, $src);
+        return { "ok" => 1, "kind" => "test", "path" => $p, "open_path" => $p };
+    } elsif ($k eq "ffi") {
+        my str $p = $base_dir . "/" . $name . ".strada";
+        if (core::is_file($p) == 1) { return { "ok" => 0, "error" => "File already exists: " . $p }; }
+        my str $src = "package " . $name . ";\nversion \"1.0.0\";\n\n" .
+            "__C__ {\n#include <stdint.h>\n}\n\n" .
+            "func add_fast(int \$a, int \$b) int {\n" .
+            "    my int \$out = 0;\n" .
+            "    __C__ {\n" .
+            "        int64_t x = strada_to_int(a);\n" .
+            "        int64_t y = strada_to_int(b);\n" .
+            "        strada_decref(out);\n" .
+            "        out = strada_new_int(x + y);\n" .
+            "    }\n" .
+            "    return \$out;\n" .
+            "}\n";
+        core::spew($p, $src);
+        return { "ok" => 1, "kind" => "ffi", "path" => $p, "open_path" => $p };
+    } elsif ($k eq "cli") {
+        my str $p = $base_dir . "/" . $name . ".strada";
+        if (core::is_file($p) == 1) { return { "ok" => 0, "error" => "File already exists: " . $p }; }
+        my str $src = "func main(int \$argc, array \@argv) int {\n" .
+            "    say(\"" . $name . " CLI running (args: \" . \$argc . \")\");\n" .
+            "    return 0;\n" .
+            "}\n";
+        core::spew($p, $src);
+        return { "ok" => 1, "kind" => "cli", "path" => $p, "open_path" => $p };
+    }
+    return { "ok" => 0, "error" => "Unknown item kind: " . $kind };
+}

@@ -756,6 +756,70 @@ func main(int $argc, array @argv) int {
         ok($xhi->{"found"} == 1, "Analyzer::hover_info finds " . $xsy);
     }
 
+    /* 17. Visual Studio Parity Pass III (Add New Item, Build Flags/Hooks, Code Metrics, Packages, Session) */
+    my str $vs3_dir = $tmp_ws . "/vs3_ws";
+    Workspace::create_dir($vs3_dir);
+    my array @ikinds = ("form", "class", "module", "test", "ffi", "cli");
+    my array @inames = ("LoginDlg", "UserAccount", "StrUtils", "SampleSuite", "FastMath", "RunnerCli");
+    for (my int $ki = 0; $ki < size(@ikinds); $ki = $ki + 1) {
+        my str $ik = $ikinds[$ki];
+        my str $inm = $inames[$ki];
+        my scalar $ir = ProjectGen::create_item($vs3_dir, $ik, $inm, "libui", $ui_dir);
+        ok($ir->{"ok"} == 1 && core::is_file($ir->{"open_path"}) == 1, "ProjectGen::create_item creates " . $ik . " item");
+        my str $chk_f = $ik eq "form" ? ("" . $ir->{"code_path"}) : ("" . $ir->{"open_path"});
+        my str $chk_src = "" . (core::slurp($chk_f) // "");
+        my scalar $ichk = Compiler::check_code($chk_f, $chk_src, $ui_dir);
+        if ($ichk->{"ok"} != 1) {
+            say("# create_item check failure (" . $ik . "): " . $ichk->{"raw"});
+        }
+        ok($ichk->{"ok"} == 1, "ProjectGen::create_item " . $ik . " passes strada --check");
+    }
+    my scalar $dup_item = ProjectGen::create_item($vs3_dir, "class", "UserAccount", "libui", $ui_dir);
+    ok($dup_item->{"ok"} == 0, "ProjectGen::create_item refuses overwriting existing file");
+
+    # Build flags, include dirs, & pre/post build hooks in ProjectMeta + Compiler::prepare_build_cfg
+    my scalar $pm3 = ProjectMeta::defaults($vs3_dir);
+    $pm3->{"include_dirs"} = "/tmp/mylib";
+    $pm3->{"c_includes"} = "/tmp/myinc";
+    $pm3->{"link_flags"} = "-lm";
+    $pm3->{"pre_build"} = "echo PRE_OK";
+    $pm3->{"post_build"} = "echo POST_OK";
+    ProjectMeta::save($vs3_dir, $pm3);
+    my str $vs3_cli = $vs3_dir . "/RunnerCli.strada";
+    my scalar $bcfg3 = Compiler::prepare_build_cfg($vs3_cli, "cli", $ui_dir, "release");
+    my str $bcmd3 = "" . $bcfg3->{"cmd"};
+    ok($bcfg3->{"ok"} == 1 && index($bcmd3, "-L '/tmp/mylib'") >= 0 && index($bcmd3, "-I'/tmp/myinc'") >= 0 && index($bcmd3, "-lm") >= 0 && index($bcmd3, "echo PRE_OK") >= 0 && index($bcmd3, "echo POST_OK") >= 0,
+       "Compiler::prepare_build_cfg injects -L, -I, link_flags, pre_build, & post_build");
+
+    # Code Metrics & Cyclomatic Complexity Hotspots
+    Workspace::write_file($vs3_dir . "/ComplexMod.strada",
+        "package ComplexMod;\nfunc tricky(int \$a, int \$b) int {\n" .
+        "    if (\$a > 0 && \$b > 0) {\n" .
+        "        if (\$a == 1) { return 1; }\n" .
+        "        elsif (\$a == 2 || \$b == 3) { return 2; }\n" .
+        "        for (my int \$i = 0; \$i < \$a; \$i = \$i + 1) {\n" .
+        "            if (\$i % 2 == 0) { say(\$i); }\n" .
+        "        }\n    }\n    return 0;\n}\n");
+    my scalar $cmet = Analyzer::code_metrics($vs3_dir);
+    ok($cmet->{"ok"} == 1 && int($cmet->{"totals"}->{"files"}) >= 6 && int($cmet->{"totals"}->{"functions"}) >= 6 && int($cmet->{"totals"}->{"max_complexity"}) >= 5 && size($cmet->{"hotspots"}) >= 1,
+       "Analyzer::code_metrics computes LOC, functions, & complexity hotspots");
+
+    # Package & Library Reference Browser
+    my scalar $pkres = Analyzer::list_packages($ui_dir);
+    my int $found_gui_pkg = 0;
+    my scalar $plist = $pkres->{"packages"};
+    for (my int $pi3 = 0; $pi3 < size($plist); $pi3 = $pi3 + 1) {
+        if ("" . $plist->[$pi3]->{"name"} eq "StradaGUI") { $found_gui_pkg = 1; last; }
+    }
+    ok($pkres->{"ok"} == 1 && size($plist) >= 5 && $found_gui_pkg == 1, "Analyzer::list_packages discovers UI toolkits & Strada modules");
+
+    # Persistent Workspace Session round-trip
+    my str $sess_file = $vs3_dir . "/sess/test_ws.json";
+    my scalar $ssave = Settings::save_session_to($sess_file, { "activePath" => $vs3_cli, "cursorLine" => 3, "tabs" => [$vs3_cli] });
+    my scalar $sload = Settings::load_session_from($sess_file);
+    ok($ssave->{"ok"} == 1 && $sload->{"ok"} == 1 && $sload->{"found"} == 1 && "" . $sload->{"session"}->{"activePath"} eq $vs3_cli && int($sload->{"session"}->{"cursorLine"}) == 3,
+       "Settings::save_session_to & load_session_from round-trip workspace session");
+
     core::system("rm -rf " . Compiler::shell_quote($tmp_ws));
     say("1.." . $g_tests);
     if ($g_fails > 0) {
