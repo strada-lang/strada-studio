@@ -47,6 +47,24 @@ func default_content(str $pkg) str {
         "#   \$ctx->mouse_x() / \$ctx->mouse_y() / \$ctx->close()\n" .
         "#   \$ctx->set_fullscreen(1/0)              Toggle native fullscreen window\n" .
         "#   \$ctx->set_url(\"id\", \"https://...\") / \$ctx->set_html(\"id\", \$h) / \$ctx->eval_js(\"id\", \$js)\n" .
+        "#   \$ctx->set_title(\"New Title\") / \$ctx->get_title() / \$ctx->msgbox(\"Title\", \"Msg\")\n" .
+        "#   \$ctx->cancel_close()                 Call in Form onClosing to cancel window close\n" .
+        "#   \$ctx->start_timer(\"tmr_id\") / \$ctx->stop_timer(\"tmr_id\")\n" .
+        "#   \$ctx->open_form(\"SecondForm\")        Launch another compiled form in the project\n" .
+        "#   \$ctx->open_form_with(\"Form2\", \%args) Launch another form with JSON argument hash\n" .
+        "#   \$ctx->open_form_modal(\"Dlg\", \%args) Block until modal form closes & read close_with_result()\n" .
+        "#   \$ctx->close_with_result(\%res)       Return modal result hash/value & close dialog\n" .
+        "#   \$ctx->form_args() / \$ctx->form_arg(\"k\") Read startup args passed from open_form_with()\n" .
+        "#   \$ctx->focus(\"widget_id\")               Move keyboard focus to widget\n" .
+        "#   \$ctx->get_selected_index(\"id\") / \$ctx->set_selected_index(\"id\", \$i) Dropdown/listbox/radio selection\n" .
+        "#   \$ctx->add_item(\"id\", \$txt) / \$ctx->clear_items(\"id\") Modify dropdown/listbox/combobox items\n" .
+        "#   \$ctx->get_selected_row(\"tbl\") / \$ctx->get_cell(\"tbl\", \$r, \$c) / \$ctx->set_cell(\"tbl\", \$r, \$c, \$v)\n" .
+        "#   \$ctx->delete_row(\"tbl\", \$r) / \$ctx->row_count(\"tbl\") Table row access\n" .
+        "#   \$ctx->get_tab(\"tabs_id\") / \$ctx->set_tab(\"tabs_id\", \$idx) Active tab page\n" .
+        "#   \$ctx->get_selected_node(\"tv\") / \$ctx->add_tree_node(\"tv\", \$id, \$lbl, \$dep) / \$ctx->clear_tree(\"tv\")\n" .
+        "#   \$ctx->db_query(\$db, \$sql) / \$ctx->db_exec(\$db, \$sql) / \$ctx->db_bind_table(...) / \$ctx->db_bind_list(...)\n" .
+        "#   \$ctx->set_image(\"img_id\", \$path) / \$ctx->set_text_style(\"id\", { \"fontSize\" => 18, \"bold\" => 1 })\n" .
+        "#   \$ctx->key()                            Key name inside Form onKeyDown handler\n" .
         "#   \$ctx->show_context_menu(\$items, \$cb) Show native popup right-click menu\n" .
         "#   \$ctx->state_get(\"k\") / \$ctx->state_set(\"k\", \$v)\n" .
         "#   \$ctx->widget() / \$ctx->event() / \$ctx->handle(\"widget_id\")\n\n" .
@@ -292,8 +310,18 @@ func _find_func_line(str $content, str $fn_name) int {
 }
 
 func _handler_stub(str $clean_fn, str $wid, str $ev) str {
+    my str $hint = "Handle " . $ev . " for " . $wid . " (type \$ctx-> for autocomplete)";
+    if ($wid eq "form" && $ev eq "onLoad") {
+        $hint = "Runs when the form opens — initialize controls, state, or timers via \$ctx->...";
+    } elsif ($wid eq "form" && $ev eq "onClosing") {
+        $hint = "Runs before the form closes — call \$ctx->cancel_close() to prevent closing";
+    } elsif ($wid eq "form" && $ev eq "onKeyDown") {
+        $hint = "Runs on form key press — read key name via my str \$k = \$ctx->key();";
+    } elsif ($ev eq "onTick") {
+        $hint = "Runs every timer interval — call \$ctx->stop_timer(\"" . FormCodeGen::esc_str($wid) . "\") to pause";
+    }
     return "\nfunc " . $clean_fn . "(scalar \$ctx) void {\n" .
-        "    # Handle " . $ev . " for " . $wid . " (type \$ctx-> for autocomplete)\n" .
+        "    # " . $hint . "\n" .
         "    say(\"" . FormCodeGen::esc_str($wid . " " . $ev) . "\");\n" .
         "    if (exists(\$ctx, \"message\")) {\n" .
         "        \$ctx->{\"message\"} = \"" . FormCodeGen::esc_str($wid . " [" . $ev . "]") . "\";\n" .
@@ -385,5 +413,124 @@ func sync_form_files(str $form_path, scalar $form, str $handlers_content, str $s
         "handlers_content" => "" . $ens->{"content"},
         "handlers_added"   => int($ens->{"added"}),
         "code"             => $ui_code
+    };
+}
+
+func rename_widget_id(str $form_path, scalar $form, str $old_id, str $new_id_in, str $strada_ui_dir) scalar {
+    if (!defined($form) || ref($form) ne "HASH") {
+        return { "ok" => 0, "error" => "Invalid form object" };
+    }
+    my str $old = trim($old_id);
+    my str $new_id = FormCodeGen::sanitize_ident(trim($new_id_in), "");
+    if (length($old) == 0 || length($new_id) == 0) {
+        return { "ok" => 0, "error" => "Invalid widget ID" };
+    }
+    if ($old eq $new_id) {
+        return { "ok" => 1, "changed" => 0, "old_id" => $old, "new_id" => $new_id, "refs_updated" => 0 };
+    }
+    my scalar $widgets = (exists($form, "widgets") && ref($form->{"widgets"}) eq "ARRAY") ? $form->{"widgets"} : [];
+    my int $target_idx = -1;
+    for (my int $i = 0; $i < size($widgets); $i = $i + 1) {
+        my scalar $w = $widgets->[$i];
+        if (!defined($w) || ref($w) ne "HASH") { next; }
+        my str $wid = "" . ($w->{"id"} // "");
+        if ($wid eq $old) {
+            $target_idx = $i;
+        } elsif ($wid eq $new_id) {
+            return { "ok" => 0, "error" => "A widget with ID '" . $new_id . "' already exists on this form." };
+        }
+    }
+    if ($target_idx < 0) {
+        return { "ok" => 0, "error" => "Widget '" . $old . "' not found on form." };
+    }
+
+    my int $refs_updated = 0;
+    my scalar $tw = $widgets->[$target_idx];
+    $tw->{"id"} = $new_id;
+    $refs_updated = $refs_updated + 1;
+
+    my array @fn_renames = ();
+    my str $old_s = FormCodeGen::sanitize_ident($old, "widget");
+    my str $new_s = FormCodeGen::sanitize_ident($new_id, "widget");
+    my str $old_pfx = "on_" . $old_s . "_";
+    my str $new_pfx = "on_" . $new_s . "_";
+    if (exists($tw, "onClick") && defined($tw->{"onClick"})) {
+        my str $h = trim("" . $tw->{"onClick"});
+        if (index($h, $old_pfx) == 0) {
+            my str $nh = $new_pfx . substr($h, length($old_pfx), length($h) - length($old_pfx));
+            $tw->{"onClick"} = $nh;
+            push(@fn_renames, { "old" => $h, "new" => $nh });
+        }
+    }
+    if (exists($tw, "events") && ref($tw->{"events"}) eq "HASH") {
+        my scalar $evs = $tw->{"events"};
+        my array @eks = keys(%{$evs});
+        for (my int $ei = 0; $ei < size(@eks); $ei = $ei + 1) {
+            my str $ek = $eks[$ei];
+            my str $h = trim("" . ($evs->{$ek} // ""));
+            if (index($h, $old_pfx) == 0) {
+                my str $nh = $new_pfx . substr($h, length($old_pfx), length($h) - length($old_pfx));
+                $evs->{$ek} = $nh;
+                push(@fn_renames, { "old" => $h, "new" => $nh });
+            }
+        }
+    }
+
+    for (my int $i = 0; $i < size($widgets); $i = $i + 1) {
+        my scalar $w = $widgets->[$i];
+        if (!defined($w) || ref($w) ne "HASH") { next; }
+        if (exists($w, "tabParent") && ("" . ($w->{"tabParent"} // "")) eq $old) {
+            $w->{"tabParent"} = $new_id;
+            $refs_updated = $refs_updated + 1;
+        }
+        if (exists($w, "containerParent") && ("" . ($w->{"containerParent"} // "")) eq $old) {
+            $w->{"containerParent"} = $new_id;
+            $refs_updated = $refs_updated + 1;
+        }
+    }
+    if (exists($form, "acceptButton") && ("" . ($form->{"acceptButton"} // "")) eq $old) {
+        $form->{"acceptButton"} = $new_id;
+        $refs_updated = $refs_updated + 1;
+    }
+    if (exists($form, "cancelButton") && ("" . ($form->{"cancelButton"} // "")) eq $old) {
+        $form->{"cancelButton"} = $new_id;
+        $refs_updated = $refs_updated + 1;
+    }
+
+    my str $hpath = FormHandlers::handlers_path($form_path, $form);
+    my str $hcontent = "";
+    if (core::is_file($hpath) == 1) {
+        $hcontent = "" . (core::slurp($hpath) // "");
+        for (my int $fi = 0; $fi < size(@fn_renames); $fi = $fi + 1) {
+            my str $ofn = $fn_renames[$fi]->{"old"};
+            my str $nfn = $fn_renames[$fi]->{"new"};
+            if (index($hcontent, "func " . $ofn . "(") >= 0) {
+                $hcontent = replace_all($hcontent, "func " . $ofn . "(", "func " . $nfn . "(");
+                $refs_updated = $refs_updated + 1;
+            }
+        }
+        my str $qold = "\"" . $old . "\"";
+        my str $qnew = "\"" . $new_id . "\"";
+        if (index($hcontent, $qold) >= 0) {
+            $hcontent = replace_all($hcontent, $qold, $qnew);
+            $refs_updated = $refs_updated + 1;
+        }
+        Workspace::write_file($hpath, $hcontent);
+    }
+
+    if (length($form_path) > 0) {
+        Workspace::write_file($form_path, JSON::encode($form) . "\n");
+    }
+    my scalar $sync = FormHandlers::sync_form_files($form_path, $form, $hcontent, $strada_ui_dir);
+    return {
+        "ok"               => ($sync->{"ok"} == 1 ? 1 : 0),
+        "changed"          => 1,
+        "old_id"           => $old,
+        "new_id"           => $new_id,
+        "refs_updated"     => $refs_updated,
+        "form"             => $form,
+        "ui_path"          => $sync->{"ui_path"},
+        "handlers_path"    => $sync->{"handlers_path"},
+        "handlers_content" => $sync->{"handlers_content"}
     };
 }

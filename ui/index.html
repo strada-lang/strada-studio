@@ -447,6 +447,7 @@
                     <option value="settings">Settings Panel</option>
                     <option value="crud">CRUD Master-Detail</option>
                     <option value="dashboard">Analytics Dashboard</option>
+                    <option value="timerclock">Live Clock &amp; Timer (VB Classic)</option>
                     <option value="ctxworkspace">Context-Menu Workspace</option>
                     <option value="dialog">Confirm &amp; Prompt Dialog</option>
                     <option value="wizard">Multi-Step Wizard</option>
@@ -454,6 +455,7 @@
                   </select>
                   <button id="des-menus-btn" class="tb-btn" type="button" title="Edit Application Menubar">☰ Menus</button>
                   <button id="des-ctxmenu-btn" class="tb-btn" type="button" title="Edit Right-Click Popup Context Menu">▤ Context Menu</button>
+                  <button id="des-taborder-btn" class="tb-btn" type="button" title="Toggle Visual Tab Order Numbering (click controls in sequence)">1·2·3 Tab Order</button>
                   <button id="des-view-code" class="tb-btn" type="button" title="Edit Form Events in Full Strada Code Editor (F7)">&lt;/&gt; View Code</button>
                   <button id="des-toggle-ui" class="tb-btn" type="button" title="Toggle Generated UI Preview Pane">UI Preview</button>
                   <button id="des-copy-btn" class="tb-btn" type="button">Copy UI</button>
@@ -483,7 +485,10 @@
             </div>
 
             <div class="inspector">
-              <div class="pane-title" style="padding:0 0 8px 0;">Inspector</div>
+              <div class="pane-title" style="padding:0 0 8px 0;display:flex;align-items:center;justify-content:space-between;gap:6px;">
+                <span>Properties &amp; Events</span>
+              </div>
+              <input id="des-prop-filter" type="text" class="des-tb-search" style="margin:0;" placeholder="Filter properties &amp; events..." />
               <div id="des-inspector-body"></div>
             </div>
             <div id="des-preview-ctx" class="des-preview-ctx hidden"></div>

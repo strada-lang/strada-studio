@@ -40,11 +40,14 @@
     { type: "spacer",      cat: "Containers", icon: "↕",  label: "Spacer",      defaults: { size: 24 } },
     { type: "tabs",        cat: "Containers", icon: "▤",  label: "Tabs",        defaults: { tabs: ["General", "Details", "Settings"], tabContents: ["General content", "Details overview", "Settings panel"], events: {} } },
     { type: "table",       cat: "Containers", icon: "⊞",  label: "Data Table",  defaults: { label: "Items", columns: ["Name", "Role", "Status"], rows: [["Alice", "Engineer", "Active"], ["Bob", "Designer", "Review"], ["Carol", "Lead", "Active"]], editable: 0, events: {} } },
-    { type: "grid",        cat: "Containers", icon: "▦",  label: "Grid Panel",  defaults: { label: "Grid", columns: 3, items: ["Cell 1", "Cell 2", "Cell 3", "Cell 4", "Cell 5", "Cell 6"], events: {} } }
+    { type: "grid",        cat: "Containers", icon: "▦",  label: "Grid Panel",  defaults: { label: "Grid", columns: 3, items: ["Cell 1", "Cell 2", "Cell 3", "Cell 4", "Cell 5", "Cell 6"], events: {} } },
+    { type: "treeview",    cat: "Containers", icon: "🌲", label: "Tree View",   defaults: { label: "Explorer", nodes: [{ id: "root", parent: "", label: "Workspace" }, { id: "src", parent: "root", label: "src" }, { id: "main", parent: "src", label: "main.strada" }], events: {} } },
+    { type: "timer",       cat: "Components", icon: "⏱", label: "Timer",       defaults: { interval: 1000, enabled: 1, events: {} } }
   ];
 
   const EVENT_SPECS = [
     { key: "onClick",       label: "Click / Activate" },
+    { key: "onTick",        label: "Timer Tick" },
     { key: "onHoverEnter",  label: "Hover Enter" },
     { key: "onHoverLeave",  label: "Hover Leave" },
     { key: "onChange",      label: "Value Changed" },
@@ -54,8 +57,16 @@
     { key: "onRightClick",  label: "Right Click" }
   ];
 
+  const FORM_EVENT_SPECS = [
+    { key: "onLoad",       label: "Form Load (Runs on startup)" },
+    { key: "onClosing",    label: "Form Closing (Call $ctx->cancel_close() to veto)" },
+    { key: "onKeyDown",    label: "Key Pressed (Read $ctx->key())" },
+    { key: "onRightClick", label: "Dialog Background Right-Click" }
+  ];
+
   function defaultEventForType(type) {
-    if (["entry", "password", "search", "textarea", "checkbox", "switch", "slider", "spinbox", "dropdown", "combobox", "listbox", "filepicker", "fontpicker", "datetime", "togglebutton", "radio", "tabs", "calendar", "timepicker", "colorpicker"].includes(type)) {
+    if (type === "timer") return "onTick";
+    if (["entry", "password", "search", "textarea", "checkbox", "switch", "slider", "spinbox", "dropdown", "combobox", "listbox", "treeview", "filepicker", "fontpicker", "datetime", "togglebutton", "radio", "tabs", "calendar", "timepicker", "colorpicker"].includes(type)) {
       return "onChange";
     }
     return "onClick";
@@ -150,6 +161,9 @@
       this._previewTabIdx = {};
       this.viewportMode = "desktop";
       this.sideTab = "toolbox";
+      this.tabOrderMode = false;
+      this._tabOrderNext = 0;
+      this._propFilter = "";
       this.clipboardWidget = null;
       this._restoringHistory = false;
       this.history = global.UndoHistory ? new global.UndoHistory(this.toJSON(), 0, 0) : null;
@@ -196,6 +210,26 @@
       if (undoBtn) undoBtn.addEventListener("click", () => this.undo());
       const redoBtn = document.getElementById("des-redo-btn");
       if (redoBtn) redoBtn.addEventListener("click", () => this.redo());
+      const tabOrderBtn = document.getElementById("des-taborder-btn");
+      if (tabOrderBtn) {
+        tabOrderBtn.addEventListener("click", () => {
+          this.tabOrderMode = !this.tabOrderMode;
+          this._tabOrderNext = 0;
+          this.render();
+          if (this.hooks.onStatus) {
+            this.hooks.onStatus(this.tabOrderMode
+              ? "Tab Order mode ON: click widgets sequentially (1, 2, 3...) to set focus/layout order."
+              : "Tab Order mode OFF.");
+          }
+        });
+      }
+      const propFilter = document.getElementById("des-prop-filter");
+      if (propFilter) {
+        propFilter.addEventListener("input", (e) => {
+          this._propFilter = (e.target.value || "").trim().toLowerCase();
+          this._applyPropFilter();
+        });
+      }
       document.querySelectorAll("#des-layout-seg button").forEach((b) => {
         b.addEventListener("click", () => {
           this.form.layout = b.dataset.layout || "vertical";
@@ -810,6 +844,20 @@
           { id: "btn_toggle", type: "button", text: "Enable Summary Field", rowGroup: "fi_acts", events: { onClick: "on_btn_toggle_onClick" } },
           { id: "sb_fi", type: "statusbar", text: "Select a file to inspect" }
         ];
+      } else if (mk === "timerclock") {
+        this.form.title = "Classic Timer & Stopwatch";
+        this.form.layout = "vertical";
+        this.form.width = 480;
+        this.form.height = 340;
+        this.form.events = { onLoad: "on_form_onLoad", onClosing: "on_form_onClosing" };
+        this.form.widgets = [
+          { id: "lbl_clock", type: "label", text: "Ticks: 0", style: "heading", textAlign: "center", fontSize: 28 },
+          { id: "btn_start", type: "button", text: "Start Timer", style: "primary", rowGroup: "tmr_btns", events: { onClick: "on_btn_start_onClick" } },
+          { id: "btn_stop",  type: "button", text: "Pause Timer", rowGroup: "tmr_btns", events: { onClick: "on_btn_stop_onClick" } },
+          { id: "btn_reset", type: "button", text: "Reset", style: "destructive", rowGroup: "tmr_btns", events: { onClick: "on_btn_reset_onClick" } },
+          { id: "sb_clock",  type: "statusbar", text: "Timer running every 1000ms" },
+          { id: "tmr_clock", type: "timer", interval: 1000, enabled: 1, events: { onTick: "on_tmr_clock_onTick" } }
+        ];
       } else {
         return;
       }
@@ -819,12 +867,12 @@
       if (this.hooks.onStatus) this.hooks.onStatus("Applied '" + tplKey + "' starter form template.");
     }
 
-    _changed() {
+    _changed(opts) {
       if (this.history && !this._restoringHistory) {
-        this.history.record(this.toJSON(), 0, 0, "form");
+        this.history.record(this.toJSON(), 0, 0, (opts && opts.keepInspector) ? "prop" : "form");
       }
       if (this.hooks.onDirty) this.hooks.onDirty();
-      this.render();
+      this.render(opts);
       this.refreshCodegen();
     }
 
@@ -878,7 +926,8 @@
       }
     }
 
-    render() {
+    render(opts) {
+      const keepInspector = !!(opts && opts.keepInspector);
       document.getElementById("des-engine").value = this.form.engine || "libui";
       const lay = this.form.layout || "vertical";
       document.querySelectorAll("#des-layout-seg button").forEach((b) => {
@@ -889,6 +938,8 @@
       });
       const menuBtn = document.getElementById("des-menus-btn");
       if (menuBtn) menuBtn.classList.toggle("active", this.inspectorMode === "menu");
+      const toBtn = document.getElementById("des-taborder-btn");
+      if (toBtn) toBtn.classList.toggle("active", !!this.tabOrderMode);
       const tabTb = document.getElementById("des-tab-toolbox");
       const tabOut = document.getElementById("des-tab-outline");
       const wrapTb = document.getElementById("des-toolbox-wrap");
@@ -899,7 +950,10 @@
       if (wrapOut) wrapOut.classList.toggle("hidden", this.sideTab !== "outline");
       this._renderOutline();
       this._renderCanvas();
-      this._renderInspector();
+      if (!keepInspector) {
+        this._renderInspector();
+        this._applyPropFilter();
+      }
       const bBar = document.getElementById("des-batch-bar");
       const mCnt = (this.selectedIndices && this.selectedIndices.size > 1) ? this.selectedIndices.size : 0;
       if (bBar) {
@@ -983,8 +1037,8 @@
       const isSel = this.inspectorMode === "widget" && (idx === this.selectedIndex || (this.selectedIndices && this.selectedIndices.has(idx)));
       const isDisabled = w.enabled === 0 || w.enabled === false;
       const isHidden = w.visible === 0 || w.visible === false;
-      node.className = "w-node" + (isSel ? " selected" : "") + (isDisabled ? " is-disabled" : "") + (isHidden ? " is-hidden" : "");
-      node.draggable = true;
+      node.className = "w-node" + (isSel ? " selected" : "") + (isDisabled ? " is-disabled" : "") + (isHidden ? " is-hidden" : "") + (this.tabOrderMode ? " tab-order-active" : "");
+      node.draggable = !this.tabOrderMode;
       node.title = w.tooltip ? (String(w.tooltip) + " — Right-click to preview context menu") : "Click select · Double-click handler · Right-click preview context menu · Drag reorder";
       const lay = this.form.layout || "vertical";
       if ((lay === "grid2" || lay === "grid3") && !String(w.rowGroup || "").trim() && Number(w.colSpan) > 1) {
@@ -993,6 +1047,21 @@
 
       node.addEventListener("click", (ev) => {
         ev.stopPropagation();
+        if (this.tabOrderMode) {
+          const targetSlot = Math.min(this.form.widgets.length - 1, Math.max(0, this._tabOrderNext));
+          if (idx !== targetSlot) {
+            const [item] = this.form.widgets.splice(idx, 1);
+            this.form.widgets.splice(targetSlot, 0, item);
+            this.selectedIndex = targetSlot;
+            this.selectedIndices = new Set([targetSlot]);
+            this._tabOrderNext = (targetSlot + 1) % Math.max(1, this.form.widgets.length);
+            this._changed();
+          } else {
+            this._tabOrderNext = (targetSlot + 1) % Math.max(1, this.form.widgets.length);
+            this.render();
+          }
+          return;
+        }
         if (ev.shiftKey || ev.metaKey || ev.ctrlKey) {
           if (!this.selectedIndices) this.selectedIndices = new Set();
           if (this.selectedIndices.has(idx) && this.selectedIndices.size > 1) this.selectedIndices.delete(idx);
@@ -1060,6 +1129,13 @@
       bDn.addEventListener("click", (e) => { e.stopPropagation(); this.moveWidget(idx, 1); });
       bDel.addEventListener("click", (e) => { e.stopPropagation(); this.deleteWidget(idx); });
       node.appendChild(acts);
+      if (this.tabOrderMode) {
+        const visualIdx = this.form.widgets.slice(0, idx + 1).filter((xw) => xw.type !== "timer").length;
+        const tob = document.createElement("span");
+        tob.className = "tab-order-badge";
+        tob.textContent = String(visualIdx);
+        node.appendChild(tob);
+      }
 
       const body = document.createElement("div");
       body.innerHTML = this._renderWidgetMock(w);
@@ -1127,6 +1203,11 @@
       const isMobile = eng === "mobile";
       const frame = document.createElement("div");
       frame.className = "preview-frame engine-" + eng + " vp-" + (isMobile ? "mobile" : this.viewportMode);
+      if (!isMobile && this.viewportMode === "desktop") {
+        const fw = Math.max(260, Math.min(1200, Number(this.form.width) || 520));
+        frame.style.width = fw + "px";
+        frame.style.maxWidth = "none";
+      }
 
       if (isMobile) {
         frame.innerHTML = '<div class="phone-notch"><div class="phone-island"></div></div>';
@@ -1221,12 +1302,21 @@
       const canvas = document.createElement("div");
       canvas.className = "preview-canvas layout-" + layout;
       canvas.style.gap = Math.max(4, Math.min(24, Number(this.form.padding || 12))) + "px";
+      if (!isMobile && this.viewportMode === "desktop") {
+        const fh = Math.max(180, (Number(this.form.height) || 440) - 96);
+        canvas.style.minHeight = fh + "px";
+      }
 
       canvas.addEventListener("click", () => {
         this._hidePreviewContextMenu();
         if (this.openMenuDropdown >= 0) {
           this.openMenuDropdown = -1;
           this.render();
+        }
+      });
+      canvas.addEventListener("dblclick", (ev) => {
+        if (ev.target === canvas) {
+          this.openHandlerForFormEvent("onLoad");
         }
       });
       canvas.addEventListener("contextmenu", (ev) => {
@@ -1242,10 +1332,11 @@
         if (newType) this.addWidget(newType);
       });
 
-      if (this.form.widgets.length === 0) {
+      const visualWidgets = this.form.widgets.filter((xw) => xw.type !== "timer");
+      if (visualWidgets.length === 0) {
         const empty = document.createElement("div");
         empty.style.cssText = "padding:32px;text-align:center;color:var(--text-faint);border:1px dashed var(--border-strong);border-radius:8px;grid-column:1 / -1;";
-        empty.textContent = "Click or drag widgets from the left Toolbox. Double-click any widget to edit its handler in the full Strada editor.";
+        empty.textContent = "Click or drag widgets from the left Toolbox. Double-click empty form for Form_Load, or double-click any widget for its handler.";
         canvas.appendChild(empty);
       }
 
@@ -1253,7 +1344,12 @@
       let curRowEl = null;
       const tabsIdSet = new Set(this.form.widgets.filter((tw) => tw.type === "tabs").map((tw) => String(tw.id || "")));
       const containerIdSet = new Set(this.form.widgets.filter((cw) => cw.type === "group" || cw.type === "expander").map((cw) => String(cw.id || "")));
+      const trayItems = [];
       this.form.widgets.forEach((w, idx) => {
+        if (w.type === "timer") {
+          trayItems.push({ w, idx });
+          return;
+        }
         if (w.type !== "tabs" && w.tabParent && tabsIdSet.has(String(w.tabParent))) return;
         if (w.type !== "group" && w.type !== "expander" && w.type !== "tabs" && w.containerParent && containerIdSet.has(String(w.containerParent))) return;
         const node = this._buildWidgetNode(w, idx);
@@ -1274,6 +1370,88 @@
       });
 
       frame.appendChild(canvas);
+      if (trayItems.length > 0) {
+        const tray = document.createElement("div");
+        tray.className = "component-tray";
+        const lbl = document.createElement("span");
+        lbl.className = "component-tray-lbl";
+        lbl.textContent = "Components";
+        tray.appendChild(lbl);
+        trayItems.forEach(({ w, idx }) => {
+          const isSel = this.inspectorMode === "widget" && idx === this.selectedIndex;
+          const chip = document.createElement("div");
+          chip.className = "tray-chip" + (isSel ? " selected" : "");
+          chip.title = "Timer component: click select · double-click edit onTick";
+          const ms = parseInt(w.interval, 10) || 1000;
+          const onOff = (w.enabled === 0 || w.enabled === false) ? "OFF" : "ON";
+          chip.innerHTML = '<span>⏱</span><strong>' + global.StradaLang.escHtml(w.id || "tmr") + '</strong><span class="tray-chip-sub">' + ms + "ms · " + onOff + "</span>";
+          const del = document.createElement("button");
+          del.type = "button";
+          del.className = "tray-chip-del";
+          del.title = "Delete Timer";
+          del.textContent = "✕";
+          del.addEventListener("click", (ev) => { ev.stopPropagation(); this.deleteWidget(idx); });
+          chip.appendChild(del);
+          chip.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            this.selectedIndex = idx;
+            this.selectedIndices = new Set([idx]);
+            this.inspectorMode = "widget";
+            this.render();
+          });
+          chip.addEventListener("dblclick", (ev) => {
+            ev.stopPropagation();
+            this.selectedIndex = idx;
+            this.inspectorMode = "widget";
+            this.openHandlerForWidget(w, "onTick");
+          });
+          tray.appendChild(chip);
+        });
+        frame.appendChild(tray);
+      }
+      if (!isMobile && this.viewportMode === "desktop") {
+        const grip = document.createElement("div");
+        grip.className = "preview-resize-grip";
+        grip.title = "Drag to resize form window";
+        grip.addEventListener("mousedown", (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          const startX = ev.clientX;
+          const startY = ev.clientY;
+          const startW = Math.max(260, Number(this.form.width) || 520);
+          const startH = Math.max(180, Number(this.form.height) || 440);
+          const badge = document.createElement("div");
+          badge.className = "preview-dim-badge";
+          badge.textContent = startW + " × " + startH;
+          badge.style.left = (ev.clientX + 12) + "px";
+          badge.style.top = (ev.clientY + 12) + "px";
+          document.body.appendChild(badge);
+          const onMove = (me) => {
+            const nw = Math.max(260, Math.min(1200, Math.round(startW + (me.clientX - startX))));
+            const nh = Math.max(180, Math.min(1000, Math.round(startH + (me.clientY - startY))));
+            this.form.width = nw;
+            this.form.height = nh;
+            frame.style.width = nw + "px";
+            canvas.style.minHeight = Math.max(180, nh - 96) + "px";
+            const fpW = document.getElementById("fp-w");
+            const fpH = document.getElementById("fp-h");
+            if (fpW) fpW.value = String(nw);
+            if (fpH) fpH.value = String(nh);
+            badge.textContent = nw + " × " + nh;
+            badge.style.left = (me.clientX + 12) + "px";
+            badge.style.top = (me.clientY + 12) + "px";
+          };
+          const onUp = () => {
+            document.removeEventListener("mousemove", onMove);
+            document.removeEventListener("mouseup", onUp);
+            if (badge.parentNode) badge.parentNode.removeChild(badge);
+            this._changed({ keepInspector: true });
+          };
+          document.addEventListener("mousemove", onMove);
+          document.addEventListener("mouseup", onUp);
+        });
+        frame.appendChild(grip);
+      }
       if (isMobile) {
         const home = document.createElement("div");
         home.className = "phone-home";
@@ -1431,6 +1609,35 @@
             (items.length ? items : ["Cell 1", "Cell 2", "Cell 3"]).map((it) => '<div class="mock-grid-cell">' + esc(it) + "</div>").join("") +
             "</div>";
         }
+        case "treeview": {
+          const nodes = Array.isArray(w.nodes) && w.nodes.length
+            ? w.nodes
+            : [{ id: "root", parent: "", label: "Workspace" }, { id: "src", parent: "root", label: "src" }, { id: "main", parent: "src", label: "main.strada" }];
+          const byId = {};
+          const hasChild = {};
+          nodes.forEach((n) => {
+            if (n && n.id) {
+              byId[n.id] = n;
+              if (n.parent) hasChild[n.parent] = true;
+            }
+          });
+          const depthOf = (n) => {
+            let d = 0, cur = n;
+            const seen = new Set();
+            while (cur && cur.parent && byId[cur.parent] && !seen.has(cur.parent) && d < 5) {
+              seen.add(cur.parent);
+              d += 1;
+              cur = byId[cur.parent];
+            }
+            return d;
+          };
+          return lbl + '<div class="mock-listbox" style="padding:4px 6px;">' +
+            nodes.map((n) => {
+              const d = depthOf(n);
+              const ic = hasChild[n.id] ? "▾ " : "• ";
+              return '<div class="mock-listbox-item" style="padding-left:' + (6 + d * 14) + 'px;">' + ic + esc(n.label || n.id || "Node") + "</div>";
+            }).join("") + "</div>";
+        }
         default:
           return "<div>" + esc(w.type) + "</div>";
       }
@@ -1452,6 +1659,17 @@
       const formRClickVal = String(formEvs.onRightClick || "").trim();
       const formRClickBound = formRClickVal !== "";
       const ctxItems = Array.isArray(this.form.contextMenu) ? this.form.contextMenu : [];
+      const formBtns = Array.isArray(this.form.widgets)
+        ? this.form.widgets.filter((bw) => bw && bw.type === "button" && bw.id)
+        : [];
+      const curAcc = String(this.form.acceptButton || "");
+      const curCan = String(this.form.cancelButton || "");
+      const accOpts = '<option value=""' + (!curAcc ? " selected" : "") + ">(None)</option>" +
+        formBtns.map((bw) => '<option value="' + esc(bw.id) + '"' + (curAcc === bw.id ? " selected" : "") + ">" + esc(bw.id + (bw.text ? " — " + bw.text : "")) + "</option>").join("");
+      const canOpts = '<option value=""' + (!curCan ? " selected" : "") + ">(None)</option>" +
+        formBtns.map((bw) => '<option value="' + esc(bw.id) + '"' + (curCan === bw.id ? " selected" : "") + ">" + esc(bw.id + (bw.text ? " — " + bw.text : "")) + "</option>").join("");
+      const startPos = String(this.form.startPosition || "default");
+      const isResiz = !(this.form.resizable === 0 || this.form.resizable === false);
       let html =
         '<div class="prop-group">' +
         '<div style="font-size:11px;font-weight:700;color:var(--teal);text-transform:uppercase;">Form Layout &amp; Properties</div>' +
@@ -1467,7 +1685,18 @@
         '<div class="prop-row"><label>Height</label><input id="fp-h" type="number" value="' + (this.form.height || 440) + '"></div>' +
         "</div>" +
         '<div class="prop-row"><label>Padding / Spacing</label><input id="fp-pad" type="number" value="' + (this.form.padding ?? 16) + '"></div>' +
-        '<div class="prop-row"><label><input id="fp-fullscreen" type="checkbox"' + (this.form.fullscreen ? " checked" : "") + "> Start Fullscreen</label></div>" +
+        '<div style="display:flex;gap:12px;align-items:center;font-size:12px;">' +
+        '<label><input id="fp-fullscreen" type="checkbox"' + (this.form.fullscreen ? " checked" : "") + "> Start Fullscreen</label>" +
+        '<label><input id="fp-resizable" type="checkbox"' + (isResiz ? " checked" : "") + "> Resizable</label>" +
+        "</div>" +
+        '<div class="prop-row"><label>Start Position</label><select id="fp-startpos">' +
+        '<option value="default"' + (startPos === "default" ? " selected" : "") + ">OS Default</option>" +
+        '<option value="center"' + (startPos === "center" ? " selected" : "") + ">Center Screen</option>" +
+        "</select></div>" +
+        '<div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">' +
+        '<div class="prop-row"><label>Accept Button (Enter)</label><select id="fp-acceptbtn">' + accOpts + "</select></div>" +
+        '<div class="prop-row"><label>Cancel Button (Esc)</label><select id="fp-cancelbtn">' + canOpts + "</select></div>" +
+        "</div>" +
         '<div style="border-top:1px solid var(--border);margin-top:4px;padding-top:6px;">' +
         '<div style="font-size:10.5px;font-weight:700;color:var(--accent);text-transform:uppercase;margin-bottom:4px;">Right-Click &amp; Context Menu</div>' +
         '<div class="prop-row"><label><input id="fp-no-ctx" type="checkbox"' + (this.form.disableDefaultContextMenu ? " checked" : "") + "> Suppress default OS/browser right-click menu</label></div>" +
@@ -1480,7 +1709,21 @@
         "</div></div>" +
         '<button type="button" id="fp-edit-ctxmenu" class="tb-btn" style="width:100%;justify-content:center;margin-top:4px;font-size:11px;">▤ Edit Popup Context Menu (' + ctxItems.length + " item" + (ctxItems.length === 1 ? "" : "s") + ")</button>" +
         "</div>" +
-        "</div>";
+        '<div style="border-top:1px solid var(--border);margin-top:6px;padding-top:6px;">' +
+        '<div style="font-size:10.5px;font-weight:700;color:var(--teal);text-transform:uppercase;margin-bottom:4px;">⚡ Form Lifecycle Events</div>';
+      FORM_EVENT_SPECS.forEach((fsp) => {
+        const fval = String(formEvs[fsp.key] || "").trim();
+        const fbound = fval !== "";
+        html +=
+          '<div class="ev-grid-row' + (fbound ? " bound" : "") + '" style="margin-bottom:4px;">' +
+          '<div class="ev-grid-meta"><span class="ev-grid-name">' + (fbound ? "● " : "○ ") + "Form." + esc(fsp.key) + "</span>" +
+          '<span class="ev-grid-fn">' + (fbound ? esc(fval) : esc(fsp.label)) + "</span></div>" +
+          '<div class="ev-grid-btns">' +
+          '<button type="button" class="tb-btn fp-ev-jump" data-ev="' + esc(fsp.key) + '" style="padding:2px 7px;font-size:10px;">' + (fbound ? "Edit ↗" : "+ Code ↗") + "</button>" +
+          (fbound ? '<button type="button" class="icon-btn fp-ev-del" data-ev="' + esc(fsp.key) + '" title="Unbind Form Event">✕</button>' : "") +
+          "</div></div>";
+      });
+      html += "</div></div>";
 
       const w = this.form.widgets[this.selectedIndex];
       if (w) {
@@ -1494,7 +1737,11 @@
           '<span style="font-size:11px;font-weight:700;color:var(--accent);text-transform:uppercase;">Widget: ' + esc(w.type) + "</span>" +
           '<button type="button" id="wp-edit-def" class="tb-btn" style="padding:2px 7px;font-size:10.5px;">{ } Edit Code</button>' +
           "</div>" +
-          '<div class="prop-row"><label>ID / Variable Name</label><input id="wp-id" value="' + esc(w.id || "") + '"></div>' +
+          '<div class="prop-row"><label>ID / Variable Name</label>' +
+          '<div style="display:flex;gap:4px;align-items:center;">' +
+          '<input id="wp-id" value="' + esc(w.id || "") + '" style="flex:1;">' +
+          '<button type="button" id="wp-id-rename" class="tb-btn" title="Safely rename widget ID across form & Handlers file" style="padding:3px 7px;font-size:10.5px;">Rename…</button>' +
+          "</div></div>" +
           '<div style="display:grid;grid-template-columns:1fr auto;gap:6px;align-items:end;">' +
           '<div class="prop-row"><label>Horizontal Row Group (optional)</label><input id="wp-rg" placeholder="e.g. actions" value="' + esc(w.rowGroup || "") + '"></div>' +
           '<div class="prop-row" style="padding-bottom:5px;"><label><input id="wp-exp" type="checkbox"' + (w.expand ? " checked" : "") + "> Fill</label></div>" +
@@ -1556,6 +1803,9 @@
             '<option value="error"' + (w.variant === "error" ? " selected" : "") + ">Error (Red)</option>" +
             "</select></div>";
         }
+        if (w.type === "timer") {
+          html += '<div class="prop-row"><label>Interval (ms, min 20)</label><input id="wp-interval" type="number" min="20" max="3600000" value="' + (w.interval ?? 1000) + '"></div>';
+        }
         if (w.type === "spinner") {
           html += '<div class="prop-row"><label><input id="wp-spin-act" type="checkbox"' + (w.active !== 0 ? " checked" : "") + '> Spinning initially</label></div>';
         }
@@ -1613,6 +1863,11 @@
           const itemsStr = Array.isArray(w.items) ? w.items.join(", ") : (w.items || "Cell 1, Cell 2, Cell 3");
           html += '<div class="prop-row"><label>Grid Columns</label><input id="wp-grid-cols" type="number" min="1" max="8" value="' + (w.columns ?? 3) + '"></div>';
           html += '<div class="prop-row"><label>Cell Items (comma-separated)</label><textarea id="wp-grid-items" rows="3">' + esc(itemsStr) + "</textarea></div>";
+        }
+        if (w.type === "treeview") {
+          const nodesArr = Array.isArray(w.nodes) ? w.nodes : [];
+          const nodesStr = nodesArr.map((n) => (n.id || "") + "|" + (n.parent || "") + "|" + (n.label || "")).join("\n");
+          html += '<div class="prop-row"><label>Tree Nodes (one per line: id|parent|label)</label><textarea id="wp-tree-nodes" rows="4" placeholder="root||Workspace&#10;src|root|src">' + esc(nodesStr) + "</textarea></div>";
         }
         if (w.type === "entry" || w.type === "password" || w.type === "search" || w.type === "textarea" || w.type === "timepicker") {
           html += '<div class="prop-row"><label>Placeholder</label><input id="wp-ph" value="' + esc(w.placeholder || "") + '"></div>';
@@ -1680,12 +1935,37 @@
             "</div></div>";
         }
 
+        if (["table", "dropdown", "listbox", "treeview"].includes(w.type)) {
+          const db = (w.dataBinding && typeof w.dataBinding === "object") ? w.dataBinding : {};
+          const dbAuto = db.autoLoad !== undefined ? !!db.autoLoad : true;
+          html +=
+            '<div class="prop-group">' +
+            '<div style="display:flex;justify-content:space-between;align-items:center;">' +
+            '<span style="font-size:11px;font-weight:700;color:var(--teal);text-transform:uppercase;">SQLite Data Binding</span>' +
+            '<button type="button" id="wp-db-scan" class="tb-btn" style="padding:2px 7px;font-size:10px;">Scan DBs</button>' +
+            "</div>" +
+            '<div class="prop-row"><label>SQLite Database Path</label><input id="wp-db-path" placeholder="e.g. data/app.db" value="' + esc(db.db || "") + '"></div>' +
+            '<div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">' +
+            '<div class="prop-row"><label>Table Name</label><input id="wp-db-table" placeholder="users" value="' + esc(db.table || "") + '"></div>' +
+            '<div class="prop-row"><label>Label Column</label><input id="wp-db-col" placeholder="name" value="' + esc(db.column || "") + '"></div>' +
+            "</div>" +
+            '<div class="prop-row"><label>Custom SQL Query (optional)</label><textarea id="wp-db-query" rows="2" placeholder="SELECT id, name FROM users ORDER BY name;">' + esc(db.query || "") + "</textarea></div>" +
+            '<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">' +
+            '<label style="font-size:11.5px;"><input id="wp-db-auto" type="checkbox"' + (dbAuto ? " checked" : "") + "> Auto-load on form open</label>" +
+            '<button type="button" id="wp-db-gen" class="tb-btn" style="padding:2px 7px;font-size:10px;">+ Load Handler ↗</button>' +
+            "</div>" +
+            "</div>";
+        }
+
         // Visual Studio ⚡ Events Grid — every click jumps directly into the Full Strada Editor
         html += '<div class="prop-group">' +
           '<div style="font-size:11px;font-weight:700;color:var(--teal);text-transform:uppercase;">⚡ Events (Full Editor)</div>' +
           '<div style="font-size:10.5px;color:var(--text-faint);margin-bottom:2px;">Double-click widget or click an event to edit its Strada handler with autocomplete &amp; hints.</div>';
 
-        EVENT_SPECS.forEach((spec) => {
+        const evSpecsForWidget = w.type === "timer"
+          ? EVENT_SPECS.filter((s) => s.key === "onTick")
+          : EVENT_SPECS.filter((s) => s.key !== "onTick");
+        evSpecsForWidget.forEach((spec) => {
           const val = String((w.events && w.events[spec.key]) || "").trim();
           const bound = val !== "";
           html +=
@@ -1708,14 +1988,22 @@
         const el = document.getElementById(id);
         if (el) el.addEventListener("input", fn);
       };
-      bind("fp-title", (e) => { this.form.title = e.target.value; this._changed(); });
+      bind("fp-title", (e) => { this.form.title = e.target.value; this._changed({ keepInspector: true }); });
       const fpLayout = document.getElementById("fp-layout");
       if (fpLayout) fpLayout.addEventListener("change", (e) => { this.form.layout = e.target.value; this._changed(); });
-      bind("fp-w", (e) => { this.form.width = parseInt(e.target.value, 10) || 400; this._changed(); });
-      bind("fp-h", (e) => { this.form.height = parseInt(e.target.value, 10) || 300; this._changed(); });
-      bind("fp-pad", (e) => { this.form.padding = parseInt(e.target.value, 10) || 0; this._changed(); });
+      bind("fp-w", (e) => { this.form.width = parseInt(e.target.value, 10) || 400; this._changed({ keepInspector: true }); });
+      bind("fp-h", (e) => { this.form.height = parseInt(e.target.value, 10) || 300; this._changed({ keepInspector: true }); });
+      bind("fp-pad", (e) => { this.form.padding = parseInt(e.target.value, 10) || 0; this._changed({ keepInspector: true }); });
       const fpFs = document.getElementById("fp-fullscreen");
       if (fpFs) fpFs.addEventListener("change", (e) => { this.form.fullscreen = e.target.checked ? 1 : 0; this._changed(); });
+      const fpResiz = document.getElementById("fp-resizable");
+      if (fpResiz) fpResiz.addEventListener("change", (e) => { this.form.resizable = e.target.checked ? 1 : 0; this._changed(); });
+      const fpPos = document.getElementById("fp-startpos");
+      if (fpPos) fpPos.addEventListener("change", (e) => { this.form.startPosition = e.target.value; this._changed(); });
+      const fpAcc = document.getElementById("fp-acceptbtn");
+      if (fpAcc) fpAcc.addEventListener("change", (e) => { this.form.acceptButton = e.target.value; this._changed(); });
+      const fpCan = document.getElementById("fp-cancelbtn");
+      if (fpCan) fpCan.addEventListener("change", (e) => { this.form.cancelButton = e.target.value; this._changed(); });
       const fpNoCtx = document.getElementById("fp-no-ctx");
       if (fpNoCtx) fpNoCtx.addEventListener("change", (e) => { this.form.disableDefaultContextMenu = e.target.checked ? 1 : 0; this._changed(); });
       const fpRcJump = document.getElementById("fp-ev-rclick-jump");
@@ -1724,6 +2012,15 @@
       if (fpRcDel) fpRcDel.addEventListener("click", () => {
         if (this.form.events) delete this.form.events.onRightClick;
         this._changed();
+      });
+      pane.querySelectorAll(".fp-ev-jump").forEach((b) => {
+        b.addEventListener("click", () => this.openHandlerForFormEvent(b.dataset.ev));
+      });
+      pane.querySelectorAll(".fp-ev-del").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          if (this.form.events) delete this.form.events[btn.dataset.ev];
+          this._changed();
+        });
       });
       const fpEditCtx = document.getElementById("fp-edit-ctxmenu");
       if (fpEditCtx) fpEditCtx.addEventListener("click", () => { this._ctxTarget = "form"; this.inspectorMode = "contextmenu"; this.selectedContextMenuItemIndex = 0; this.render(); });
@@ -1740,9 +2037,24 @@
           if ((w.type === "group" || w.type === "expander") && oldId) {
             this.form.widgets.forEach((cw) => { if (cw.containerParent === oldId) cw.containerParent = w.id; });
           }
-          this._changed();
+          this._changed({ keepInspector: true });
         });
-        bind("wp-rg", (e) => { w.rowGroup = e.target.value; this._changed(); });
+        const renBtn = document.getElementById("wp-id-rename");
+        if (renBtn) renBtn.addEventListener("click", () => {
+          const oldId = String(w.id || "").trim();
+          if (!oldId) return;
+          const next = window.prompt("Rename widget ID across form & handlers:", oldId);
+          if (next === null) return;
+          const clean = String(next).trim();
+          if (!clean || clean === oldId) return;
+          if (this.hooks && typeof this.hooks.onRenameWidget === "function") {
+            this.hooks.onRenameWidget(this.form, w, oldId, clean);
+          } else {
+            w.id = clean;
+            this._changed();
+          }
+        });
+        bind("wp-rg", (e) => { w.rowGroup = e.target.value; this._changed({ keepInspector: true }); });
         const expEl = document.getElementById("wp-exp");
         if (expEl) expEl.addEventListener("change", (e) => { w.expand = e.target.checked ? 1 : 0; this._changed(); });
         const tabLocEl = document.getElementById("wp-tab-loc");
@@ -1768,7 +2080,7 @@
           }
           this._changed();
         });
-        bind("wp-tooltip", (e) => { w.tooltip = e.target.value; this._changed(); });
+        bind("wp-tooltip", (e) => { w.tooltip = e.target.value; this._changed({ keepInspector: true }); });
         const enEl = document.getElementById("wp-enabled");
         if (enEl) enEl.addEventListener("change", (e) => { if (e.target.checked) delete w.enabled; else w.enabled = 0; this._changed(); });
         const visEl = document.getElementById("wp-visible");
@@ -1782,53 +2094,54 @@
         });
         const csEl = document.getElementById("wp-cspan");
         if (csEl) csEl.addEventListener("change", (e) => { w.colSpan = parseInt(e.target.value, 10) || 1; this._changed(); });
-        bind("wp-text", (e) => { w.text = e.target.value; this._changed(); });
-        bind("wp-label", (e) => { w.label = e.target.value; this._changed(); });
-        bind("wp-url", (e) => { w.url = e.target.value; this._changed(); });
-        bind("wp-bheight", (e) => { w.height = Math.max(80, parseInt(e.target.value, 10) || 280); this._changed(); });
-        bind("wp-bhtml", (e) => { w.html = e.target.value; this._changed(); });
-        bind("wp-content", (e) => { w.content = e.target.value; this._changed(); });
-        bind("wp-src", (e) => { w.src = e.target.value; this._changed(); });
-        bind("wp-alt", (e) => { w.alt = e.target.value; this._changed(); });
+        bind("wp-text", (e) => { w.text = e.target.value; this._changed({ keepInspector: true }); });
+        bind("wp-label", (e) => { w.label = e.target.value; this._changed({ keepInspector: true }); });
+        bind("wp-url", (e) => { w.url = e.target.value; this._changed({ keepInspector: true }); });
+        bind("wp-bheight", (e) => { w.height = Math.max(80, parseInt(e.target.value, 10) || 280); this._changed({ keepInspector: true }); });
+        bind("wp-bhtml", (e) => { w.html = e.target.value; this._changed({ keepInspector: true }); });
+        bind("wp-content", (e) => { w.content = e.target.value; this._changed({ keepInspector: true }); });
+        bind("wp-src", (e) => { w.src = e.target.value; this._changed({ keepInspector: true }); });
+        bind("wp-alt", (e) => { w.alt = e.target.value; this._changed({ keepInspector: true }); });
+        bind("wp-interval", (e) => { w.interval = Math.max(20, parseInt(e.target.value, 10) || 1000); this._changed({ keepInspector: true }); });
         const varEl = document.getElementById("wp-variant");
         if (varEl) varEl.addEventListener("change", (e) => { w.variant = e.target.value; this._changed(); });
         const spActEl = document.getElementById("wp-spin-act");
         if (spActEl) spActEl.addEventListener("change", (e) => { w.active = e.target.checked ? 1 : 0; this._changed(); });
         const fpmEl = document.getElementById("wp-fpmode");
         if (fpmEl) fpmEl.addEventListener("change", (e) => { w.mode = e.target.value; this._changed(); });
-        bind("wp-fpbtn", (e) => { w.buttonText = e.target.value; this._changed(); });
+        bind("wp-fpbtn", (e) => { w.buttonText = e.target.value; this._changed({ keepInspector: true }); });
         const exInitEl = document.getElementById("wp-exp-init");
         if (exInitEl) exInitEl.addEventListener("change", (e) => { w.expanded = e.target.checked ? 1 : 0; this._changed(); });
-        bind("wp-spl-lt", (e) => { w.leftTitle = e.target.value; this._changed(); });
-        bind("wp-spl-lc", (e) => { w.leftContent = e.target.value; this._changed(); });
-        bind("wp-spl-rt", (e) => { w.rightTitle = e.target.value; this._changed(); });
-        bind("wp-spl-rc", (e) => { w.rightContent = e.target.value; this._changed(); });
-        bind("wp-spl-pos", (e) => { w.position = parseInt(e.target.value, 10) || 180; this._changed(); });
-        bind("wp-sp-sz", (e) => { w.size = Math.max(4, parseInt(e.target.value, 10) || 24); this._changed(); });
-        bind("wp-ph", (e) => { w.placeholder = e.target.value; this._changed(); });
-        bind("wp-val", (e) => { w.value = e.target.value; this._changed(); });
+        bind("wp-spl-lt", (e) => { w.leftTitle = e.target.value; this._changed({ keepInspector: true }); });
+        bind("wp-spl-lc", (e) => { w.leftContent = e.target.value; this._changed({ keepInspector: true }); });
+        bind("wp-spl-rt", (e) => { w.rightTitle = e.target.value; this._changed({ keepInspector: true }); });
+        bind("wp-spl-rc", (e) => { w.rightContent = e.target.value; this._changed({ keepInspector: true }); });
+        bind("wp-spl-pos", (e) => { w.position = parseInt(e.target.value, 10) || 180; this._changed({ keepInspector: true }); });
+        bind("wp-sp-sz", (e) => { w.size = Math.max(4, parseInt(e.target.value, 10) || 24); this._changed({ keepInspector: true }); });
+        bind("wp-ph", (e) => { w.placeholder = e.target.value; this._changed({ keepInspector: true }); });
+        bind("wp-val", (e) => { w.value = e.target.value; this._changed({ keepInspector: true }); });
         const ffEl = document.getElementById("wp-ffam");
         if (ffEl) ffEl.addEventListener("change", (e) => { w.fontFamily = e.target.value; this._changed(); });
         bind("wp-fsz", (e) => {
           const n = parseInt(e.target.value, 10);
           w.fontSize = (n && n > 0) ? n : 0;
-          this._changed();
+          this._changed({ keepInspector: true });
         });
         const fbEl = document.getElementById("wp-fbold");
         if (fbEl) fbEl.addEventListener("change", (e) => { w.fontWeight = e.target.checked ? "bold" : ""; this._changed(); });
         const fiEl = document.getElementById("wp-fital");
         if (fiEl) fiEl.addEventListener("change", (e) => { w.fontItalic = e.target.checked ? 1 : 0; this._changed(); });
         const fcEl = document.getElementById("wp-fcol");
-        if (fcEl) fcEl.addEventListener("input", (e) => { w.textColor = e.target.value; this._changed(); });
+        if (fcEl) fcEl.addEventListener("input", (e) => { w.textColor = e.target.value; this._changed({ keepInspector: true }); });
         const fccEl = document.getElementById("wp-fcol-clear");
         if (fccEl) fccEl.addEventListener("click", () => { w.textColor = ""; this._changed(); });
         const faEl = document.getElementById("wp-falign");
         if (faEl) faEl.addEventListener("change", (e) => { w.textAlign = e.target.value; this._changed(); });
-        bind("wp-min", (e) => { w.min = parseInt(e.target.value, 10) || 0; this._changed(); });
-        bind("wp-max", (e) => { w.max = parseInt(e.target.value, 10) || 100; this._changed(); });
+        bind("wp-min", (e) => { w.min = parseInt(e.target.value, 10) || 0; this._changed({ keepInspector: true }); });
+        bind("wp-max", (e) => { w.max = parseInt(e.target.value, 10) || 100; this._changed({ keepInspector: true }); });
         bind("wp-opts", (e) => {
           w.options = e.target.value.split(",").map((s) => s.trim()).filter(Boolean);
-          this._changed();
+          this._changed({ keepInspector: true });
         });
         const chkEl = document.getElementById("wp-chk");
         if (chkEl) chkEl.addEventListener("change", (e) => { w.checked = e.target.checked ? 1 : 0; this._changed(); });
@@ -1836,29 +2149,89 @@
         if (stEl) stEl.addEventListener("change", (e) => { w.style = e.target.value; this._changed(); });
         bind("wp-tabs", (e) => {
           w.tabs = e.target.value.split(",").map((s) => s.trim()).filter(Boolean);
-          this._changed();
+          this._changed({ keepInspector: true });
         });
         bind("wp-tab-contents", (e) => {
           w.tabContents = e.target.value.split("\n");
-          this._changed();
+          this._changed({ keepInspector: true });
         });
         bind("wp-cols", (e) => {
           w.columns = e.target.value.split(",").map((s) => s.trim()).filter(Boolean);
-          this._changed();
+          this._changed({ keepInspector: true });
         });
         bind("wp-rows", (e) => {
           w.rows = e.target.value.split("\n").filter((ln) => ln.trim() !== "").map((ln) => ln.split(",").map((c) => c.trim()));
-          this._changed();
+          this._changed({ keepInspector: true });
         });
         const edEl = document.getElementById("wp-editable");
         if (edEl) edEl.addEventListener("change", (e) => { w.editable = e.target.checked ? 1 : 0; this._changed(); });
         bind("wp-grid-cols", (e) => {
           w.columns = Math.max(1, Math.min(8, parseInt(e.target.value, 10) || 2));
-          this._changed();
+          this._changed({ keepInspector: true });
         });
         bind("wp-grid-items", (e) => {
           w.items = e.target.value.split(",").map((s) => s.trim()).filter(Boolean);
-          this._changed();
+          this._changed({ keepInspector: true });
+        });
+        bind("wp-tree-nodes", (e) => {
+          w.nodes = e.target.value.split("\n").map((ln) => ln.trim()).filter(Boolean).map((ln, idx) => {
+            const parts = ln.split("|");
+            return {
+              id: (parts[0] || ("node_" + (idx + 1))).trim(),
+              parent: (parts[1] || "").trim(),
+              label: (parts[2] !== undefined ? parts.slice(2).join("|") : (parts[0] || "")).trim()
+            };
+          });
+          this._changed({ keepInspector: true });
+        });
+        const ensureDb = () => {
+          if (!w.dataBinding || typeof w.dataBinding !== "object") w.dataBinding = { autoLoad: 1 };
+          return w.dataBinding;
+        };
+        bind("wp-db-path", (e) => { ensureDb().db = e.target.value; this._changed({ keepInspector: true }); });
+        bind("wp-db-table", (e) => { ensureDb().table = e.target.value; this._changed({ keepInspector: true }); });
+        bind("wp-db-col", (e) => { ensureDb().column = e.target.value; this._changed({ keepInspector: true }); });
+        bind("wp-db-query", (e) => { ensureDb().query = e.target.value; this._changed({ keepInspector: true }); });
+        const dbAutoEl = document.getElementById("wp-db-auto");
+        if (dbAutoEl) dbAutoEl.addEventListener("change", (e) => { ensureDb().autoLoad = e.target.checked ? 1 : 0; this._changed(); });
+        const dbScanBtn = document.getElementById("wp-db-scan");
+        if (dbScanBtn) dbScanBtn.addEventListener("click", async () => {
+          const b = ensureDb();
+          if (!b.db && window.db_discover) {
+            const dres = await window.db_discover();
+            if (dres && Array.isArray(dres.dbs) && dres.dbs.length > 0) {
+              b.db = dres.dbs[0];
+              const pEl = document.getElementById("wp-db-path");
+              if (pEl) pEl.value = b.db;
+            }
+          }
+          if (b.db && window.db_tables) {
+            const tres = await window.db_tables(b.db);
+            if (tres && tres.ok && Array.isArray(tres.tables) && tres.tables.length > 0) {
+              if (!b.table) b.table = tres.tables[0];
+              const tEl = document.getElementById("wp-db-table");
+              if (tEl) tEl.value = b.table;
+              if (this.hooks.onStatus) this.hooks.onStatus("DB tables found: " + tres.tables.join(", "));
+            } else if (this.hooks.onStatus) {
+              this.hooks.onStatus((tres && tres.error) || "No tables found in " + b.db);
+            }
+          } else if (this.hooks.onStatus) {
+            this.hooks.onStatus("Enter a SQLite .db path or create a database first.");
+          }
+          this._changed({ keepInspector: true });
+        });
+        const dbGenBtn = document.getElementById("wp-db-gen");
+        if (dbGenBtn) dbGenBtn.addEventListener("click", () => {
+          const b = ensureDb();
+          if (!b.query && b.table) {
+            b.query = "SELECT * FROM " + sanitizeIdent(b.table, "data") + " LIMIT 200;";
+          }
+          this._changed({ keepInspector: true });
+          if (typeof this.openFormHandler === "function") {
+            this.openFormHandler("onLoad");
+          } else {
+            this.openHandlerForWidget(w, defaultEventForType(w.type));
+          }
         });
 
         pane.querySelectorAll(".wp-ev-jump").forEach((b) => {
@@ -1988,7 +2361,7 @@
           this._changed();
         });
         const mTitle = document.getElementById("mb-menu-title");
-        if (mTitle) mTitle.addEventListener("input", (e) => { curMenu.title = e.target.value; this._changed(); });
+        if (mTitle) mTitle.addEventListener("input", (e) => { curMenu.title = e.target.value; this._changed({ keepInspector: true }); });
 
         const addIt = document.getElementById("mb-add-item");
         if (addIt) addIt.addEventListener("click", () => {
@@ -2039,11 +2412,11 @@
         const curItem = curMenu.items[this.selectedMenuItemIndex];
         if (curItem && curItem.type !== "separator") {
           const bindI = (id, fn) => { const el = document.getElementById(id); if (el) el.addEventListener("input", fn); };
-          bindI("mi-label", (e) => { curItem.label = e.target.value; this._changed(); });
+          bindI("mi-label", (e) => { curItem.label = e.target.value; this._changed({ keepInspector: true }); });
           const miType = document.getElementById("mi-type");
           if (miType) miType.addEventListener("change", (e) => { curItem.type = e.target.value; this._changed(); });
-          bindI("mi-sc", (e) => { curItem.shortcut = e.target.value; this._changed(); });
-          bindI("mi-act", (e) => { curItem.action = e.target.value; this._changed(); });
+          bindI("mi-sc", (e) => { curItem.shortcut = e.target.value; this._changed({ keepInspector: true }); });
+          bindI("mi-act", (e) => { curItem.action = e.target.value; this._changed({ keepInspector: true }); });
           bindI("mi-code", (e) => {
             curItem.onClick = e.target.value;
             if (this.hooks.onDirty) this.hooks.onDirty();
@@ -2259,9 +2632,9 @@
           if (cur.type === "submenu" && !Array.isArray(cur.submenu)) cur.submenu = [];
           this._changed();
         });
-        bindC("cm-label", (e) => { cur.label = e.target.value; this._changed(); });
-        bindC("cm-action", (e) => { cur.action = e.target.value; this._changed(); });
-        bindC("cm-shortcut", (e) => { cur.shortcut = e.target.value; this._changed(); });
+        bindC("cm-label", (e) => { cur.label = e.target.value; this._changed({ keepInspector: true }); });
+        bindC("cm-action", (e) => { cur.action = e.target.value; this._changed({ keepInspector: true }); });
+        bindC("cm-shortcut", (e) => { cur.shortcut = e.target.value; this._changed({ keepInspector: true }); });
         const cEnEl = document.getElementById("cm-enabled");
         if (cEnEl) cEnEl.addEventListener("change", (e) => { cur.enabled = e.target.checked ? 1 : 0; this._changed(); });
         const cChkEl = document.getElementById("cm-checked");
@@ -2320,9 +2693,23 @@
         });
       }
     }
+
+    _applyPropFilter() {
+      const pane = document.getElementById("des-inspector-body");
+      if (!pane) return;
+      const q = this._propFilter || "";
+      pane.querySelectorAll(".prop-row, .ev-grid-row").forEach((row) => {
+        if (!q) {
+          row.style.display = "";
+          return;
+        }
+        const txt = (row.textContent || "").toLowerCase();
+        row.style.display = txt.indexOf(q) >= 0 ? "" : "none";
+      });
+    }
   }
 
   global.FormDesigner = FormDesigner;
   global.createDefaultForm = createDefaultForm;
-  global.FormEventMeta = { EVENT_SPECS, defaultEventForType, sanitizeIdent, collectWidgetEvents };
+  global.FormEventMeta = { EVENT_SPECS, FORM_EVENT_SPECS, defaultEventForType, sanitizeIdent, collectWidgetEvents };
 })(window);

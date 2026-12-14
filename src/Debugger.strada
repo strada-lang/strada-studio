@@ -19,6 +19,45 @@ __C__ {
 static pid_t g_dbg_pid = -1;
 static int g_dbg_in_fd = -1;
 static int g_dbg_out_fd = -1;
+static int g_dbg_is_gdb = 0;
+
+static int dbg_has_exe_c(const char *name) {
+    const char *path = getenv("PATH");
+    if (!path || !name) return 0;
+    char *copy = strdup(path);
+    if (!copy) return 0;
+    int found = 0;
+    char *savep = NULL;
+    char *dir = strtok_r(copy, ":", &savep);
+    while (dir) {
+        size_t need = strlen(dir) + strlen(name) + 2;
+        char *cand = (char *)malloc(need);
+        if (cand) {
+            snprintf(cand, need, "%s/%s", dir, name);
+            if (access(cand, X_OK) == 0) {
+                found = 1;
+                free(cand);
+                break;
+            }
+            free(cand);
+        }
+        dir = strtok_r(NULL, ":", &savep);
+    }
+    free(copy);
+    return found;
+}
+
+static int dbg_pick_backend_c(void) {
+#ifdef __APPLE__
+    if (dbg_has_exe_c("lldb")) return 0;
+    if (dbg_has_exe_c("gdb")) return 1;
+    return 0;
+#else
+    if (dbg_has_exe_c("gdb")) return 1;
+    if (dbg_has_exe_c("lldb")) return 0;
+    return 1;
+#endif
+}
 
 static void dbg_close_fds_c(void) {
     if (g_dbg_in_fd >= 0) { close(g_dbg_in_fd); g_dbg_in_fd = -1; }
@@ -37,8 +76,10 @@ static char *dbg_read_until_prompt_ex_c(int timeout_ms, int wait_stop) {
     int stopped_seen = 0;
     int post_stop_idle = 0;
     const int slice_ms = 25;
-    const char *prompt = "(lldb) ";
-    const size_t plen = 7;
+    const char *prompt = g_dbg_is_gdb ? "(gdb) " : "(lldb) ";
+    const size_t plen = g_dbg_is_gdb ? 6 : 7;
+    const char *bare = g_dbg_is_gdb ? "(gdb)" : "(lldb)";
+    const size_t blen = g_dbg_is_gdb ? 5 : 6;
 
     while (elapsed < timeout_ms) {
         fd_set rfds;
@@ -61,9 +102,10 @@ static char *dbg_read_until_prompt_ex_c(int timeout_ms, int wait_stop) {
             }
             if (!wait_stop) {
                 if (len >= plen && memcmp(buf + len - plen, prompt, plen) == 0) break;
-                if (len >= 6 && memcmp(buf + len - 6, "(lldb)", 6) == 0) break;
+                if (len >= blen && memcmp(buf + len - blen, bare, blen) == 0) break;
             } else {
                 if (strstr(buf, "exited with status") != NULL || strstr(buf, "exited abnormally") != NULL ||
+                    strstr(buf, "exited normally") != NULL || strstr(buf, "exited with code") != NULL ||
                     strstr(buf, "error:") != NULL) {
                     break;
                 }
@@ -92,12 +134,18 @@ static char *dbg_read_until_prompt_ex_c(int timeout_ms, int wait_stop) {
                 break;
             }
         } else {
-            if (strstr(buf, "stopped") != NULL) {
+            if (g_dbg_is_gdb) {
+                if (len >= plen && memcmp(buf + len - plen, prompt, plen) == 0 &&
+                    (strstr(buf, "Breakpoint ") != NULL || strstr(buf, "Temporary breakpoint ") != NULL ||
+                     strstr(buf, "Thread ") != NULL || strstr(buf, "Program received") != NULL ||
+                     strstr(buf, "exited normally") != NULL || strstr(buf, "exited with code") != NULL)) {
+                    break;
+                }
+            } else if (strstr(buf, "stopped") != NULL) {
                 stopped_seen = 1;
                 if (strstr(buf, "frame #") != NULL &&
                     ((len >= plen && memcmp(buf + len - plen, prompt, plen) == 0) ||
                      strstr(buf, "stop reason") != NULL)) {
-                    /* Allow a tiny drain or exit immediately if trailing prompt arrived */
                     if (len >= plen && memcmp(buf + len - plen, prompt, plen) == 0) break;
                 }
             } else if (strstr(buf, "exited with status") != NULL || strstr(buf, "exited abnormally") != NULL) {
@@ -115,7 +163,7 @@ static char *dbg_read_until_prompt_c(int timeout_ms) {
 
 static void dbg_stop_c(void) {
     if (g_dbg_in_fd >= 0) {
-        const char *q = "process kill\nquit\n";
+        const char *q = g_dbg_is_gdb ? "kill\nquit\n" : "process kill\nquit\n";
         (void)write(g_dbg_in_fd, q, strlen(q));
     }
     dbg_close_fds_c();
@@ -153,6 +201,7 @@ static int dbg_start_impl_c(const char *bin, const char *cwd, char **init_out, i
         return 0;
     }
 
+    g_dbg_is_gdb = dbg_pick_backend_c();
     pid_t pid = fork();
     if (pid < 0) {
         close(p_in[0]); close(p_in[1]);
@@ -174,12 +223,22 @@ static int dbg_start_impl_c(const char *bin, const char *cwd, char **init_out, i
         long sc_max = sysconf(_SC_OPEN_MAX);
         int maxfd = (sc_max > 3 && sc_max <= 1024) ? (int)sc_max : 1024;
         for (int fd = 3; fd < maxfd; fd++) close(fd);
-        char *argv[4];
-        argv[0] = (char *)"lldb";
-        argv[1] = (char *)"--no-lldbinit";
-        argv[2] = (bin && bin[0]) ? (char *)bin : NULL;
-        argv[3] = NULL;
-        execvp("lldb", argv);
+        if (g_dbg_is_gdb) {
+            char *argv[5];
+            argv[0] = (char *)"gdb";
+            argv[1] = (char *)"-q";
+            argv[2] = (char *)"-nx";
+            argv[3] = (bin && bin[0]) ? (char *)bin : NULL;
+            argv[4] = NULL;
+            execvp("gdb", argv);
+        } else {
+            char *argv[4];
+            argv[0] = (char *)"lldb";
+            argv[1] = (char *)"--no-lldbinit";
+            argv[2] = (bin && bin[0]) ? (char *)bin : NULL;
+            argv[3] = NULL;
+            execvp("lldb", argv);
+        }
         _exit(127);
     }
 
@@ -190,7 +249,7 @@ static int dbg_start_impl_c(const char *bin, const char *cwd, char **init_out, i
     g_dbg_out_fd = p_out[0];
 
     char *banner = dbg_read_until_prompt_c(5000);
-    const char *ac = "settings set auto-confirm true\n";
+    const char *ac = g_dbg_is_gdb ? "set confirm off\nset pagination off\n" : "settings set auto-confirm true\n";
     (void)write(g_dbg_in_fd, ac, strlen(ac));
     char *ac_out = dbg_read_until_prompt_c(3000);
     size_t bl = strlen(banner);
@@ -253,7 +312,7 @@ static char *dbg_send_c(const char *cmd, int timeout_ms) {
     if (cmd && (strcmp(cmd, "run") == 0 || strcmp(cmd, "next") == 0 ||
                 strcmp(cmd, "step") == 0 || strcmp(cmd, "finish") == 0 ||
                 strcmp(cmd, "continue") == 0 || strncmp(cmd, "process launch", 14) == 0 ||
-                strncmp(cmd, "process attach", 14) == 0)) {
+                strncmp(cmd, "process attach", 14) == 0 || strncmp(cmd, "attach ", 7) == 0)) {
         wait_stop = 1;
     }
     return dbg_read_until_prompt_ex_c(timeout_ms, wait_stop);
@@ -416,87 +475,166 @@ func build_debug_binary(str $file_path, str $engine_in, str $strada_ui_dir) scal
     };
 }
 
+func _is_gdb() int {
+    my int $g = 0;
+    __C__ {
+        g = strada_new_int(g_dbg_is_gdb ? 1 : 0);
+    }
+    return $g;
+}
+
+func backend() str {
+    return Debugger::_is_gdb() == 1 ? "gdb" : "lldb";
+}
+
+func _find_pretty_printer(str $strada_ui_dir, int $is_gdb) str {
+    my str $fname = $is_gdb == 1 ? "strada_gdb.py" : "strada_lldb.py";
+    my array @dirs = ();
+    if (length($strada_ui_dir) > 0) {
+        push(@dirs, "" . core::dirname($strada_ui_dir) . "/strada-lang/tools");
+    }
+    my scalar $sh = core::getenv("STRADA_HOME");
+    if (defined($sh) && length("" . $sh) > 0) {
+        push(@dirs, "" . $sh . "/tools");
+    }
+    my str $sb = Compiler::strada_bin();
+    if (length($sb) > 0) {
+        push(@dirs, "" . core::dirname($sb) . "/tools");
+    }
+    push(@dirs, "/Users/mflickin/build/strada-lang/tools");
+    for (my int $i = 0; $i < size(@dirs); $i = $i + 1) {
+        my str $cand = Workspace::join_path($dirs[$i], $fname);
+        if (core::is_file($cand) == 1) {
+            return $cand;
+        }
+    }
+    return "";
+}
+
+func _load_pretty_printer(str $strada_ui_dir) str {
+    my int $is_gdb = Debugger::_is_gdb();
+    my str $pp = Debugger::_find_pretty_printer($strada_ui_dir, $is_gdb);
+    if (length($pp) == 0) {
+        return "";
+    }
+    if ($is_gdb == 1) {
+        return Debugger::_send("source " . Compiler::shell_quote($pp), 2500);
+    }
+    return Debugger::_send("command script import " . Compiler::shell_quote($pp), 2500);
+}
+
 func _parse_stop_state(str $bt_out, str $vars_out, str $raw_out) scalar {
     my array @frames = ();
     my str $cur_file = "";
     my int $cur_line = 0;
 
     my array @blines = split("\n", $bt_out);
-    foreach my str $ln (@blines) {
+    foreach my str $ln_raw (@blines) {
+        my str $ln = $ln_raw;
+        $ln =~ s/\r$//;
         if ($ln =~ /frame\s+#(\d+):.*?`([^\s(]+).*?\bat\s+([^\s:]+):(\d+)/) {
             my int $idx = int($1);
             my str $fn = $2;
             my str $fl = $3;
             my int $lno = int($4);
             push(@frames, { "index" => $idx, "func" => $fn, "file" => $fl, "line" => $lno });
-            if (length($cur_file) == 0 && index($fl, ".strada") >= 0) {
-                $cur_file = $fl;
-                $cur_line = $lno;
-            } elsif (length($cur_file) == 0) {
+            if (length($cur_file) == 0) {
                 $cur_file = $fl;
                 $cur_line = $lno;
             }
         } elsif ($ln =~ /frame\s+#(\d+):.*?`([^\s(]+)/) {
+            push(@frames, { "index" => int($1), "func" => $2, "file" => "", "line" => 0 });
+        } elsif ($ln =~ /^#(\d+)\s+(?:0x[0-9a-fA-F]+\s+in\s+)?([^\s(]+)\s*\(.*?\)\s+at\s+([^\s:]+):(\d+)/) {
+            my int $idx = int($1);
+            my str $fn = $2;
+            my str $fl = $3;
+            my int $lno = int($4);
+            push(@frames, { "index" => $idx, "func" => $fn, "file" => $fl, "line" => $lno });
+            if (length($cur_file) == 0) {
+                $cur_file = $fl;
+                $cur_line = $lno;
+            }
+        } elsif ($ln =~ /^#(\d+)\s+(?:0x[0-9a-fA-F]+\s+in\s+)?([^\s(]+)/) {
             push(@frames, { "index" => int($1), "func" => $2, "file" => "", "line" => 0 });
         }
     }
 
     my array @locals = ();
     my array @vlines = split("\n", $vars_out);
-    foreach my str $vl (@vlines) {
+    foreach my str $vl_raw (@vlines) {
+        my str $vl = $vl_raw;
+        $vl =~ s/\r$//;
         if ($vl =~ /^\(([^)]+)\)\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+)$/) {
             my str $tp = trim($1);
             my str $nm = trim($2);
             my str $val = trim($3);
             if (index($nm, "__") == 0) { next; }
             if ($nm eq "_argc" || $nm eq "_argv") { next; }
+            if ($val =~ /^0x[0-9a-fA-F]+\s+(.+)$/) {
+                $val = trim($1);
+            }
             push(@locals, { "type" => $tp, "name" => $nm, "value" => $val });
+        } elsif ($vl =~ /^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+)$/) {
+            my str $nm = trim($1);
+            my str $val = trim($2);
+            if (index($nm, "__") == 0) { next; }
+            if ($nm eq "_argc" || $nm eq "_argv") { next; }
+            push(@locals, { "type" => "StradaValue *", "name" => $nm, "value" => $val });
         }
     }
 
     my int $exited = 0;
-    if (index($raw_out, "exited with status") >= 0 || index($raw_out, "no running process") >= 0) {
+    if (index($raw_out, "exited with status") >= 0 || index($raw_out, "no running process") >= 0 ||
+        index($raw_out, "exited normally") >= 0 || index($raw_out, "exited with code") >= 0) {
         $exited = 1;
     }
 
     return {
-        "ok"     => 1,
-        "active" => ($exited ? 0 : 1),
-        "exited" => $exited,
-        "file"   => $cur_file,
-        "line"   => $cur_line,
-        "frames" => \@frames,
-        "locals" => \@locals,
-        "output" => $raw_out
+        "ok"      => 1,
+        "backend" => Debugger::backend(),
+        "active"  => ($exited ? 0 : 1),
+        "exited"  => $exited,
+        "file"    => $cur_file,
+        "line"    => $cur_line,
+        "frames"  => \@frames,
+        "locals"  => \@locals,
+        "output"  => $raw_out
     };
 }
 
 func _inspect_current(str $step_out) scalar {
-    if (index($step_out, "exited with status") >= 0) {
+    if (index($step_out, "exited with status") >= 0 ||
+        index($step_out, "exited normally") >= 0 ||
+        index($step_out, "exited with code") >= 0) {
         Debugger::stop();
         return {
-            "ok"     => 1,
-            "active" => 0,
-            "exited" => 1,
-            "file"   => "",
-            "line"   => 0,
-            "frames" => [],
-            "locals" => [],
-            "output" => $step_out
+            "ok"      => 1,
+            "backend" => Debugger::backend(),
+            "active"  => 0,
+            "exited"  => 1,
+            "file"    => "",
+            "line"    => 0,
+            "frames"  => [],
+            "locals"  => [],
+            "output"  => $step_out
         };
     }
     my str $bt = Debugger::_send("bt", 2500);
-    my str $vars = Debugger::_send("frame variable", 2500);
+    my str $vars = Debugger::_is_gdb() == 1
+        ? (Debugger::_send("info args", 2500) . "\n" . Debugger::_send("info locals", 2500))
+        : Debugger::_send("frame variable", 2500);
     return Debugger::_parse_stop_state($bt, $vars, $step_out);
 }
 
 our str $g_launch_args = "";
+our str $g_last_ui_dir = "";
 
 func set_launch_args(str $args) void {
     $g_launch_args = trim($args);
 }
 
 func start(str $file_path, str $engine_in, str $strada_ui_dir, scalar $breakpoints) scalar {
+    $g_last_ui_dir = $strada_ui_dir;
     my scalar $bres = Debugger::build_debug_binary($file_path, $engine_in, $strada_ui_dir);
     if ($bres->{"ok"} != 1) {
         return {
@@ -527,7 +665,9 @@ func start(str $file_path, str $engine_in, str $strada_ui_dir, scalar $breakpoin
     if ($started != 1) {
         return { "ok" => 0, "active" => 0, "output" => $init_out, "frames" => [], "locals" => [] };
     }
+    $init_out = $init_out . Debugger::_load_pretty_printer($strada_ui_dir);
 
+    my int $is_gdb = Debugger::_is_gdb();
     my int $bp_count = 0;
     if (defined($breakpoints) && ref($breakpoints) eq "ARRAY") {
         my int $n = size($breakpoints);
@@ -538,10 +678,9 @@ func start(str $file_path, str $engine_in, str $strada_ui_dir, scalar $breakpoin
                 my int $bl = int($bp->{"line"} // 0);
                 my str $cond = exists($bp, "condition") && defined($bp->{"condition"}) ? trim("" . $bp->{"condition"}) : "";
                 if ($bl > 0) {
-                    my str $bcmd = "breakpoint set --file " . core::basename($bf) . " --line " . $bl;
-                    if (length($cond) > 0) {
-                        $bcmd = $bcmd . " -c " . Compiler::shell_quote($cond);
-                    }
+                    my str $bcmd = $is_gdb == 1
+                        ? ("break " . core::basename($bf) . ":" . $bl . (length($cond) > 0 ? (" if " . $cond) : ""))
+                        : ("breakpoint set --file " . core::basename($bf) . " --line " . $bl . (length($cond) > 0 ? (" -c " . Compiler::shell_quote($cond)) : ""));
                     $init_out = $init_out . Debugger::_send($bcmd, 2500);
                     $bp_count = $bp_count + 1;
                 }
@@ -549,12 +688,16 @@ func start(str $file_path, str $engine_in, str $strada_ui_dir, scalar $breakpoin
         }
     }
     if ($bp_count == 0) {
-        $init_out = $init_out . Debugger::_send("breakpoint set --name main", 2500);
+        $init_out = $init_out . Debugger::_send($is_gdb == 1 ? "break main" : "breakpoint set --name main", 2500);
     }
 
-    Debugger::_send("settings set target.input-path /dev/null", 2500);
-    if (length($g_launch_args) > 0) {
-        Debugger::_send("settings set target.run-args " . $g_launch_args, 2500);
+    if ($is_gdb == 0) {
+        Debugger::_send("settings set target.input-path /dev/null", 2500);
+        if (length($g_launch_args) > 0) {
+            Debugger::_send("settings set target.run-args " . $g_launch_args, 2500);
+        }
+    } elsif (length($g_launch_args) > 0) {
+        Debugger::_send("set args " . $g_launch_args, 2500);
     }
     my str $run_out = Debugger::_send("run", 8000);
     return Debugger::_inspect_current($bres->{"output"} . "\n" . $run_out);
@@ -582,26 +725,35 @@ func continue_run() scalar {
 
 func set_breakpoint(str $file, int $line) scalar {
     if (Debugger::is_active() != 1) { return { "ok" => 1, "deferred" => 1 }; }
-    my str $out = Debugger::_send("breakpoint set --file " . core::basename($file) . " --line " . $line, 2500);
+    my str $cmd = Debugger::_is_gdb() == 1
+        ? ("break " . core::basename($file) . ":" . $line)
+        : ("breakpoint set --file " . core::basename($file) . " --line " . $line);
+    my str $out = Debugger::_send($cmd, 2500);
     return { "ok" => 1, "output" => $out };
 }
 
 func set_breakpoint_cond(str $file, int $line, str $cond) scalar {
     if (Debugger::is_active() != 1) { return { "ok" => 1, "deferred" => 1 }; }
     my str $base = core::basename($file);
-    Debugger::_send("breakpoint clear --file " . $base . " --line " . $line, 2000);
-    my str $bcmd = "breakpoint set --file " . $base . " --line " . $line;
     my str $c = trim($cond);
-    if (length($c) > 0) {
-        $bcmd = $bcmd . " -c " . Compiler::shell_quote($c);
+    my str $out = "";
+    if (Debugger::_is_gdb() == 1) {
+        Debugger::_send("clear " . $base . ":" . $line, 2000);
+        $out = Debugger::_send("break " . $base . ":" . $line . (length($c) > 0 ? (" if " . $c) : ""), 2500);
+    } else {
+        Debugger::_send("breakpoint clear --file " . $base . " --line " . $line, 2000);
+        my str $bcmd = "breakpoint set --file " . $base . " --line " . $line . (length($c) > 0 ? (" -c " . Compiler::shell_quote($c)) : "");
+        $out = Debugger::_send($bcmd, 2500);
     }
-    my str $out = Debugger::_send($bcmd, 2500);
     return { "ok" => 1, "output" => $out };
 }
 
 func remove_breakpoint(str $file, int $line) scalar {
     if (Debugger::is_active() != 1) { return { "ok" => 1 }; }
-    my str $out = Debugger::_send("breakpoint clear --file " . core::basename($file) . " --line " . $line, 2500);
+    my str $cmd = Debugger::_is_gdb() == 1
+        ? ("clear " . core::basename($file) . ":" . $line)
+        : ("breakpoint clear --file " . core::basename($file) . " --line " . $line);
+    my str $out = Debugger::_send($cmd, 2500);
     return { "ok" => 1, "output" => $out };
 }
 
@@ -610,6 +762,9 @@ func eval_expr(str $expr) scalar {
     my str $t = trim($expr);
     if (substr($t, 0, 1) eq "\$" || substr($t, 0, 1) eq "@" || substr($t, 0, 1) eq "%") {
         $t = substr($t, 1, length($t) - 1);
+    }
+    if (Debugger::_is_gdb() == 1) {
+        return { "ok" => 1, "expr" => $expr, "output" => trim(Debugger::_send("print " . $t, 2500)) };
     }
     my str $out = Debugger::_send("frame variable " . $t, 2500);
     if (index($out, "no variable named") >= 0 || index($out, "error:") >= 0) {
@@ -628,7 +783,7 @@ func select_frame(int $index) scalar {
     if (Debugger::is_active() != 1) {
         return { "ok" => 0, "active" => 0, "output" => "Not debugging" };
     }
-    my str $sel_out = Debugger::_send("frame select " . $index, 2500);
+    my str $sel_out = Debugger::_send((Debugger::_is_gdb() == 1 ? "frame " : "frame select ") . $index, 2500);
     my scalar $st = Debugger::_inspect_current($sel_out);
     $st->{"selected_frame"} = $index;
     my scalar $frames = $st->{"frames"};
@@ -652,7 +807,10 @@ func run_to_cursor(str $file, int $line) scalar {
     if ($line <= 0) {
         return { "ok" => 0, "active" => 1, "output" => "Invalid line number" };
     }
-    my str $bp_out = Debugger::_send("breakpoint set --file " . core::basename($file) . " --line " . $line . " --one-shot true", 2500);
+    my str $bcmd = Debugger::_is_gdb() == 1
+        ? ("tbreak " . core::basename($file) . ":" . $line)
+        : ("breakpoint set --file " . core::basename($file) . " --line " . $line . " --one-shot true");
+    my str $bp_out = Debugger::_send($bcmd, 2500);
     my str $cont_out = Debugger::_send("continue", 8000);
     return Debugger::_inspect_current($bp_out . "\n" . $cont_out);
 }
@@ -665,7 +823,8 @@ func set_variable(str $name, str $value) scalar {
     if (substr($t, 0, 1) eq "\$" || substr($t, 0, 1) eq "@" || substr($t, 0, 1) eq "%") {
         $t = substr($t, 1, length($t) - 1);
     }
-    my str $out = Debugger::_send("expr " . $t . " = " . trim($value), 3000);
+    my str $scmd = Debugger::_is_gdb() == 1 ? ("set var " . $t . " = " . trim($value)) : ("expr " . $t . " = " . trim($value));
+    my str $out = Debugger::_send($scmd, 3000);
     my scalar $st = Debugger::_inspect_current($out);
     return {
         "ok"     => (index($out, "error:") >= 0 ? 0 : 1),
@@ -691,7 +850,9 @@ func attach_pid(int $pid) scalar {
     if ($started != 1) {
         return { "ok" => 0, "active" => 0, "output" => $init_out, "frames" => [], "locals" => [] };
     }
-    my str $aout = Debugger::_send("process attach --pid " . $pid, 8000);
+    $init_out = $init_out . Debugger::_load_pretty_printer($g_last_ui_dir);
+    my str $acmd = Debugger::_is_gdb() == 1 ? ("attach " . $pid) : ("process attach --pid " . $pid);
+    my str $aout = Debugger::_send($acmd, 8000);
     if (index($aout, "error:") >= 0 && index($aout, "stopped") < 0) {
         Debugger::stop();
         return { "ok" => 0, "active" => 0, "output" => $init_out . "\n" . $aout, "frames" => [], "locals" => [] };
@@ -703,7 +864,7 @@ func registers() scalar {
     if (Debugger::is_active() != 1) {
         return { "ok" => 0, "output" => "Debugger is not active." };
     }
-    my str $out = Debugger::_send("register read", 3000);
+    my str $out = Debugger::_send(Debugger::_is_gdb() == 1 ? "info registers" : "register read", 3000);
     return { "ok" => 1, "output" => $out };
 }
 
@@ -711,7 +872,7 @@ func disassemble() scalar {
     if (Debugger::is_active() != 1) {
         return { "ok" => 0, "output" => "Debugger is not active." };
     }
-    my str $out = Debugger::_send("disassemble --frame", 3000);
+    my str $out = Debugger::_send(Debugger::_is_gdb() == 1 ? "disassemble" : "disassemble --frame", 3000);
     return { "ok" => 1, "output" => $out };
 }
 

@@ -1340,6 +1340,359 @@ func main(int $argc, array @argv) int {
        Analyzer::hover_info("raylib::gen_beep_sound")->{"found"} == 1,
        "Compiler detects & checks raylib programs and Analyzer indexes raylib game APIs");
 
+    # Classic VB parity: Form_Load (onLoad), Form_Closing (onClosing + cancel_close), non-visual Timer, and FormContext helpers
+    my str $vb_dir = $tmp_ws . "/vb_proj";
+    core::mkdir($vb_dir, 493);
+    my scalar $vb_form = {
+        "name" => "ClassicVBApp",
+        "title" => "Classic VB Form",
+        "engine" => "stradagui",
+        "width" => 500,
+        "height" => 360,
+        "events" => {
+            "onLoad" => "on_form_onLoad",
+            "onClosing" => "on_form_onClosing"
+        },
+        "widgets" => [
+            { "id" => "lbl_vb", "type" => "label", "text" => "Init", "style" => "heading" },
+            { "id" => "btn_vb", "type" => "button", "text" => "Go", "events" => { "onClick" => "on_btn_vb_onClick" } },
+            { "id" => "tmr_1",  "type" => "timer", "interval" => 500, "enabled" => 1, "events" => { "onTick" => "on_tmr_1_onTick" } }
+        ]
+    };
+    my str $vb_fpath = $vb_dir . "/ClassicVBApp.sform.json";
+    Workspace::write_file($vb_fpath, JSON::encode($vb_form));
+    my scalar $vb_sync = FormHandlers::sync_form_files($vb_fpath, $vb_form, "", $ui_dir);
+    my str $vb_hdisk = "" . (core::slurp($vb_sync->{"handlers_path"}) // "");
+    ok($vb_sync->{"ok"} == 1 &&
+       index($vb_hdisk, "func on_form_onLoad(scalar \$ctx) void") >= 0 &&
+       index($vb_hdisk, "func on_form_onClosing(scalar \$ctx) void") >= 0 &&
+       index($vb_hdisk, "func on_tmr_1_onTick(scalar \$ctx) void") >= 0 &&
+       index($vb_hdisk, "func on_btn_vb_onClick(scalar \$ctx) void") >= 0,
+       "FormHandlers auto-generates onLoad, onClosing, and Timer onTick handler stubs");
+
+    my str $vb_hcustom =
+        "package ClassicVBAppHandlers;\nversion \"1.0.0\";\n\n" .
+        "func on_form_onLoad(scalar \$ctx) void {\n" .
+        "    \$ctx->set_title(\"Loaded: \" . \$ctx->get_title());\n" .
+        "    \$ctx->start_timer(\"tmr_1\");\n" .
+        "}\n" .
+        "func on_form_onClosing(scalar \$ctx) void {\n" .
+        "    if (int(\$ctx->state_get(\"allow_close\") // 1) == 0) { \$ctx->cancel_close(); }\n" .
+        "}\n" .
+        "func on_tmr_1_onTick(scalar \$ctx) void {\n" .
+        "    my int \$c = int(\$ctx->state_get(\"clicks\") // 0) + 1;\n" .
+        "    \$ctx->state_set(\"clicks\", \$c);\n" .
+        "    \$ctx->set_text(\"lbl_vb\", \"Tick \" . \$c);\n" .
+        "    if (\$c >= 5) { \$ctx->stop_timer(\"tmr_1\"); }\n" .
+        "}\n" .
+        "func on_btn_vb_onClick(scalar \$ctx) void {\n" .
+        "    \$ctx->msgbox(\"Classic VB\", \"Hello from FormContext\");\n" .
+        "    my int \$opened = \$ctx->open_form(\"MissingSecondForm\");\n" .
+        "}\n";
+    Workspace::write_file($vb_dir . "/ClassicVBAppHandlers.strada", $vb_hcustom);
+
+    my array @vb_engines = ("libui", "gtk4", "stradagui", "stradagui-gtk4", "webview", "mobile");
+    for (my int $ei = 0; $ei < size(@vb_engines); $ei = $ei + 1) {
+        my str $veng = $vb_engines[$ei];
+        my str $vgen = FormCodeGen::generate($vb_form, $veng, $ui_dir);
+        my str $vfile = $vb_dir . "/ClassicVBApp_" . FormCodeGen::sanitize_ident($veng, "eng") . ".strada";
+        Workspace::write_file($vfile, $vgen);
+        my scalar $vchk = Compiler::check_code($vfile, $vgen, $ui_dir);
+        if ($vchk->{"ok"} != 1) {
+            say("# Classic VB check failure for " . $veng . ": " . $vchk->{"raw"});
+        }
+        my int $has_tmr = ($veng eq "webview" || $veng eq "mobile")
+            ? (index($vgen, "__stradaTimers") >= 0 && index($vgen, "ev_form_onLoad") >= 0)
+            : (index($vgen, "%timers") >= 0 && index($vgen, "on_form_onLoad") >= 0 && index($vgen, "on_tmr_1_onTick") >= 0);
+        ok($vchk->{"ok"} == 1 && $has_tmr,
+           "Classic VB onLoad/onClosing/Timer & FormContext helpers (" . $veng . ") pass strada --check");
+    }
+
+    my str $vb_build_src = FormCodeGen::generate($vb_form, "stradagui", $ui_dir);
+    my str $vb_main = $vb_dir . "/ClassicVBApp.strada";
+    Workspace::write_file($vb_main, $vb_build_src);
+    my scalar $vb_build = Compiler::build_file($vb_main, "stradagui", $ui_dir);
+    if ($vb_build->{"ok"} != 1) {
+        say("# Classic VB build failure: " . $vb_build->{"raw"});
+    }
+    ok($vb_build->{"ok"} == 1 && core::is_file($vb_build->{"binary"}) == 1,
+       "Classic VB Form with onLoad, onClosing, Timer & FormContext helpers compiles and links cleanly (stradagui)");
+
+    ok(Analyzer::hover_info("StradaGUI::timer")->{"found"} == 1 &&
+       Analyzer::hover_info("StradaGUI::window_on_closing")->{"found"} == 1 &&
+       Analyzer::hover_info("FormContext::set_title")->{"found"} == 1 &&
+       Analyzer::hover_info("FormContext::get_title")->{"found"} == 1 &&
+       Analyzer::hover_info("FormContext::msgbox")->{"found"} == 1 &&
+       Analyzer::hover_info("FormContext::cancel_close")->{"found"} == 1 &&
+       Analyzer::hover_info("FormContext::start_timer")->{"found"} == 1 &&
+       Analyzer::hover_info("FormContext::stop_timer")->{"found"} == 1 &&
+       Analyzer::hover_info("FormContext::open_form")->{"found"} == 1,
+       "Analyzer::hover_info indexes Classic VB lifecycle, Timer, and FormContext APIs");
+
+    # Classic VB Parity Phase 2: Full Runtime Control Manipulation, Multi-Form Args, Dialog Ergonomics
+    my str $vb2_dir = $tmp_ws . "/vb2_proj";
+    core::mkdir($vb2_dir, 493);
+    my scalar $vb2_form = {
+        "name" => "RichVBApp",
+        "title" => "Rich VB Dialog",
+        "engine" => "stradagui",
+        "width" => 640,
+        "height" => 480,
+        "resizable" => 0,
+        "startPosition" => "center",
+        "acceptButton" => "btn_ok",
+        "cancelButton" => "btn_cancel",
+        "events" => {
+            "onLoad" => "on_form_onLoad",
+            "onKeyDown" => "on_form_onKeyDown"
+        },
+        "widgets" => [
+            { "id" => "lbl_title", "type" => "label", "text" => "Welcome" },
+            { "id" => "ent_user",  "type" => "entry", "label" => "User" },
+            { "id" => "ddl_role",  "type" => "dropdown", "options" => ["Admin", "User"] },
+            { "id" => "lst_items", "type" => "listbox", "items" => ["Alpha", "Beta"] },
+            { "id" => "tbl_data",  "type" => "table", "columns" => ["ColA", "ColB"], "rows" => [["r0c0", "r0c1"], ["r1c0", "r1c1"]] },
+            { "id" => "tab_main",  "type" => "tabs", "tabs" => ["Tab1", "Tab2"] },
+            { "id" => "img_logo",  "type" => "image", "src" => "" },
+            { "id" => "btn_ok",    "type" => "button", "text" => "OK", "events" => { "onClick" => "on_btn_ok_onClick" } },
+            { "id" => "btn_cancel","type" => "button", "text" => "Cancel", "events" => { "onClick" => "on_btn_cancel_onClick" } }
+        ]
+    };
+    my str $vb2_fpath = $vb2_dir . "/RichVBApp.sform.json";
+    Workspace::write_file($vb2_fpath, JSON::encode($vb2_form));
+    my scalar $vb2_sync = FormHandlers::sync_form_files($vb2_fpath, $vb2_form, "", $ui_dir);
+    my str $vb2_hcustom =
+        "package RichVBAppHandlers;\nversion \"1.0.0\";\n\n" .
+        "func on_form_onLoad(scalar \$ctx) void {\n" .
+        "    my scalar \$fa = \$ctx->form_args();\n" .
+        "    my scalar \$who = \$ctx->form_arg(\"user\");\n" .
+        "    \$ctx->focus(\"ent_user\");\n" .
+        "    \$ctx->add_item(\"ddl_role\", \"Guest\");\n" .
+        "    \$ctx->set_selected_index(\"ddl_role\", 1);\n" .
+        "    my int \$si = \$ctx->get_selected_index(\"ddl_role\");\n" .
+        "    \$ctx->set_tab(\"tab_main\", 1);\n" .
+        "    my int \$ti = \$ctx->get_tab(\"tab_main\");\n" .
+        "    \$ctx->set_text_style(\"lbl_title\", { \"fontSize\" => 18, \"bold\" => 1, \"color\" => \"#3b82f6\", \"align\" => \"center\" });\n" .
+        "    \$ctx->set_image(\"img_logo\", \"/tmp/none.png\");\n" .
+        "}\n" .
+        "func on_form_onKeyDown(scalar \$ctx) void {\n" .
+        "    my str \$k = \$ctx->key();\n" .
+        "    \$ctx->state_set(\"last_k\", \$k);\n" .
+        "}\n" .
+        "func on_btn_ok_onClick(scalar \$ctx) void {\n" .
+        "    my int \$r = \$ctx->get_selected_row(\"tbl_data\");\n" .
+        "    my int \$rc = \$ctx->row_count(\"tbl_data\");\n" .
+        "    my str \$c = \$ctx->get_cell(\"tbl_data\", 0, 1);\n" .
+        "    \$ctx->set_cell(\"tbl_data\", 0, 1, \$c . \"!\");\n" .
+        "    \$ctx->delete_row(\"tbl_data\", 1);\n" .
+        "    \$ctx->clear_items(\"lst_items\");\n" .
+        "    my int \$o = \$ctx->open_form_with(\"ChildForm\", { \"from\" => \"main\" });\n" .
+        "}\n" .
+        "func on_btn_cancel_onClick(scalar \$ctx) void {\n" .
+        "    \$ctx->close();\n" .
+        "}\n";
+    Workspace::write_file($vb2_dir . "/RichVBAppHandlers.strada", $vb2_hcustom);
+
+    my array @vb2_engines = ("libui", "gtk4", "stradagui", "stradagui-gtk4", "webview", "mobile");
+    for (my int $ei = 0; $ei < size(@vb2_engines); $ei = $ei + 1) {
+        my str $eng = $vb2_engines[$ei];
+        my str $gen = FormCodeGen::generate($vb2_form, $eng, $ui_dir);
+        my str $fpath = $vb2_dir . "/RichVBApp_" . FormCodeGen::sanitize_ident($eng, "eng") . ".strada";
+        Workspace::write_file($fpath, $gen);
+        my scalar $chk = Compiler::check_code($fpath, $gen, $ui_dir);
+        if ($chk->{"ok"} != 1) {
+            say("# Classic VB Phase 2 check failure for " . $eng . ": " . $chk->{"raw"});
+        }
+        my int $has_new = index($gen, "open_form_with") >= 0 && index($gen, "get_selected_row") >= 0 && index($gen, "on_form_onKeyDown") >= 0;
+        ok($chk->{"ok"} == 1 && $has_new,
+           "Rich VB runtime controls, open_form_with, dialog ergonomics (" . $eng . ") pass strada --check");
+    }
+
+    # Multi-form chained build test: building MainForm.strada also compiles sibling ChildForm.sform.json
+    my str $mf_dir = $tmp_ws . "/multiform_proj";
+    core::mkdir($mf_dir, 493);
+    Workspace::write_file($mf_dir . "/strada-project.json", "{\"name\":\"multiform_proj\",\"engine\":\"stradagui\",\"main\":\"MainForm.strada\"}\n");
+    my scalar $mf_main_form = {
+        "name" => "MainForm",
+        "title" => "Main Form",
+        "engine" => "stradagui",
+        "width" => 400,
+        "height" => 300,
+        "widgets" => [
+            { "id" => "btn_open", "type" => "button", "text" => "Open Child", "events" => { "onClick" => "on_btn_open_onClick" } }
+        ]
+    };
+    my scalar $mf_child_form = {
+        "name" => "ChildForm",
+        "title" => "Child Form",
+        "engine" => "stradagui",
+        "width" => 360,
+        "height" => 240,
+        "resizable" => 0,
+        "startPosition" => "center",
+        "events" => { "onLoad" => "on_form_onLoad" },
+        "widgets" => [
+            { "id" => "lbl_arg", "type" => "label", "text" => "Waiting..." }
+        ]
+    };
+    Workspace::write_file($mf_dir . "/MainForm.sform.json", JSON::encode($mf_main_form));
+    Workspace::write_file($mf_dir . "/ChildForm.sform.json", JSON::encode($mf_child_form));
+    FormHandlers::sync_form_files($mf_dir . "/MainForm.sform.json", $mf_main_form, "", $ui_dir);
+    FormHandlers::sync_form_files($mf_dir . "/ChildForm.sform.json", $mf_child_form, "", $ui_dir);
+    my scalar $mf_build = Compiler::build_file($mf_dir . "/MainForm.strada", "stradagui", $ui_dir);
+    if ($mf_build->{"ok"} != 1) {
+        say("# Multi-form build failure: " . $mf_build->{"raw"});
+    }
+    ok($mf_build->{"ok"} == 1 && core::is_file($mf_dir . "/MainForm") == 1 && core::is_file($mf_dir . "/ChildForm") == 1,
+       "Multi-form build compiles both MainForm and sibling ChildForm executables cleanly");
+
+    ok(Analyzer::hover_info("FormContext::open_form_with")->{"found"} == 1 &&
+       Analyzer::hover_info("FormContext::form_args")->{"found"} == 1 &&
+       Analyzer::hover_info("FormContext::form_arg")->{"found"} == 1 &&
+       Analyzer::hover_info("FormContext::key")->{"found"} == 1 &&
+       Analyzer::hover_info("FormContext::focus")->{"found"} == 1 &&
+       Analyzer::hover_info("FormContext::get_cell")->{"found"} == 1 &&
+       Analyzer::hover_info("FormContext::get_selected_row")->{"found"} == 1 &&
+       Analyzer::hover_info("FormContext::set_tab")->{"found"} == 1 &&
+       Analyzer::hover_info("FormContext::set_text_style")->{"found"} == 1 &&
+       Analyzer::hover_info("StradaGUI::window_center")->{"found"} == 1 &&
+       Analyzer::hover_info("StradaGUI::window_set_accept_button")->{"found"} == 1,
+       "Analyzer::hover_info indexes all Phase 2 runtime control and dialog ergonomics APIs");
+
+    # Phase 3: Modal forms, TreeView, SQLite Data Binding, Safe Widget Rename, and Strada Debugger
+    my str $p3_dir = $tmp_ws . "/p3_proj";
+    core::mkdir($p3_dir, 493);
+    my scalar $p3_form = {
+        "name" => "P3App",
+        "title" => "Phase 3 App",
+        "engine" => "stradagui",
+        "width" => 680,
+        "height" => 480,
+        "events" => { "onLoad" => "on_form_onLoad" },
+        "widgets" => [
+            {
+                "id" => "tree_nav",
+                "type" => "treeview",
+                "label" => "Navigation",
+                "nodes" => [
+                    { "id" => "root", "parent" => "", "label" => "Workspace" },
+                    { "id" => "src",  "parent" => "root", "label" => "src" }
+                ],
+                "events" => { "onChange" => "on_tree_nav_onChange" }
+            },
+            {
+                "id" => "tbl_users",
+                "type" => "table",
+                "columns" => ["id", "name", "role"],
+                "rows" => [],
+                "dataBinding" => {
+                    "db" => $p3_dir . "/app.db",
+                    "query" => "SELECT id, name, role FROM users;",
+                    "autoLoad" => 1
+                }
+            },
+            {
+                "id" => "btn_old",
+                "type" => "button",
+                "text" => "Modal",
+                "events" => { "onClick" => "on_btn_old_onClick" }
+            }
+        ]
+    };
+    my str $p3_fpath = $p3_dir . "/P3App.sform.json";
+    Workspace::write_file($p3_fpath, JSON::encode($p3_form));
+    FormHandlers::sync_form_files($p3_fpath, $p3_form, "", $ui_dir);
+    my str $p3_hcustom =
+        "package P3AppHandlers;\nversion \"1.0.0\";\n\n" .
+        "func on_form_onLoad(scalar \$ctx) void {\n" .
+        "    \$ctx->add_tree_node(\"tree_nav\", \"docs\", \"root\", \"docs\");\n" .
+        "    my int \$rc = \$ctx->db_exec(\"" . $p3_dir . "/app.db\", \"CREATE TABLE IF NOT EXISTS users(id INTEGER, name TEXT, role TEXT);\");\n" .
+        "    my scalar \$rows = \$ctx->db_query(\"" . $p3_dir . "/app.db\", \"SELECT id, name, role FROM users;\");\n" .
+        "    \$ctx->db_bind_list(\"tree_nav\", \"" . $p3_dir . "/app.db\", \"SELECT name FROM users;\", \"name\");\n" .
+        "}\n" .
+        "func on_tree_nav_onChange(scalar \$ctx) void {\n" .
+        "    my str \$nid = \$ctx->get_selected_node(\"tree_nav\");\n" .
+        "    if (\$nid eq \"clear\") { \$ctx->clear_tree(\"tree_nav\"); }\n" .
+        "}\n" .
+        "func on_btn_old_onClick(scalar \$ctx) void {\n" .
+        "    my scalar \$res = \$ctx->open_form_modal(\"ChildModal\", { \"mode\" => \"pick\" });\n" .
+        "    \$ctx->set_text(\"btn_old\", \"Picked: \" . (\"\" . (\$res // \"\")));\n" .
+        "    \$ctx->close_with_result({ \"saved\" => 1 });\n" .
+        "}\n";
+    Workspace::write_file($p3_dir . "/P3AppHandlers.strada", $p3_hcustom);
+
+    my array @p3_engines = ("libui", "gtk4", "stradagui", "stradagui-gtk4", "webview", "mobile");
+    for (my int $ei = 0; $ei < size(@p3_engines); $ei = $ei + 1) {
+        my str $eng = $p3_engines[$ei];
+        my str $gen = FormCodeGen::generate($p3_form, $eng, $ui_dir);
+        my str $fpath = $p3_dir . "/P3App_" . FormCodeGen::sanitize_ident($eng, "eng") . ".strada";
+        Workspace::write_file($fpath, $gen);
+        my scalar $chk = Compiler::check_code($fpath, $gen, $ui_dir);
+        if ($chk->{"ok"} != 1) {
+            say("# Phase 3 check failure for " . $eng . ": " . $chk->{"raw"});
+        }
+        my int $has_p3 = index($gen, "open_form_modal") >= 0 && index($gen, "db_bind_table") >= 0 && index($gen, "add_tree_node") >= 0;
+        ok($chk->{"ok"} == 1 && $has_p3,
+           "Phase 3 TreeView, modal forms & SQLite data binding (" . $eng . ") pass strada --check");
+    }
+
+    my scalar $ren_res = FormHandlers::rename_widget_id($p3_fpath, $p3_form, "btn_old", "btn_modal", $ui_dir);
+    my str $ren_h = "" . ($ren_res->{"handlers_content"} // "");
+    ok($ren_res->{"ok"} == 1 &&
+       $ren_res->{"new_id"} eq "btn_modal" &&
+       index($ren_h, "func on_btn_modal_onClick(") >= 0 &&
+       index($ren_h, "\"btn_modal\"") >= 0 &&
+       index($ren_h, "on_btn_old_onClick") < 0,
+       "FormHandlers::rename_widget_id updates widget ID, event function, and string refs cleanly");
+
+    ok(Analyzer::hover_info("FormContext::open_form_modal")->{"found"} == 1 &&
+       Analyzer::hover_info("FormContext::close_with_result")->{"found"} == 1 &&
+       Analyzer::hover_info("FormContext::get_selected_node")->{"found"} == 1 &&
+       Analyzer::hover_info("FormContext::add_tree_node")->{"found"} == 1 &&
+       Analyzer::hover_info("FormContext::clear_tree")->{"found"} == 1 &&
+       Analyzer::hover_info("FormContext::db_query")->{"found"} == 1 &&
+       Analyzer::hover_info("FormContext::db_exec")->{"found"} == 1 &&
+       Analyzer::hover_info("FormContext::db_bind_table")->{"found"} == 1 &&
+       Analyzer::hover_info("FormContext::db_bind_list")->{"found"} == 1 &&
+       Analyzer::hover_info("StradaGUI::new_treeview")->{"found"} == 1 &&
+       Analyzer::hover_info("libui::new_treeview")->{"found"} == 1 &&
+       Analyzer::hover_info("gtk4::treeview_new")->{"found"} == 1,
+       "Analyzer::hover_info indexes Modal, TreeView, and SQLite Data Binding APIs");
+
+    # Live Debugger pretty-printer test (StradaValue decoded via libstrada_dbg.so + LLDB/GDB)
+    my str $p3_dbg_file = $p3_dir . "/dbg_sample.strada";
+    my str $p3_dbg_src =
+        "func step_probe(int \$a) int {\n" .
+        "    return \$a + 1;\n" .
+        "}\n" .
+        "func main() int {\n" .
+        "    my int \$num = 42;\n" .
+        "    my str \$msg = \"strada_dbg_ok\";\n" .
+        "    my scalar \$arr = [10, 20];\n" .
+        "    my int \$sentinel = \$num + 1;\n" .
+        "    return step_probe(\$sentinel);\n" .
+        "}\n";
+    Workspace::write_file($p3_dbg_file, $p3_dbg_src);
+    my scalar $p3_dbg_st = Debugger::start($p3_dbg_file, "cli", $ui_dir, [{ "file" => "dbg_sample.strada", "line" => 9 }]);
+    my str $p3_locals_flat = "";
+    if ($p3_dbg_st->{"ok"} == 1 && ref($p3_dbg_st->{"locals"}) eq "ARRAY") {
+        my scalar $p3_locs = $p3_dbg_st->{"locals"};
+        for (my int $li = 0; $li < size($p3_locs); $li = $li + 1) {
+            $p3_locals_flat = $p3_locals_flat . ($p3_locs->[$li]->{"name"} // "") . "=" . ($p3_locs->[$li]->{"value"} // "") . ";";
+        }
+    }
+    my int $p3_dbg_ok = ($p3_dbg_st->{"ok"} == 1 &&
+       index($p3_locals_flat, "num=42") >= 0 &&
+       index($p3_locals_flat, "strada_dbg_ok") >= 0 &&
+       index($p3_locals_flat, "[10, 20]") >= 0) ? 1 : 0;
+    if ($p3_dbg_ok != 1) {
+        say("# Debugger start output: " . ($p3_dbg_st->{"output"} // ""));
+        say("# Debugger locals: " . $p3_locals_flat);
+    }
+    ok($p3_dbg_ok == 1,
+       "Live Debugger::start decodes StradaValue locals via libstrada_dbg.so (" . Debugger::backend() . ")");
+    Debugger::stop();
+
     core::system("rm -rf " . Compiler::shell_quote($tmp_ws));
     say("1.." . $g_tests);
     if ($g_fails > 0) {

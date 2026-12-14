@@ -585,7 +585,7 @@ func _load_sln_dep_dirs(str $file_path) scalar {
     return \@dirs;
 }
 
-func prepare_build_cfg(str $file_path, str $engine_in, str $strada_ui_dir, str $config_in) scalar {
+func _prepare_build_cfg_single(str $file_path, str $engine_in, str $strada_ui_dir, str $config_in) scalar {
     if (core::is_file($file_path) != 1) {
         return {
             "ok"     => 0,
@@ -718,6 +718,47 @@ func prepare_build_cfg(str $file_path, str $engine_in, str $strada_ui_dir, str $
         "cmd"    => $cmd,
         "config" => $cfg
     };
+}
+
+func prepare_build_cfg(str $file_path, str $engine_in, str $strada_ui_dir, str $config_in) scalar {
+    my scalar $res = Compiler::_prepare_build_cfg_single($file_path, $engine_in, $strada_ui_dir, $config_in);
+    if ($res->{"ok"} != 1) {
+        return $res;
+    }
+    my str $eng = "" . $res->{"engine"};
+    if ($eng eq "mobile" || $eng eq "cli") {
+        return $res;
+    }
+    my str $dir = "" . $res->{"dir"};
+    my str $base = "" . (core::basename($file_path) // "");
+    my str $stem = $base;
+    if ($stem =~ /^(.+)\.strada$/) {
+        $stem = $1;
+    }
+    if (core::is_file($dir . "/strada-project.json") == 1 || core::is_file($dir . "/" . $stem . ".sform.json") == 1) {
+        my scalar $entries = core::readdir($dir);
+        if (defined($entries) && ref($entries) eq "ARRAY") {
+            my str $pre_cmds = "";
+            my hash %seen = ($file_path => 1);
+            for (my int $i = 0; $i < size($entries); $i = $i + 1) {
+                my str $fn = "" . ($entries->[$i] // "");
+                if ($fn =~ /^(.+)\.sform\.json$/) {
+                    my str $sib = $dir . "/" . $1 . ".strada";
+                    if (!exists(\%seen, $sib) && core::is_file($sib) == 1) {
+                        $seen{$sib} = 1;
+                        my scalar $sprep = Compiler::_prepare_build_cfg_single($sib, $engine_in, $strada_ui_dir, $config_in);
+                        if ($sprep->{"ok"} == 1 && ("" . $sprep->{"engine"}) ne "mobile") {
+                            $pre_cmds = $pre_cmds . $sprep->{"cmd"} . " && ";
+                        }
+                    }
+                }
+            }
+            if (length($pre_cmds) > 0) {
+                $res->{"cmd"} = $pre_cmds . $res->{"cmd"};
+            }
+        }
+    }
+    return $res;
 }
 
 func prepare_build(str $file_path, str $engine_in, str $strada_ui_dir) scalar {

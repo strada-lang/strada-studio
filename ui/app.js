@@ -1713,6 +1713,7 @@
     const ta = $("code-input");
     const { line, col, pos } = getCursorLineCol();
     $("st-cursor").textContent = "Ln " + line + ", Col " + col;
+    syncVbBarFromCursor(ta.value, line);
 
     // Show diagnostic hint + Quick Fix bulb if current line has a diagnostic
     const diag = (tab.diagList || []).find((d) => d.line === line);
@@ -2839,7 +2840,7 @@
     const objSel = $("ed-vb-obj");
     const prevObj = objSel.value;
     const esc = global.StradaLang.escHtml;
-    let opts = "";
+    let opts = '<option value="__form__">' + esc("(Form) " + (formObj.name || "Form")) + "</option>";
     (formObj.widgets || []).forEach((w) => {
       opts += '<option value="' + esc(w.id) + '">' + esc(w.id + " (" + w.type + ")") + "</option>";
     });
@@ -2850,7 +2851,7 @@
           esc("Menu: " + (m.title || "Menu") + " → " + (it.label || "Item")) + "</option>";
       });
     });
-    objSel.innerHTML = opts || '<option value="">(No form controls)</option>';
+    objSel.innerHTML = opts;
     if (prevObj && Array.from(objSel.options).some((o) => o.value === prevObj)) {
       objSel.value = prevObj;
     } else if (designer && designer.formPath === formPath && designer.form && designer.form.widgets[designer.selectedIndex]) {
@@ -2871,6 +2872,70 @@
     vbBar.classList.remove("hidden");
   }
 
+  function syncVbBarFromCursor(codeText, line1) {
+    if (!state.vbContext || !state.vbContext.formObj || !$("ed-vb-obj") || !$("ed-vb-ev")) return;
+    const lines = String(codeText || "").split("\n");
+    let fnName = "";
+    for (let i = Math.min(lines.length - 1, Math.max(0, line1 - 1)); i >= 0; i--) {
+      const m = lines[i].match(/^\s*(?:(?:async|private)\s+)*func\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(/);
+      if (m) {
+        fnName = m[1];
+        break;
+      }
+    }
+    if (!fnName) return;
+    const formObj = state.vbContext.formObj;
+    const sanitize = (global.FormEventMeta && global.FormEventMeta.sanitizeIdent)
+      || ((s, fb) => String(s || "").replace(/[^A-Za-z0-9_]/g, "_") || fb || "item");
+    const fevs = (formObj.events && typeof formObj.events === "object") ? formObj.events : {};
+    const fSpecs = (global.FormEventMeta && global.FormEventMeta.FORM_EVENT_SPECS) || [{ key: "onLoad" }, { key: "onClosing" }, { key: "onKeyDown" }, { key: "onRightClick" }];
+    for (let i = 0; i < fSpecs.length; i++) {
+      const fk = fSpecs[i].key;
+      const bound = String(fevs[fk] || "").trim();
+      if (bound === fnName || fnName === ("on_form_" + sanitize(fk, "onLoad"))) {
+        if ($("ed-vb-obj").value !== "__form__") {
+          $("ed-vb-obj").value = "__form__";
+          populateVbEventOptions();
+        }
+        $("ed-vb-ev").value = fk;
+        return;
+      }
+    }
+    const menus = formObj.menubar || [];
+    for (let mi = 0; mi < menus.length; mi++) {
+      const items = (menus[mi] && menus[mi].items) || [];
+      for (let ii = 0; ii < items.length; ii++) {
+        if (items[ii] && String(items[ii].onClick || "").trim() === fnName) {
+          const mk = "menu:" + mi + ":" + ii;
+          if ($("ed-vb-obj").value !== mk) {
+            $("ed-vb-obj").value = mk;
+            populateVbEventOptions();
+          }
+          return;
+        }
+      }
+    }
+    const ws = formObj.widgets || [];
+    for (let wi = 0; wi < ws.length; wi++) {
+      const w = ws[wi];
+      const wevs = (w && w.events && typeof w.events === "object") ? Object.assign({}, w.events) : {};
+      if (w && w.onClick && !wevs.onClick) wevs.onClick = w.onClick;
+      const keys = Object.keys(wevs);
+      for (let ki = 0; ki < keys.length; ki++) {
+        if (String(wevs[keys[ki]] || "").trim() === fnName) {
+          if ($("ed-vb-obj").value !== w.id) {
+            $("ed-vb-obj").value = w.id;
+            populateVbEventOptions();
+          }
+          if (Array.from($("ed-vb-ev").options).some((o) => o.value === keys[ki])) {
+            $("ed-vb-ev").value = keys[ki];
+          }
+          return;
+        }
+      }
+    }
+  }
+
   function populateVbEventOptions() {
     const evSel = $("ed-vb-ev");
     const objSel = $("ed-vb-obj");
@@ -2881,8 +2946,31 @@
     const esc = global.StradaLang.escHtml;
     const meta = global.FormEventMeta || {
       EVENT_SPECS: [{ key: "onClick", label: "Click / Activate" }],
+      FORM_EVENT_SPECS: [{ key: "onLoad", label: "Form Load (Runs on startup)" }, { key: "onClosing", label: "Form Closing" }, { key: "onKeyDown", label: "Key Pressed (Read $ctx->key())" }, { key: "onRightClick", label: "Form Right-Click" }],
       defaultEventForType: () => "onClick"
     };
+
+    if (objKey === "__form__") {
+      const fevs = (formObj.events && typeof formObj.events === "object") ? formObj.events : {};
+      const fSpecs = meta.FORM_EVENT_SPECS || [
+        { key: "onLoad", label: "Form Load (Runs on startup)" },
+        { key: "onClosing", label: "Form Closing (Call $ctx->cancel_close() to veto)" },
+        { key: "onKeyDown", label: "Key Pressed (Read $ctx->key())" },
+        { key: "onRightClick", label: "Dialog Background Right-Click" }
+      ];
+      const prevEv = evSel.value;
+      evSel.innerHTML = fSpecs.map((s) => {
+        const bound = String(fevs[s.key] || "").trim();
+        const label = (bound ? "● " : "○ ") + s.key + (bound ? " (" + bound + ")" : " — " + s.label);
+        return '<option value="' + esc(s.key) + '">' + esc(label) + "</option>";
+      }).join("");
+      if (prevEv && Array.from(evSel.options).some((o) => o.value === prevEv)) {
+        evSel.value = prevEv;
+      } else {
+        evSel.value = "onLoad";
+      }
+      return;
+    }
 
     if (objKey.startsWith("menu:")) {
       const parts = objKey.split(":");
@@ -2899,8 +2987,11 @@
     const evMap = (w && w.events && typeof w.events === "object") ? Object.assign({}, w.events) : {};
     if (w && w.onClick && !evMap.onClick) evMap.onClick = w.onClick;
 
+    const specs = (w && w.type === "timer")
+      ? meta.EVENT_SPECS.filter((s) => s.key === "onTick")
+      : meta.EVENT_SPECS.filter((s) => s.key !== "onTick");
     const prevEv = evSel.value;
-    evSel.innerHTML = meta.EVENT_SPECS.map((s) => {
+    evSel.innerHTML = specs.map((s) => {
       const bound = String(evMap[s.key] || "").trim();
       const label = (bound ? "● " : "○ ") + s.key + (bound ? " (" + bound + ")" : " — " + s.label);
       return '<option value="' + esc(s.key) + '">' + esc(label) + "</option>";
@@ -2927,7 +3018,13 @@
     let fnName = "";
     let widLabel = "";
 
-    if (objKey.startsWith("menu:")) {
+    if (objKey === "__form__") {
+      if (!formObj.events || typeof formObj.events !== "object") formObj.events = {};
+      const curVal = String(formObj.events[evName] || "").trim();
+      fnName = /^[A-Za-z_][A-Za-z0-9_]*$/.test(curVal) ? curVal : ("on_form_" + sanitize(evName, "onLoad"));
+      formObj.events[evName] = fnName;
+      widLabel = "form";
+    } else if (objKey.startsWith("menu:")) {
       const parts = objKey.split(":");
       const mi = parseInt(parts[1], 10);
       const ii = parseInt(parts[2], 10);
@@ -3014,7 +3111,7 @@
 
     state.vbSelectionHint = evSpec.kind === "widget"
       ? { obj: evSpec.wid, ev: evSpec.ev }
-      : null;
+      : (evSpec.kind === "form" ? { obj: "__form__", ev: evSpec.ev } : null);
 
     updateOpenTabContent(res.path, res.content || "");
     await openFile(res.path, res.line || 1);
@@ -3080,6 +3177,28 @@
       onStatus: (msg) => setStatus(msg),
       onEditEvent: async (form, formPath, evSpec) => {
         await openFormHandlerInFullEditor(form, formPath, evSpec);
+      },
+      onRenameWidget: async (form, widget, oldId, newId) => {
+        const tab = activeTab();
+        const fpath = (tab && tab.isForm) ? tab.path : joinPath(state.info.workspace, (form.name || "MainForm") + ".sform.json");
+        if (!window.form_rename_widget) return;
+        const r = await window.form_rename_widget(fpath, form, oldId, newId);
+        if (!r || r.ok !== 1) {
+          setStatus("Rename widget failed: " + ((r && r.error) || "unknown error"));
+          return;
+        }
+        if (r.form && designer) {
+          designer.loadForm(JSON.stringify(r.form, null, 2), fpath);
+        }
+        if (tab && tab.isForm) {
+          tab.content = designer ? designer.toJSON() : JSON.stringify(r.form || form, null, 2);
+          tab.savedContent = tab.content;
+          tab.dirty = false;
+          renderTabs();
+        }
+        applyFormSyncResult(r);
+        await refreshTree();
+        setStatus("Renamed '" + oldId + "' -> '" + r.new_id + "' (" + (r.refs_updated || 0) + " references updated)");
       },
       onViewCode: async (form, formPath) => {
         await openFormCodeInFullEditor(form, formPath);

@@ -326,6 +326,33 @@ func _load_ui_html(str $studio_dir) str {
     return $html;
 }
 
+func _sync_missing_sibling_forms(str $file_path, str $ui_dir) void {
+    if (length($file_path) == 0 || core::is_file($file_path) != 1) { return; }
+    my str $dir = "" . (core::dirname($file_path) // "");
+    if (length($dir) == 0) { return; }
+    my str $base = "" . (core::basename($file_path) // "");
+    my str $stem = $base;
+    if ($stem =~ /^(.+)\.strada$/) { $stem = $1; }
+    if (core::is_file($dir . "/strada-project.json") != 1 && core::is_file($dir . "/" . $stem . ".sform.json") != 1) { return; }
+    my scalar $entries = core::readdir($dir);
+    if (!defined($entries) || ref($entries) ne "ARRAY") { return; }
+    for (my int $i = 0; $i < size($entries); $i = $i + 1) {
+        my str $fn = "" . ($entries->[$i] // "");
+        if ($fn =~ /^(.+)\.sform\.json$/) {
+            my str $sf = $dir . "/" . $fn;
+            my str $st = $dir . "/" . $1 . ".strada";
+            if (core::is_file($st) != 1) {
+                try {
+                    my scalar $form = JSON::decode("" . (core::slurp($sf) // "{}"));
+                    if (defined($form) && ref($form) eq "HASH") {
+                        FormHandlers::sync_form_files($sf, $form, "", $ui_dir);
+                    }
+                } catch ($e) {}
+            }
+        }
+    }
+}
+
 func main(int $argc, array @argv) int {
     $g_studio_dir = _resolve_studio_dir($argc, @argv);
     $g_strada_ui_dir = _resolve_strada_ui_dir($g_studio_dir);
@@ -612,7 +639,9 @@ func main(int $argc, array @argv) int {
 
     WebView::bind($w, "code_build", func (str $id, str $req) void {
         my scalar $a = _decode_args($req);
-        my scalar $prep = Compiler::prepare_build_cfg(_arg_str($a, 0, ""), _arg_str($a, 1, "auto"), $g_strada_ui_dir, _arg_str($a, 2, "debug"));
+        my str $fpath = _arg_str($a, 0, "");
+        _sync_missing_sibling_forms($fpath, $g_strada_ui_dir);
+        my scalar $prep = Compiler::prepare_build_cfg($fpath, _arg_str($a, 1, "auto"), $g_strada_ui_dir, _arg_str($a, 2, "debug"));
         if ($prep->{"ok"} != 1) {
             WebView::return_result($w, $id, 0, JSON::encode($prep));
             return;
@@ -622,7 +651,9 @@ func main(int $argc, array @argv) int {
 
     WebView::bind($w, "code_run", func (str $id, str $req) void {
         my scalar $a = _decode_args($req);
-        my scalar $prep = Compiler::prepare_build_cfg(_arg_str($a, 0, ""), _arg_str($a, 1, "auto"), $g_strada_ui_dir, _arg_str($a, 2, "debug"));
+        my str $fpath = _arg_str($a, 0, "");
+        _sync_missing_sibling_forms($fpath, $g_strada_ui_dir);
+        my scalar $prep = Compiler::prepare_build_cfg($fpath, _arg_str($a, 1, "auto"), $g_strada_ui_dir, _arg_str($a, 2, "debug"));
         if ($prep->{"ok"} != 1) {
             WebView::return_result($w, $id, 0, JSON::encode($prep));
             return;
@@ -941,6 +972,15 @@ func main(int $argc, array @argv) int {
         my scalar $form = size($a) > 1 ? $a->[1] : {};
         my str $hc = _arg_str($a, 2, "");
         return JSON::encode(FormHandlers::sync_form_files($fp, $form, $hc, $g_strada_ui_dir));
+    });
+
+    WebView::bind_sync($w, "form_rename_widget", func (str $req) str {
+        my scalar $a = _decode_args($req);
+        my str $fp = _arg_str($a, 0, "");
+        my scalar $form = size($a) > 1 ? $a->[1] : {};
+        my str $old_id = _arg_str($a, 2, "");
+        my str $new_id = _arg_str($a, 3, "");
+        return JSON::encode(FormHandlers::rename_widget_id($fp, $form, $old_id, $new_id, $g_strada_ui_dir));
     });
 
     # Project scaffolding wizard & project management
